@@ -9,7 +9,6 @@
 
 # You can then try to modify volumes to fit your need.
 
-version: '3'
 services:
   epub_to_audiobook:
     image: ghcr.io/p0n1/epub_to_audiobook:latest
@@ -22,4 +21,4 @@ services:
       - "7860:7860"
     volumes:
       - ./:/app
-    command: 'your_book.epub audiobook_output'
+    command: 'your_book.epub audiobook_output --no_prompt'

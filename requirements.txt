@@ -1,12 +1,15 @@
-beautifulsoup4==4.13.4
-EbookLib==0.19
-mutagen==1.47.0
-openai==1.85.0
-requests==2.32.4
-edge-tts==7.3.1
+beautifulsoup4==4.15.0
+EbookLib==0.21
+mutagen==1.48.1
+openai==3.66.0
+requests==2.34.2
+edge-tts==7.4.2
 pydub==0.25.1
-wyoming==1.6.0
+audioop-lts==0.2.2; python_version >= "3.13"
+wyoming==1.12.0
 gradio==5.50.0
-docker==7.1.0
-sentencex==0.6.1
+docker==7.2.0
+sentencex==1.0.37
 gradio_log==0.0.8
+# Mitigate NumPy 2.x X86_V2 baseline crash on older x86_64 CPUs in Python 3.11 Docker builds (Issue #187)
+numpy<2.0; python_version < "3.13" and platform_machine == "x86_64"

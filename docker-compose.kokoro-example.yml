@@ -46,7 +46,7 @@ services:
       - ${PATH_TO_EPUB_FILE}:/epub_src 
     #command: tail /dev/null # Uncomment this line to keep the container running, and run via connecting to it with `docker exec -it epub_to_audiobook /bin/bash`
     command: >
-      python main.py
+      python3 /app_src/main.py
       "${PATH_TO_EPUB_FILE}"
       "${OUTPUT_DIR}"
       --tts openai
