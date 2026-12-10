@@ -1,13 +1,19 @@
 import json
 import subprocess
 import unittest
+import wave
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
+from mutagen.id3 import ID3
+
 from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core.audio_tags import AudioTags
+from audiobook_generator.core.cover_image import CoverImage
 from audiobook_generator.tts_providers import piper_tts_provider as piper
+from audiobook_generator.utils import docker_helper
 
 
 class TestPiperTtsProvider(unittest.TestCase):
@@ -81,6 +87,31 @@ class TestPiperTtsProvider(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs, {"input": b"Hello world.", "check": True})
         from_wav.assert_not_called()
 
+    def test_local_mp3_export_preserves_tags_and_cover(self):
+        output_file = self.wav_path.with_suffix(".mp3")
+        cover = CoverImage(b"cover-image-bytes", "image/png")
+        audio_tags = AudioTags("Chapter", "Author", "Book", 2, cover)
+
+        def write_wav(cmd, *, input, check):
+            with wave.open(cmd[-1], "wb") as wav:
+                wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+                wav.writeframes(b"\0\0" * 800)
+
+        with (
+            patch.object(self.provider, "download_voice_model", return_value=self.model_path),
+            patch.object(piper.subprocess, "run", side_effect=write_wav),
+        ):
+            self.provider._text_to_speech_local("Hello world.", str(output_file), audio_tags)
+
+        tags = ID3(output_file)
+        self.assertEqual(tags["TIT2"].text, ["Chapter"])
+        self.assertEqual(tags["TPE1"].text, ["Author"])
+        self.assertEqual(tags["TALB"].text, ["Book"])
+        self.assertEqual(tags["TRCK"].text, ["2"])
+        apic, = tags.getall("APIC")
+        self.assertEqual(apic.data, cover.data)
+        self.assertEqual(apic.mime, cover.mime)
+
     def test_download_uses_separate_model_and_metadata_files(self):
         model_response, metadata_response = MagicMock(), MagicMock()
         model_response.__enter__.return_value.iter_content.return_value = [b"model"]
@@ -106,22 +137,30 @@ class TestPiperTtsProvider(unittest.TestCase):
         self.assertEqual(model_path.read_bytes(), b"model")
         self.assertTrue(metadata_path.is_file())
 
-    def test_docker_uses_defaults_for_none_and_preserves_explicit_zero(self):
+    def test_docker_ignores_partial_name_and_starts_labeled_container_with_defaults(self):
         self.config.piper_path = None
         self.config.piper_noise_w_scale = 0.0
+        other = MagicMock(status="running")
+        other.name = "other-piper"
+        docker_client = MagicMock()
+        docker_client.containers.list.return_value = [other]
 
         with (
-            patch.object(piper, "get_container", return_value=None),
-            patch.object(piper, "get_docker_client") as docker_client,
+            patch.object(docker_helper, "get_docker_client", return_value=docker_client),
+            patch.object(piper, "get_docker_client", return_value=docker_client),
             patch.object(piper, "wait_until_initialised"),
-            patch.object(piper, "is_env_var_equal", return_value=True) as matches,
             patch.object(piper, "AsyncTcpClient", autospec=True) as tcp_client,
             patch.object(piper.AudioSegment, "export") as export,
         ):
             tcp_client.return_value.read_event.return_value = SimpleNamespace(type="audio-stop")
             self.provider.text_to_speech("Hello world.", "chapter.mp3", None)
 
-        docker_run = docker_client.return_value.containers.run
+        docker_client.containers.list.assert_called_once_with(all=True, filters={"name": "piper"})
+        other.remove.assert_not_called()
+        docker_run = docker_client.containers.run
+        docker_run.assert_called_once()
+        self.assertEqual(docker_run.call_args.kwargs["name"], "piper")
+        self.assertEqual(docker_run.call_args.kwargs["labels"], {"managed_by": "epub_to_audiobook"})
         environment = docker_run.call_args.kwargs["environment"]
         for key, value in {
             "PIPER_SPEAKER": 0,
@@ -131,5 +170,23 @@ class TestPiperTtsProvider(unittest.TestCase):
             "PIPER_SENTENCE_SILENCE": 0.2,
         }.items():
             self.assertEqual(environment[key], value)
-            matches.assert_any_call(docker_run.return_value, key, str(value))
         export.assert_called_once_with("chapter.mp3", format="mp3")
+
+    def test_docker_rejects_unmanaged_piper_without_removing_it(self):
+        self.config.piper_path = None
+        for status, labels in (("running", None), ("exited", {"managed_by": "other"})):
+            with self.subTest(status=status):
+                container = MagicMock(status=status, labels=labels)
+                container.name = "piper"
+                docker_client = MagicMock()
+                docker_client.containers.list.return_value = [container]
+                with (
+                    patch.object(docker_helper, "get_docker_client", return_value=docker_client),
+                    patch.object(piper, "get_docker_client", return_value=docker_client),
+                    patch.object(piper, "is_env_var_equal", return_value=False),
+                    self.assertRaisesRegex(RuntimeError, "'piper' is unmanaged"),
+                ):
+                    self.provider.text_to_speech("Hello world.", "chapter.mp3", None)
+
+                container.remove.assert_not_called()
+                docker_client.containers.run.assert_not_called()

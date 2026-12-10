@@ -96,7 +96,11 @@ class AudiobookGenerator:
                 collision_check=False,
             )
             output_file = os.path.join(self.config.output_folder, safe_audio_name)
-            if self.config.skip_existing and os.path.isfile(output_file):
+            if (
+                self.config.skip_existing
+                and os.path.isfile(output_file)
+                and os.path.getsize(output_file) > 0
+            ):
                 logger.info("Skipping chapter %s because the audio file exists: %s", idx, output_file)
                 return True
 
@@ -178,8 +182,8 @@ class AudiobookGenerator:
             rough_price = tts_provider.estimate_cost(total_characters)
             logger.info(f"Estimate book voiceover would cost you roughly: ${rough_price:.2f}\n")
 
-            if rough_price == 0:
-                logger.info("Skipping confirmation because the estimated cost is $0.00.")
+            if tts_provider.is_free():
+                logger.info("Skipping confirmation because the TTS provider is free.")
             elif self.config.no_prompt:
                 logger.info("Skipping prompt as passed parameter no_prompt")
             elif self.config.preview:

@@ -26,6 +26,9 @@ class BaseTTSProvider:  # Base interface for TTS providers
     def estimate_cost(self, total_chars):
         raise NotImplementedError
 
+    def is_free(self) -> bool:
+        return False
+
     def get_break_string(self):
         raise NotImplementedError
 

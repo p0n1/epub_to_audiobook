@@ -1,4 +1,5 @@
 import unittest
+from inspect import signature
 from unittest.mock import patch
 
 from openai import OpenAIError
@@ -7,6 +8,7 @@ from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.tts_providers import openai_tts_provider as openai_tts
 from audiobook_generator.tts_providers.base_tts_provider import get_tts_provider
 from audiobook_generator.tts_providers.openai_tts_provider import OpenAITTSProvider
+from audiobook_generator.ui import web_ui
 from tests.test_utils import get_openai_config
 
 
@@ -67,6 +69,36 @@ class TestOpenAiTtsProvider(unittest.TestCase):
                 if instructions:
                     kwargs["instructions"] = instructions
                 create_speech.assert_called_once_with(**kwargs)
+
+    def test_speech_uses_config_from_openai_web_ui(self):
+        form = dict.fromkeys(signature(web_ui.process_ui_form).parameters)
+        form.update(
+            input_file="book.epub", output_dir="output", worker_count=1,
+            model="tts-1", voices="alloy", speed=1.0, openai_output_format="mp3",
+        )
+        with (
+            patch.object(web_ui, "selected_tts", "OpenAI"),
+            patch.object(web_ui, "launch_audiobook_generator") as launch,
+            patch.object(openai_tts, "OpenAI") as client,
+            patch.object(openai_tts, "merge_audio_segments") as merge,
+            patch.object(openai_tts, "set_audio_tags"),
+        ):
+            web_ui.process_ui_form(**form)
+            config, = launch.call_args.args
+            self.assertEqual(config.language, "en-US")
+
+            create_speech = client.return_value.audio.speech.create
+            create_speech.return_value.content = b"audio"
+            OpenAITTSProvider(config).text_to_speech(
+                "Hello world. Second sentence.", "chapter.mp3",
+                AudioTags("Chapter", "Author", "Book", 1),
+            )
+
+        create_speech.assert_called_once_with(
+            model="tts-1", voice="alloy", speed=1.0,
+            input="Hello world. Second sentence.", response_format="mp3",
+        )
+        merge.assert_called_once()
 
     def test_rejects_instructions_for_unsupported_model(self):
         config = get_openai_config()

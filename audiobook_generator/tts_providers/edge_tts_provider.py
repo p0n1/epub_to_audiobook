@@ -272,6 +272,9 @@ class EdgeTTSProvider(BaseTTSProvider):
     def estimate_cost(self, total_chars):
         return math.ceil(total_chars / 1000) * self.price
 
+    def is_free(self) -> bool:
+        return True
+
     def get_break_string(self):
         return " @BRK#"
 

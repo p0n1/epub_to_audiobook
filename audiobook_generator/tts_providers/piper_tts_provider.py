@@ -20,6 +20,8 @@ from audiobook_generator.utils.utils import set_audio_tags
 
 logger = logging.getLogger(__name__)
 
+PIPER_DOCKER_LABELS = {"managed_by": "epub_to_audiobook"}
+
 class PiperTTSProvider(BaseTTSProvider):
     def __init__(self, config: GeneralConfig):
         config.output_format = config.output_format or "mp3"
@@ -66,6 +68,7 @@ class PiperTTSProvider(BaseTTSProvider):
                 image=self.config.piper_docker_image,
                 name=self.docker_container_name,
                 detach=True,
+                labels=PIPER_DOCKER_LABELS,
                 ports={str(self.docker_port): self.docker_port},
                 environment={
                     "PUID": 1000,
@@ -75,26 +78,24 @@ class PiperTTSProvider(BaseTTSProvider):
                 }
             )
             wait_until_initialised(container, "done.")
-            return container
-
-        def get_docker_container():
-            container = get_container("piper")
-            if not container:
-                logger.info("Piper docker container not found")
-                container = start_docker_container()
-            return container
 
         def check_docker_values_match():
             if self.docker_values_checked:
                 return
             logger.info("Checking docker values match")
-            container = get_docker_container()
-            for key, val in values.items():
-                if not is_env_var_equal(container, key, str(val)):
-                    logger.info(f"Environment variable {key} is not equal to {val}, re-deploying docker")
+            container = get_container(self.docker_container_name)
+            if container is None:
+                start_docker_container()
+            else:
+                if (container.labels or {}).get("managed_by") != PIPER_DOCKER_LABELS["managed_by"]:
+                    raise RuntimeError(f"Docker container {self.docker_container_name!r} is unmanaged")
+                if container.status != "running" or any(
+                    not is_env_var_equal(container, key, str(value))
+                    for key, value in values.items()
+                ):
+                    logger.info("Replacing stopped or misconfigured Piper Docker container")
                     remove_container(container)
                     start_docker_container()
-                    break
             self.docker_values_checked = True
 
         async def synthesize_speech(input_text: str):
@@ -208,22 +209,24 @@ class PiperTTSProvider(BaseTTSProvider):
             logger.info("Running Piper TTS command: %s", cmd)
             subprocess.run(cmd, input=text.encode("utf-8"), check=True)
 
-            # set audio tags, need to be done before conversion or opus won't work, not sure why
-            if audio_tags:
-                set_audio_tags(tmpfilename, audio_tags)
             logger.info(
                 f"Piper TTS command completed, converting {tmpfilename} to {self.config.output_format} format"
             )
 
             # Convert the wav file to the desired format
-            AudioSegment.from_wav(tmpfilename).export(
-                output_file, format=self.config.output_format
-            )
+            with tmpfilename.open("rb") as wav_file:
+                audio = AudioSegment.from_wav(wav_file)
+            audio.export(output_file, format=self.config.output_format).close()
+            if audio_tags:
+                set_audio_tags(output_file, audio_tags)
 
             logger.info(f"Conversion completed, output file: {output_file}")
 
     def estimate_cost(self, total_chars):
         return 0  # Piper is free
+
+    def is_free(self) -> bool:
+        return True
 
     def get_break_string(self):
         return ". "

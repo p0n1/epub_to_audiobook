@@ -18,14 +18,11 @@ def get_docker_client():
         exit(1)
 
 def get_container(name):
+    """Return a running or stopped container with the exact name, if present."""
     containers = get_docker_client().containers.list(all=True, filters={"name": name})
-    if containers and len(containers) > 0:
-        if len(containers) > 1:
-            raise RuntimeError(
-                f"More than one container found with name {name}: {containers}"
-            )
-        if containers[0].status == 'running':
-            return containers[0]
+    for container in containers:
+        if container.name == name:
+            return container
 
     logger.info(f"Container with {name} not found.")
     return None

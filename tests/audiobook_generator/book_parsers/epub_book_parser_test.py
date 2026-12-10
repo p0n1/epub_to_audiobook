@@ -1,12 +1,14 @@
 import os
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import ebooklib
 
 from ebooklib import epub
+from PIL import Image
 
 from audiobook_generator.book_parsers.base_book_parser import get_book_parser
 from audiobook_generator.book_parsers.epub_book_parser import EpubBookParser
@@ -118,7 +120,9 @@ class TestGetBookCoverUnit(unittest.TestCase):
         self.parser.book.get_item_with_id.side_effect = (
             lambda item_id: non_image_item if item_id == 'cover' else real_cover
         )
-        self.parser.book.get_metadata.return_value = [(None, {'content': 'cover-image-id'})]
+        self.parser.book.get_metadata.side_effect = lambda _, key: (
+            [(None, {'content': 'cover-image-id'})] if key == 'cover' else []
+        )
 
         cover = self.parser.get_book_cover()
         self.assertEqual(cover, CoverImage(data=b'opf-cover-bytes', mime='image/png'))
@@ -208,6 +212,34 @@ class TestEpubParserRegressions(unittest.TestCase):
         self.book.metadata.clear()
         self.assertIsNone(self.parser.get_book_cover())
         self.book.add_item(epub.EpubImage("art", "images/cover.png", "image/png", b"art"))
+        self.assertEqual(self.parser.get_book_cover(), CoverImage(b"art", "image/png"))
+
+    def test_cover_from_opf_meta_survives_epub_round_trip(self):
+        self.book.set_identifier("opf-cover-test")
+        self.book.set_title("Test Book")
+        with BytesIO() as image_file:
+            Image.new("RGB", (1, 1)).save(image_file, format="PNG")
+            png = image_file.getvalue()
+        self.book.add_item(epub.EpubImage("front-art", "images/front.png", "image/png", png))
+        self.book.add_metadata(None, "meta", "", {"name": "cover", "content": "front-art"})
+        chapter = epub.EpubHtml(uid="chapter", file_name="chapter.xhtml", content="<p>Text.</p>")
+        self.book.add_item(chapter)
+        self.book.add_item(epub.EpubNcx())
+        self.book.add_item(epub.EpubNav())
+        self.book.spine = [chapter]
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.config.input_file = str(Path(directory) / "book.epub")
+            epub.write_epub(self.config.input_file, self.book)
+            cover = EpubBookParser(self.config).get_book_cover()
+
+        self.assertEqual(cover, CoverImage(png, "image/png"))
+
+    def test_opf_meta_targeting_xhtml_falls_back_to_cover_image(self):
+        self.book.add_item(epub.EpubHtml(uid="front-page", file_name="front.xhtml"))
+        self.book.add_metadata("OPF", "meta", "", {"name": "cover", "content": "front-page"})
+        self.book.add_item(epub.EpubImage("art", "images/cover.png", "image/png", b"art"))
+
         self.assertEqual(self.parser.get_book_cover(), CoverImage(b"art", "image/png"))
 
 if __name__ == '__main__':

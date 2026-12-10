@@ -48,15 +48,21 @@ class TestAudiobookGenerator(unittest.TestCase):
                 self.assertFalse(self.generator.process_chapter(*chapter))
             self.assertEqual(list(Path(self.output_folder).iterdir()), [])
 
+            output_file.touch()
             provider.text_to_speech.side_effect = lambda text, path, tags: Path(path).write_bytes(b"complete")
             self.assertTrue(self.generator.process_chapter(*chapter))
             self.assertEqual(output_file.read_bytes(), b"complete")
             self.assertEqual(provider.text_to_speech.call_count, 2)
 
-    def test_confirmation_is_skipped_for_zero_estimated_cost(self):
-        for estimated_cost in (0, 0.01):
+    def test_confirmation_depends_on_provider_and_prompt_options(self):
+        for is_free, no_prompt, preview, should_prompt in (
+            (False, False, False, True),
+            (True, False, False, False),
+            (False, True, False, False),
+            (False, False, True, False),
+        ):
             with (
-                self.subTest(estimated_cost=estimated_cost),
+                self.subTest(is_free=is_free, no_prompt=no_prompt, preview=preview),
                 patch.object(generator, "get_book_parser") as get_parser,
                 patch.object(generator, "get_tts_provider") as get_provider,
                 patch.object(generator, "confirm_conversion") as confirm,
@@ -67,18 +73,19 @@ class TestAudiobookGenerator(unittest.TestCase):
                 parser.get_book_author.return_value = "Author"
                 parser.get_book_cover.return_value = None
                 parser.get_chapters.return_value = [("Chapter", "Chapter text.")]
-                get_provider.return_value.estimate_cost.return_value = estimated_cost
+                get_provider.return_value.is_free.return_value = is_free
+                get_provider.return_value.estimate_cost.return_value = 0.0
+                self.config.no_prompt = no_prompt
+                self.config.preview = preview
                 worker_pool = pool.return_value.__enter__.return_value
                 worker_pool.imap_unordered.return_value = [(1, True)]
 
-                with self.assertLogs(generator.__name__, level="INFO") as logs:
-                    self.generator.run()
+                self.generator.run()
 
-                if estimated_cost == 0:
-                    confirm.assert_not_called()
-                    self.assertIn("estimated cost is $0.00", "\n".join(logs.output))
-                else:
+                if should_prompt:
                     confirm.assert_called_once_with()
+                else:
+                    confirm.assert_not_called()
                 worker_pool.imap_unordered.assert_called_once_with(
                     self.generator.process_chapter_wrapper,
                     [(1, "Chapter", "Chapter text.")],

@@ -60,14 +60,18 @@ class EpubBookParser(BaseBookParser):
 
         # 3. OPF metadata <meta name="cover" content="<id>"/>
         try:
-            meta = self.book.get_metadata('OPF', 'cover')
+            meta = self.book.get_metadata('OPF', 'cover') + [
+                (value, attrs)
+                for value, attrs in self.book.get_metadata('OPF', 'meta')
+                if attrs.get('name') == 'cover'
+            ]
         except KeyError:  # EbookLib raises when the namespace is absent.
             meta = []
-        if meta:
-            cover_id = meta[0][1].get('content')
+        for _, attrs in meta:
+            cover_id = attrs.get('content')
             if cover_id:
                 cover_item = self.book.get_item_with_id(cover_id)
-                if cover_item:
+                if cover_item and (cover_item.media_type or "").startswith("image/"):
                     return CoverImage(data=cover_item.get_content(), mime=cover_item.media_type)
 
         # 4. Fallback: first image whose name contains 'cover'

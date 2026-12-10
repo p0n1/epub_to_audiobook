@@ -6,6 +6,10 @@ from audiobook_generator.utils.utils import split_text
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
 class TestSplitText(unittest.TestCase):
+    def test_missing_language_defaults_to_english(self):
+        text = "Hello world. Second sentence."
+        self.assertEqual(split_text(text, 50, None), [text])
+
     def test_input_file(self):
         """Test input file."""
         input_file = "tests/long_text.txt"

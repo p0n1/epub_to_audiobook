@@ -79,6 +79,7 @@ def process_ui_form(input_file, output_dir, worker_count, log_level, output_text
     global selected_tts
     if selected_tts == "OpenAI":
         config.tts = "openai"
+        config.language = "en-US"
         config.output_format = openai_output_format
         config.voice_name = voices
         config.model_name = model

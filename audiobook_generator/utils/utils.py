@@ -15,7 +15,7 @@ from audiobook_generator.core.audio_tags import AudioTags
 logger = logging.getLogger(__name__)
 
 
-def split_text(text: str, max_chars: int, language: str) -> List[str]:
+def split_text(text: str, max_chars: int, language: str | None) -> List[str]:
     """
     Split text into chunks, where each chunk is as close to max_chars as possible.
     
@@ -34,14 +34,21 @@ def split_text(text: str, max_chars: int, language: str) -> List[str]:
         raise ValueError("max_chars must be positive")
     
     # Use sentencex to get all sentences
-    sentences = list(segment(language, text))
+    effective_language = language or "en-US"
+    sentences = list(segment(effective_language, text))
     
     chunks = []
     current_chunk = ""
     
     for sentence in sentences:
-        # Add a space between sentences if current_chunk is not empty
-        space = " " if current_chunk else ""
+        # Add a space between sentences if current_chunk is not empty and neither side has whitespace
+        space = (
+            " "
+            if current_chunk
+            and not current_chunk[-1].isspace()
+            and not (sentence and sentence[0].isspace())
+            else ""
+        )
         # Check if adding the sentence would exceed max_chars
         if len(current_chunk) + len(space) + len(sentence) <= max_chars:
             current_chunk += space + sentence
