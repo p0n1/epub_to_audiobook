@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "epub-to-audiobook"
-version = "0.9.0"
+version = "0.10.0"
 description = "Convert EPUB ebooks to audiobooks, optimized for Audiobookshelf"
 readme = "README.md"
 license = { file = "LICENSE" }
