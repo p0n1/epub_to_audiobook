@@ -8,7 +8,6 @@ from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.tts_providers import openai_tts_provider as openai_tts
 from audiobook_generator.tts_providers.base_tts_provider import get_tts_provider
 from audiobook_generator.tts_providers.openai_tts_provider import OpenAITTSProvider
-from audiobook_generator.ui import web_ui
 from tests.test_utils import get_openai_config
 
 
@@ -71,6 +70,13 @@ class TestOpenAiTtsProvider(unittest.TestCase):
                 create_speech.assert_called_once_with(**kwargs)
 
     def test_speech_uses_config_from_openai_web_ui(self):
+        try:
+            from audiobook_generator.ui import web_ui
+        except ModuleNotFoundError as exc:
+            if exc.name not in {"gradio", "gradio_log", "PIL"}:
+                raise
+            self.skipTest("requires the optional UI dependencies")
+
         form = dict.fromkeys(signature(web_ui.process_ui_form).parameters)
         form.update(
             input_file="book.epub", output_dir="output", worker_count=1,

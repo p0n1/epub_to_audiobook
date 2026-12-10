@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime, timedelta, timezone
+from threading import Event
 from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
@@ -94,6 +95,32 @@ class TestAzureSpeechRequest(unittest.TestCase):
         self.assertFalse(provider.is_access_token_expired())
         provider.token_expiry_time = datetime.now(timezone.utc) - timedelta(seconds=1)
         self.assertTrue(provider.is_access_token_expired())
+
+    def test_cancellation_stops_token_and_speech_retries(self):
+        for request in ("token", "speech"):
+            with self.subTest(request=request):
+                config = get_azure_config()
+                cancel = config._cancel_event = Event()
+                provider = AzureTTSProvider(config)
+                if request == "speech":
+                    provider.access_token = "fake_token"
+                    provider.token_expiry_time = datetime.now(timezone.utc) + timedelta(minutes=5)
+
+                def cancel_backoff(timeout):
+                    cancel.set()
+                    return True
+
+                with (
+                    patch.object(cancel, "wait", side_effect=cancel_backoff) as wait,
+                    patch.object(azure, "sleep", side_effect=AssertionError("backoff must be interruptible")),
+                    patch.object(azure.requests, "post", side_effect=azure.requests.ConnectionError) as post,
+                ):
+                    with self.assertRaisesRegex(InterruptedError, "Conversion cancelled"):
+                        provider.text_to_speech("Hello.", "chapter.mp3", AudioTags("Chapter", "Author", "Book", 1))
+
+                wait.assert_called_once_with(1)
+                post.assert_called_once()
+                self.assertEqual(post.call_args.args, (provider.TOKEN_URL if request == "token" else provider.TTS_URL,))
 
 
 if __name__ == '__main__':

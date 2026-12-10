@@ -1,11 +1,14 @@
 import base64
 import json
+import os
 import shutil
 import subprocess
 import unittest
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
+from unittest.mock import patch
 
 from mutagen.mp4 import MP4, MP4Cover
 from pydub import AudioSegment
@@ -61,6 +64,66 @@ class TestAudioPackager(unittest.TestCase):
             with self.assertRaises(FileNotFoundError) as raised:
                 package_m4b([(1, "Chapter", str(missing))], "book.m4b", "Book", "Author")
             self.assertIn(str(missing), str(raised.exception))
+
+    def test_cancellation_terminates_ffmpeg_and_discards_staged_audiobook(self):
+        cancel = Event()
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "chapter.mp3"
+            source.touch()
+            output = Path(directory) / "Book.m4b"
+            output.write_bytes(b"existing audiobook")
+            previous_paths = set(Path(directory).iterdir())
+            packager = "audiobook_generator.core.audio_packager"
+            with (
+                patch(f"{packager}._probe_audio_stream", return_value=(300, "mp3", "44100", "1")),
+                patch(f"{packager}.subprocess.Popen") as popen,
+            ):
+                process = popen.return_value.__enter__.return_value
+                process.poll.return_value = None
+
+                def finish_waiting(timeout):
+                    if not cancel.is_set():
+                        staged_output = Path(popen.call_args.args[0][-1])
+                        staged_output.write_bytes(b"partial audiobook")
+                        cancel.set()
+                        raise subprocess.TimeoutExpired("ffmpeg", timeout)
+                    return -15
+
+                process.wait.side_effect = finish_waiting
+                result = package_m4b([(1, "Chapter", str(source))], str(output), "Book", "Author",
+                                     cancel_event=cancel)
+
+                process.terminate.assert_called_once_with()
+                process.wait.assert_called_with(timeout=1)
+            self.assertIsNone(result)
+            self.assertEqual(output.read_bytes(), b"existing audiobook")
+            self.assertEqual(set(Path(directory).iterdir()), previous_paths)
+
+    def test_cancellation_after_ffmpeg_finishes_prevents_publication(self):
+        cancel = Event()
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "chapter.mp3"
+            source.touch()
+            output = Path(directory) / "Book.m4b"
+            output.write_bytes(b"existing audiobook")
+            previous_paths = set(Path(directory).iterdir())
+
+            def finish(command, cancel_event):
+                Path(command[-1]).write_bytes(b"replacement audiobook")
+                cancel_event.set()
+                return True
+
+            packager = "audiobook_generator.core.audio_packager"
+            with (
+                patch(f"{packager}._probe_audio_stream", return_value=(300, "mp3", "44100", "1")),
+                patch(f"{packager}._run_ffmpeg", side_effect=finish),
+            ):
+                result = package_m4b([(1, "Chapter", str(source))], str(output), "Book", "Author",
+                                     cancel_event=cancel)
+
+            self.assertIsNone(result)
+            self.assertEqual(output.read_bytes(), b"existing audiobook")
+            self.assertEqual(set(Path(directory).iterdir()), previous_paths)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires ffmpeg and ffprobe")
@@ -124,6 +187,57 @@ class TestAudioPackagerRoundTrip(unittest.TestCase):
                 tags = MP4(result).tags
                 self.assertEqual(tags["\xa9nam"], ["Book"])
                 self.assertNotIn("covr", tags)
+
+    def test_probe_accepts_relative_filename_beginning_with_dash(self):
+        source = Path(self.chapters[0][2])
+        source.rename(self.directory / "-dash.mp3")
+        cwd = Path.cwd()
+        try:
+            os.chdir(self.directory)
+            duration = probe_audio_duration_ms("-dash.mp3")
+        finally:
+            os.chdir(cwd)
+        self.assertAlmostEqual(duration, 300, delta=50)
+
+    def test_round_trip_mixed_codecs_sample_rates_and_channels(self):
+        chapters = []
+        formats = [("mp3", 44100, 1), ("wav", 16000, 1), ("wav", 48000, 2), ("flac", 32000, 2)]
+        for idx, (extension, rate, channels) in enumerate(formats, 1):
+            path = self.directory / f"tone {idx}.{extension}"
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                 f"sine=frequency={200 * idx}:sample_rate={rate}:duration=0.6",
+                 "-ac", str(channels), str(path)],
+                check=True,
+            )
+            chapters.append((idx, f"Tone {idx}", str(path)))
+
+        package_m4b(chapters, str(self.output), "Book", "Author")
+
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_chapters",
+             "-show_entries", "stream=duration:chapter:chapter_tags=title", "-of", "json",
+             "-i", str(self.output)],
+            check=True, capture_output=True, text=True,
+        )
+        info = json.loads(probe.stdout)
+        self.assertEqual([chapter["tags"]["title"] for chapter in info["chapters"]],
+                         [title for _, title, _ in chapters])
+        audio_duration = float(info["streams"][0]["duration"])
+        chapter_end = float(info["chapters"][-1]["end_time"])
+        self.assertAlmostEqual(audio_duration, chapter_end, delta=0.03)
+        self.assertAlmostEqual(audio_duration, sum(probe_audio_duration_ms(path) for _, _, path in chapters) / 1000,
+                               delta=0.05)
+
+        decoded = AudioSegment.from_file(self.output, format="mp4")
+        for chapter in info["chapters"]:
+            with self.subTest(chapter=chapter["tags"]["title"]):
+                start = round(float(chapter["start_time"]) * 1000)
+                end = round(float(chapter["end_time"]) * 1000)
+                self.assertAlmostEqual(end - start, 600, delta=30)
+                segment = decoded[start + 50:end - 50]
+                self.assertEqual(len(segment), end - start - 100)
+                self.assertGreater(segment.rms, 500)
 
     def test_round_trip_jpeg_cover(self):
         png = self.directory / "source.png"

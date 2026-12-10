@@ -1,7 +1,9 @@
 import asyncio
 import os
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, patch
 
 from pydub import AudioSegment
@@ -199,6 +201,38 @@ class TestEdgeTtsChunkTimeout(unittest.TestCase):
         self.assertTrue(self._run(hang_once))
         self.assertEqual(len(calls), 2)
 
+    def test_cancellation_interrupts_retry_backoff_before_second_attempt(self):
+        config = get_edge_config()
+        cancel = config._cancel_event = threading.Event()
+        waiting = threading.Event()
+        wait_for_cancel = cancel.wait
+        provider = EdgeTTSProvider(config)
+
+        def backoff(timeout):
+            waiting.set()
+            # Use a long wait so returning within the test timeout proves cancellation woke it.
+            return wait_for_cancel(timeout * 30)
+
+        with (
+            patch.object(cancel, "wait", side_effect=backoff) as wait,
+            patch.object(edge_tts_provider, "sleep", side_effect=AssertionError("backoff must be interruptible")),
+            patch.object(CommWithPauses, "get_audio_segment", side_effect=OSError("network unavailable")) as attempt,
+            tempfile.TemporaryDirectory() as tmp,
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            out = os.path.join(tmp, "out.mp3")
+            future = executor.submit(provider.text_to_speech, "Hello world.", out, AudioTags("t", "a", "b", 1))
+            try:
+                self.assertTrue(waiting.wait(timeout=5))
+            finally:
+                cancel.set()
+            with self.assertRaisesRegex(InterruptedError, "Conversion cancelled"):
+                future.result(timeout=5)
+
+            wait.assert_called_once_with(1)
+            attempt.assert_awaited_once()
+            self.assertFalse(os.path.exists(out))
+
 
 if __name__ == '__main__':
-    unittest.main() 
+    unittest.main()

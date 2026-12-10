@@ -251,10 +251,18 @@ class ConversionService:
             tags = AudioTags(title, result.book_author, result.book_title, idx, inspection.cover)
             output_file = error = None
             try:
-                if not hasattr(worker, "provider"):
-                    worker.provider = self._tts_provider_factory(copy(config))
-                event_type, output_file = _process_chapter(config, worker.provider, tags, text)
+                chapter_provider = provider
+                if not config.preview:
+                    if not hasattr(worker, "provider"):
+                        worker_config = copy(config)
+                        worker_config._cancel_event = cancel_event
+                        worker.provider = self._tts_provider_factory(worker_config)
+                    chapter_provider = worker.provider
+                event_type, output_file = _process_chapter(config, chapter_provider, tags, text)
             except Exception as exc:
+                if cancel_event.is_set():
+                    return
+                logger.debug("Chapter %s failed", idx, exc_info=True)
                 error = str(exc) or type(exc).__name__
                 event_type = "chapter_failed"
 
@@ -329,13 +337,21 @@ class ConversionService:
                     ext=".m4b",
                     collision_check=False,
                 )
-                result.m4b_path = package_m4b(
-                    result.output_files,
-                    os.path.join(config.output_folder, m4b_filename),
-                    book_title=result.book_title,
-                    book_author=result.book_author,
-                    cover_path=result.cover_path,
-                )
-                logger.info("Created M4B audiobook at %s", result.m4b_path)
+                try:
+                    m4b_path = package_m4b(
+                        result.output_files,
+                        os.path.join(config.output_folder, m4b_filename),
+                        book_title=result.book_title,
+                        book_author=result.book_author,
+                        cover_path=result.cover_path,
+                        cancel_event=cancel_event,
+                    )
+                except KeyboardInterrupt:
+                    cancel_event.set()
+                    m4b_path = None
+                result.cancelled = cancel_event.is_set()
+                if not result.cancelled and m4b_path is not None:
+                    result.m4b_path = m4b_path
+                    logger.info("Created M4B audiobook at %s", m4b_path)
         emit("cancelled" if result.cancelled else "completed")
         return result

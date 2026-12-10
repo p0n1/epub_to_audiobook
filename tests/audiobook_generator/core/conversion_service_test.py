@@ -183,6 +183,7 @@ class TestConversionService(unittest.TestCase):
         confirm.assert_not_called()
         self.metadata_provider.text_to_speech.assert_not_called()
         self.worker_provider.text_to_speech.assert_not_called()
+        self.provider_factory.assert_called_once_with(self.config)
         self.assertEqual(result.completed_chapters, [2])
         self.assertEqual(result.output_files, [])
         self.assertEqual(self.chapter_path(2, ".txt").read_text(), self.chapters[1][1])
@@ -192,12 +193,13 @@ class TestConversionService(unittest.TestCase):
     def test_packages_m4b_after_successful_conversion(self, package):
         self.config.output_m4b = True
         self.config.skip_existing = True
+        cancel = threading.Event()
         self.output.mkdir()
         self.chapter_path(2).write_bytes(b"existing audio")
         expected_path = str(self.output / "The_Book.m4b")
         package.return_value = expected_path
 
-        result = self.service.convert(self.config, chapter_indices=[2, 1])
+        result = self.service.convert(self.config, chapter_indices=[2, 1], cancel_event=cancel)
 
         self.assertEqual(result.completed_chapters, [1])
         self.assertEqual(result.skipped_chapters, [2])
@@ -207,8 +209,51 @@ class TestConversionService(unittest.TestCase):
             book_title="The Book",
             book_author="The Author",
             cover_path=str(self.output / "cover.png"),
+            cancel_event=cancel,
         )
         self.assertEqual(result.m4b_path, expected_path)
+
+    @patch("audiobook_generator.core.conversion_service.package_m4b")
+    def test_cancellation_during_m4b_packaging_sets_final_status(self, package):
+        self.config.output_m4b = True
+        cancel = threading.Event()
+        events = []
+
+        def cancel_packaging(chapters, path, *, cancel_event, **metadata):
+            self.assertIs(cancel_event, cancel)
+            cancel_event.set()
+            return path
+
+        package.side_effect = cancel_packaging
+        result = self.service.convert(self.config, chapter_indices=[1], cancel_event=cancel, on_event=events.append)
+
+        package.assert_called_once()
+        self.assertTrue(result.cancelled)
+        self.assertIsNone(result.m4b_path)
+        self.assertEqual(events[-1], ConversionEvent("cancelled", completed_chapters=1, total_chapters=1))
+
+    def test_worker_cancellation_is_not_a_chapter_failure(self):
+        cancel = threading.Event()
+        events = []
+
+        def create_worker_provider(worker_config):
+            if worker_config is self.config:
+                return self.metadata_provider
+            self.assertIs(worker_config._cancel_event, cancel)
+            return self.worker_provider
+
+        def synthesize(text, path, tags):
+            cancel.set()
+            raise InterruptedError("Conversion cancelled")
+
+        self.provider_factory.side_effect = create_worker_provider
+        self.worker_provider.text_to_speech.side_effect = synthesize
+        result = self.service.convert(self.config, cancel_event=cancel, on_event=events.append)
+
+        self.assertTrue(result.cancelled)
+        self.assertEqual(result.failed_chapters, [])
+        self.assertEqual(result.output_files, [])
+        self.assertEqual([event.event_type for event in events], ["started", "chapter_started", "cancelled"])
 
     @patch("audiobook_generator.core.conversion_service.package_m4b")
     def test_skips_m4b_when_a_chapter_fails(self, package):

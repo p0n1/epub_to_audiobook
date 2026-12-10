@@ -1,7 +1,7 @@
+import base64
 import os
 import tempfile
 import unittest
-from io import BytesIO
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import MagicMock, Mock, patch
@@ -9,7 +9,6 @@ from unittest.mock import MagicMock, Mock, patch
 import ebooklib
 
 from ebooklib import epub
-from PIL import Image
 
 from audiobook_generator.book_parsers.base_book_parser import get_book_parser
 from audiobook_generator.book_parsers.epub_book_parser import EpubBookParser
@@ -17,6 +16,9 @@ from audiobook_generator.core.cover_image import CoverImage
 from tests.test_utils import get_azure_config
 
 _FIXTURE_PATH = 'examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub'
+PNG_COVER = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+)
 
 
 class TestGetBookParser(unittest.TestCase):
@@ -299,6 +301,46 @@ class TestEpubParserRegressions(unittest.TestCase):
                 self.config.footnote_mode = mode
                 self.assertEqual(self.parser.get_chapters(" ")[0][1], expected)
 
+    def test_plain_numbered_link_keeps_numbered_paragraph(self):
+        self.add_chapter("chapter", (
+            '<body><p>See step <a href="#step2">2</a>.</p>'
+            '<p id="step2">2. Turn the handle.</p></body>'
+        ))
+        for mode in ("remove", "inline"):
+            with self.subTest(mode=mode):
+                self.config.footnote_mode = mode
+                self.assertEqual(self.parser.get_chapters(" ")[0][1], "See step 2. 2. Turn the handle.")
+
+    def test_semantic_endnote_sections(self):
+        self.add_chapter("chapter", (
+            '<body xmlns:epub="http://www.idpf.org/2007/ops">'
+            '<p>First<a role="doc-noteref" href="#f">[1]</a>. '
+            'Second<a href="#g">2</a>.</p>'
+            '<section id="f" role="doc-endnote"><p>Explanation.</p></section>'
+            '<section epub:type="rearnote"><p id="g">More detail.</p></section></body>'
+        ))
+        for mode, expected in (
+            ("remove", "First. Second."),
+            ("inline", "First (Note: Explanation. End of note.) . Second (Note: More detail. End of note.) ."),
+        ):
+            with self.subTest(mode=mode):
+                self.config.footnote_mode = mode
+                self.assertEqual(self.parser.get_chapters(" ")[0][1], expected)
+
+    def test_plain_numbered_link_resolves_target_with_class_or_backlink(self):
+        self.add_chapter("chapter", (
+            '<body><p>Read<a href="#a">1</a> and <a id="citation" href="#b">2</a> next.</p>'
+            '<p id="a" class="footnote">First note.</p>'
+            '<p id="b">Second note. <a href="#citation">Return</a></p></body>'
+        ))
+        for mode, expected in (
+            ("remove", "Read and next."),
+            ("inline", "Read (Note: First note. End of note.) and (Note: Second note. End of note.) next."),
+        ):
+            with self.subTest(mode=mode):
+                self.config.footnote_mode = mode
+                self.assertEqual(self.parser.get_chapters(" ")[0][1], expected)
+
     def test_superscript_contents_and_empty_notes(self):
         self.add_chapter("chapter", (
             '<body><p>Read<sup id="one"><a href="#n1">citation text</a> and x</sup> '
@@ -350,6 +392,11 @@ class TestEpubParserRegressions(unittest.TestCase):
         self.config.remove_urls = True
         self.config.remove_endnotes = True
         self.assertIn("(Note: Download. End of note.)", self.parser.get_chapters(" ")[0][1])
+
+    def test_remove_urls_preserves_adjacent_chinese_prose(self):
+        self.add_chapter("chapter", '<p>详情见<a href="https://example.org">https://example.org</a>了解更多。</p>')
+        self.config.remove_urls = True
+        self.assertEqual(self.parser.get_chapters(" ")[0][1], "详情见了解更多。")
 
     def test_chinese_conversion_applies_to_text_and_title_before_sanitizing(self):
         module = ModuleType("opencc")
@@ -415,10 +462,7 @@ class TestEpubParserRegressions(unittest.TestCase):
     def test_cover_from_opf_meta_survives_epub_round_trip(self):
         self.book.set_identifier("opf-cover-test")
         self.book.set_title("Test Book")
-        with BytesIO() as image_file:
-            Image.new("RGB", (1, 1)).save(image_file, format="PNG")
-            png = image_file.getvalue()
-        self.book.add_item(epub.EpubImage("front-art", "images/front.png", "image/png", png))
+        self.book.add_item(epub.EpubImage("front-art", "images/front.png", "image/png", PNG_COVER))
         self.book.add_metadata(None, "meta", "", {"name": "cover", "content": "front-art"})
         chapter = epub.EpubHtml(uid="chapter", file_name="chapter.xhtml", content="<p>Text.</p>")
         self.book.add_item(chapter)
@@ -431,7 +475,7 @@ class TestEpubParserRegressions(unittest.TestCase):
             epub.write_epub(self.config.input_file, self.book)
             cover = EpubBookParser(self.config).get_book_cover()
 
-        self.assertEqual(cover, CoverImage(png, "image/png"))
+        self.assertEqual(cover, CoverImage(PNG_COVER, "image/png"))
 
     def test_opf_meta_targeting_xhtml_falls_back_to_cover_image(self):
         self.book.add_item(epub.EpubHtml(uid="front-page", file_name="front.xhtml"))

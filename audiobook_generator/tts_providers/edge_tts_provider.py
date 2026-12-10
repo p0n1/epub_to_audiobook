@@ -219,15 +219,20 @@ class EdgeTTSProvider(BaseTTSProvider):
         max_chars = 1800 if self.config.language.startswith("zh") else 3000
 
         text_chunks = split_text(text, max_chars, self.config.language)
+        cancel_event = getattr(self.config, "_cancel_event", None)
 
         # Build in-memory PCM segments for each chunk, then export once to MP3 at target bitrate
         segments: list[AudioSegment] = []
         for i, chunk in enumerate(text_chunks, 1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Conversion cancelled")
             chunk_id = f"chapter-{audio_tags.idx}_{audio_tags.title}_chunk_{i}_of_{len(text_chunks)}"
             logger.info(f"Processing {chunk_id}, length={len(chunk)}")
             logger.debug(f"Processing {chunk_id}, length={len(chunk)}, text=[{chunk}]")
 
             for retry in range(MAX_RETRIES):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Conversion cancelled")
                 try:
                     communicate = CommWithPauses(
                         text=chunk,
@@ -254,7 +259,10 @@ class EdgeTTSProvider(BaseTTSProvider):
                         logger.warning(
                             f"Sleeping for {sleep_time} seconds before retrying, you can also stop the program manually and check error logs."
                         )
-                        sleep(sleep_time)
+                        if cancel_event is None:
+                            sleep(sleep_time)
+                        elif cancel_event.wait(sleep_time):
+                            raise InterruptedError("Conversion cancelled") from e
                     else:
                         raise e
 

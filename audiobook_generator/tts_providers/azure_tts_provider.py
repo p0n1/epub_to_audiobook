@@ -68,7 +68,10 @@ class AzureTTSProvider(BaseTTSProvider):
         return self.access_token
 
     def get_access_token(self) -> str:
+        cancel_event = getattr(self.config, "_cancel_event", None)
         for retry in range(MAX_RETRIES):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Conversion cancelled")
             try:
                 logger.info("Getting new access token")
                 response = requests.post(
@@ -83,7 +86,10 @@ class AzureTTSProvider(BaseTTSProvider):
                     f"Network error while getting access token (attempt {retry + 1}/{MAX_RETRIES}): {e}"
                 )
                 if retry < MAX_RETRIES - 1:
-                    sleep(2 ** retry)
+                    if cancel_event is None:
+                        sleep(2 ** retry)
+                    elif cancel_event.wait(2 ** retry):
+                        raise InterruptedError("Conversion cancelled") from e
                 else:
                     raise e
         raise Exception("Failed to get access token")
@@ -117,10 +123,13 @@ class AzureTTSProvider(BaseTTSProvider):
         max_chars = 1800 if self.config.language.startswith("zh") else 3000
 
         text_chunks = split_text(text, max_chars, self.config.language)
+        cancel_event = getattr(self.config, "_cancel_event", None)
 
         audio_segments = []
         chunk_ids = []
         for i, chunk in enumerate(text_chunks, 1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Conversion cancelled")
             chunk_id = f"chapter-{audio_tags.idx}_{audio_tags.title}_chunk_{i}_of_{len(text_chunks)}"
             logger.info(
                 f"Processing {chunk_id}, length={len(chunk)}"
@@ -139,7 +148,11 @@ class AzureTTSProvider(BaseTTSProvider):
             logger.debug(f"SSML: [{ssml}]")
 
             for retry in range(MAX_RETRIES):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Conversion cancelled")
                 self.auto_renew_access_token()
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Conversion cancelled")
                 headers = {
                     "Authorization": f"Bearer {self.access_token}",
                     "Content-Type": "application/ssml+xml",
@@ -170,7 +183,10 @@ class AzureTTSProvider(BaseTTSProvider):
                     )
                     if retry < MAX_RETRIES - 1:
                         logger.warning(f"Sleeping for {2 ** retry} seconds before retrying, you can also stop the program manually and check error logs.")
-                        sleep(2 ** retry)
+                        if cancel_event is None:
+                            sleep(2 ** retry)
+                        elif cancel_event.wait(2 ** retry):
+                            raise InterruptedError("Conversion cancelled") from e
                     else:
                         raise e
 
