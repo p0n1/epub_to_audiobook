@@ -164,6 +164,83 @@ class TestEdgeTtsProvider(unittest.TestCase):
         parsed = comm.parsed
         self.assertEqual(parsed, ["This is a test without breaks"])
 
+    def test_punctuation_only_without_breaks_does_not_call_edge(self):
+        comm = CommWithPauses(" ... ", "en-US-GuyNeural", "@BRK#")
+        self.assertEqual(comm.parsed, [])
+        with patch.object(comm, "generate_audio") as generate:
+            self.assertEqual(asyncio.run(comm.get_audio_segment()).raw_data, b"")
+        generate.assert_not_called()
+
+    def test_punctuation_only_chapter_is_not_exported(self):
+        provider = EdgeTTSProvider(get_edge_config())
+        with patch.object(AudioSegment, "export") as export:
+            with self.assertRaisesRegex(ValueError, "no meaningful text"):
+                provider.text_to_speech("...", "chapter.mp3", AudioTags("t", "a", "b", 1))
+        export.assert_not_called()
+
+    def test_duplicate_text_before_last_segment_still_gets_a_pause(self):
+        comm = CommWithPauses("same @BRK# other @BRK# same", "en-US-GuyNeural", "@BRK#")
+        with (
+            patch.object(comm, "generate_audio", side_effect=[b"aa", b"bb", b"aa"]),
+            patch.object(comm, "generate_pause", return_value=b"00") as pause,
+        ):
+            segment = asyncio.run(comm.get_audio_segment())
+        self.assertEqual(segment.raw_data, b"aa00bb00aa")
+        self.assertEqual(pause.call_count, 2)
+
+    def test_fixed_locale_names_match_supported_voices(self):
+        languages = edge_tts_provider.get_edge_tts_supported_language()
+        voices = edge_tts_provider.get_edge_tts_supported_voices()
+        for locale, old_locale in (("fil-PH", "fil-P"), ("iu-Cans-CA", "iu-Ca"), ("iu-Latn-CA", "iu-La")):
+            with self.subTest(locale=locale):
+                self.assertIn(locale, languages)
+                self.assertNotIn(old_locale, languages)
+                self.assertTrue(any(voice.startswith(locale + "-") for voice in voices))
+
+    def test_empty_or_undecodable_audio_is_retried_and_never_published(self):
+        valid_audio = AudioSegment.silent(10, frame_rate=24000)
+        for payload, decoded, message in (
+            (b"", None, "received empty audio stream"),
+            (b"invalid", OSError("corrupt MP3"), "Failed to decode EdgeTTS audio chunk"),
+            (b"invalid", AudioSegment.empty(), "decoded empty audio"),
+        ):
+            with self.subTest(message=message):
+                async def stream():
+                    yield {"type": "audio", "data": payload}
+
+                with (
+                    patch.object(edge_tts_provider.edge_tts, "Communicate") as communicate,
+                    patch.object(AudioSegment, "from_mp3", side_effect=[decoded] * 2),
+                    patch.object(AudioSegment, "export") as export,
+                    patch.object(edge_tts_provider, "MAX_RETRIES", 2),
+                    patch.object(edge_tts_provider, "sleep") as sleep,
+                ):
+                    communicate.return_value.stream.side_effect = stream
+                    provider = EdgeTTSProvider(get_edge_config())
+                    with self.assertRaisesRegex(RuntimeError, message) as error:
+                        provider.text_to_speech("Hello.", "chapter.mp3", AudioTags("t", "a", "b", 1))
+                    if isinstance(decoded, Exception):
+                        self.assertIs(error.exception.__cause__, decoded)
+
+                self.assertEqual(communicate.call_count, 2)
+                sleep.assert_called_once_with(1)
+                export.assert_not_called()
+
+        async def stream_once():
+            yield {"type": "audio", "data": b"mp3"}
+
+        with (
+            patch.object(edge_tts_provider.edge_tts, "Communicate") as communicate,
+            patch.object(AudioSegment, "from_mp3", side_effect=[OSError("corrupt MP3"), valid_audio]),
+            patch.object(AudioSegment, "export") as export,
+            patch.object(edge_tts_provider, "sleep"),
+            patch.object(edge_tts_provider, "set_audio_tags"),
+        ):
+            communicate.return_value.stream.side_effect = stream_once
+            provider.text_to_speech("Hello.", "chapter.mp3", AudioTags("t", "a", "b", 1))
+        self.assertEqual(communicate.call_count, 2)
+        export.assert_called_once()
+
 
 class TestEdgeTtsChunkTimeout(unittest.TestCase):
 
@@ -232,6 +309,31 @@ class TestEdgeTtsChunkTimeout(unittest.TestCase):
             wait.assert_called_once_with(1)
             attempt.assert_awaited_once()
             self.assertFalse(os.path.exists(out))
+
+    def test_retry_backoff_is_capped(self):
+        provider = EdgeTTSProvider(get_edge_config())
+        with (
+            patch.object(edge_tts_provider, "MAX_RETRIES", 9),
+            patch.object(edge_tts_provider, "sleep") as sleep,
+            patch.object(CommWithPauses, "get_audio_segment", side_effect=OSError("offline")) as attempt,
+            self.assertRaisesRegex(OSError, "offline"),
+        ):
+            provider.text_to_speech("Hello.", "chapter.mp3", AudioTags("t", "a", "b", 1))
+        self.assertEqual(attempt.await_count, 9)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2, 4, 8, 16, 32, 60, 60])
+
+    def test_interruption_and_validation_errors_are_not_retried(self):
+        provider = EdgeTTSProvider(get_edge_config())
+        for error in (InterruptedError, asyncio.CancelledError, ValueError):
+            with (
+                self.subTest(error=error),
+                patch.object(edge_tts_provider, "sleep") as sleep,
+                patch.object(CommWithPauses, "get_audio_segment", side_effect=error) as attempt,
+                self.assertRaises(error),
+            ):
+                provider.text_to_speech("Hello.", "chapter.mp3", AudioTags("t", "a", "b", 1))
+            attempt.assert_awaited_once()
+            sleep.assert_not_called()
 
 
 if __name__ == '__main__':

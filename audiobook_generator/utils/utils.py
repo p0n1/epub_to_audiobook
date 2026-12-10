@@ -392,7 +392,8 @@ def merge_audio_segments(audio_segments: List[io.BytesIO], output_file: str, out
     if not audio_segments:
         logger.warning("No audio segments to write")
         return
-    if len(audio_segments) == 1:
+    # These raw Azure formats can be concatenated directly without container headers.
+    if len(audio_segments) == 1 or output_format in {"g722", "alaw", "mulaw"}:
         with tempfile.TemporaryDirectory(dir=Path(output_file).absolute().parent) as directory:
             staged = Path(directory) / "output"
             direct_merge_audio_segments(audio_segments, staged)

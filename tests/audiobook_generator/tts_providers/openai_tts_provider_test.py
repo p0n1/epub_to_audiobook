@@ -1,6 +1,7 @@
 import unittest
 from inspect import signature
-from unittest.mock import patch
+from threading import Event
+from unittest.mock import Mock, patch
 
 from openai import OpenAIError
 
@@ -19,14 +20,14 @@ class TestOpenAiTtsProvider(unittest.TestCase):
         with self.assertRaises(OpenAIError):
             get_tts_provider(config)
 
-    @patch.dict('os.environ', {'OPENAI_API_KEY': 'fake_key'})
+    @patch.dict('os.environ', {'OPENAI_API_KEY': 'fake_key'}, clear=True)
     def test_estimate_cost(self):
         config = get_openai_config()
         tts_provider = get_tts_provider(config)
         self.assertIsInstance(tts_provider, OpenAITTSProvider)
         self.assertEqual(tts_provider.estimate_cost(1000000), 15)
 
-    @patch.dict('os.environ', {'OPENAI_API_KEY': 'fake_key'})
+    @patch.dict('os.environ', {'OPENAI_API_KEY': 'fake_key'}, clear=True)
     def test_default_args(self):
         config = get_openai_config()
         config.model_name = None
@@ -106,10 +107,74 @@ class TestOpenAiTtsProvider(unittest.TestCase):
         merge.assert_called_once()
 
     def test_rejects_instructions_for_unsupported_model(self):
-        config = get_openai_config()
-        config.instructions = "Speak softly."
-        with self.assertRaisesRegex(ValueError, "Instructions are only supported"):
-            OpenAITTSProvider(config)
+        for model in ("tts-1", "tts-1-hd"):
+            with (
+                self.subTest(model=model),
+                patch.dict("os.environ", {"OPENAI_BASE_URL": "https://api.openai.com/v1"}, clear=True),
+                self.assertRaisesRegex(ValueError, "Instructions are only supported"),
+            ):
+                config = get_openai_config()
+                config.model_name = model
+                config.instructions = "Speak softly."
+                OpenAITTSProvider(config)
+
+    def test_custom_and_dated_models_accept_instructions_with_appropriate_pricing(self):
+        for base_url, model, is_free, cost in (
+            ("https://api.openai.com/v1/", "gpt-4o-mini-tts-2025-12-15", False, 3.0),
+            ("https://API。OPENAI。COM.:443/v1", "gpt-4o-mini-tts", False, 3.0),
+            ("https://api.openai.com@other.invalid/v1", "tts-1", True, 0.0),
+            ("http://kokoro.invalid/v1", "kokoro", True, 0.0),
+            ("https://api.openai.com.example/v1", "tts-1", True, 0.0),
+        ):
+            with (
+                self.subTest(base_url=base_url, model=model),
+                patch.dict("os.environ", {"OPENAI_BASE_URL": base_url}, clear=True),
+                patch.object(openai_tts, "OpenAI") as client,
+                patch.object(openai_tts, "merge_audio_segments"),
+                patch.object(openai_tts, "set_audio_tags"),
+            ):
+                config = get_openai_config()
+                config.model_name = model
+                config.instructions = "Speak softly."
+                provider = OpenAITTSProvider(config)
+                self.assertIs(provider.is_free(), is_free)
+                self.assertEqual(provider.estimate_cost(1000000), cost)
+                create = client.return_value.audio.speech.create
+                create.return_value.content = b"audio"
+                provider.text_to_speech(
+                    "Hello.", "chapter.mp3", AudioTags("Chapter", "Author", "Book", 1)
+                )
+                create.assert_called_once()
+                self.assertEqual(create.call_args.kwargs["model"], model)
+                self.assertEqual(create.call_args.kwargs["instructions"], config.instructions)
+
+    def test_cancellation_prevents_further_requests_and_output(self):
+        for chunks, initially_cancelled in ((["First", "Second"], False), (["Only"], False), (["Only"], True)):
+            with (
+                self.subTest(chunks=chunks, initially_cancelled=initially_cancelled),
+                patch.object(openai_tts, "OpenAI") as client,
+                patch.object(openai_tts, "split_text", return_value=chunks),
+                patch.object(openai_tts, "merge_audio_segments") as merge,
+                patch.object(openai_tts, "set_audio_tags") as tags,
+            ):
+                config = get_openai_config()
+                cancel = config._cancel_event = Event()
+                if initially_cancelled:
+                    cancel.set()
+
+                def cancel_during_request(**kwargs):
+                    cancel.set()
+                    return Mock(content=b"audio")
+
+                create = client.return_value.audio.speech.create
+                create.side_effect = cancel_during_request
+                with self.assertRaisesRegex(InterruptedError, "Conversion cancelled"):
+                    OpenAITTSProvider(config).text_to_speech(
+                        "Hello.", "chapter.mp3", AudioTags("Chapter", "Author", "Book", 1)
+                    )
+                self.assertEqual(create.call_count, 0 if initially_cancelled else 1)
+                merge.assert_not_called()
+                tags.assert_not_called()
 
 
 if __name__ == '__main__':

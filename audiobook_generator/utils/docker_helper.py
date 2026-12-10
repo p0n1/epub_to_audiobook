@@ -1,21 +1,24 @@
 import logging
-from time import sleep
+from threading import Lock
+from time import monotonic, sleep
+
 import docker
 
 logger = logging.getLogger(__name__)
 
 
 _client = None
+_client_lock = Lock()
 
 def get_docker_client():
-    try:
-        global _client
-        if not _client:
-            _client = docker.from_env()
+    global _client
+    with _client_lock:
+        if _client is None:
+            try:
+                _client = docker.from_env()
+            except Exception as e:
+                raise RuntimeError(f"Failed to connect to Docker. Make sure it is installed and running: {e}") from e
         return _client
-    except Exception as e:
-        logger.error(f"Failed to connect to Docker. Make sure its installed and running. Error: {e}")
-        exit(1)
 
 def get_container(name):
     """Return a running or stopped container with the exact name, if present."""
@@ -27,39 +30,37 @@ def get_container(name):
     logger.info(f"Container with {name} not found.")
     return None
 
-def wait_until_initialised(container, log_keyword, time_out=30):
-    counter = 0
-    while counter < time_out:
-        log = container.logs(tail=1).decode()
+def wait_until_initialised(container, log_keyword, time_out=30, cancel_event=None):
+    deadline = monotonic() + time_out
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Conversion cancelled")
+        log = container.logs(tail=50).decode(errors="replace")
         if log_keyword in log:
             return
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Docker container did not log {log_keyword!r} within {time_out} seconds")
         logger.info("Waiting for container to be ready...")
-        sleep(1)
-        counter += 1
+        interval = min(1, remaining)
+        if cancel_event is None:
+            sleep(interval)
+        elif cancel_event.wait(interval):
+            raise InterruptedError("Conversion cancelled")
 
 def remove_container(container):
     if container:
         container.remove(force=True)
 
 def get_container_env_value(container, env_var):
-    env = container.attrs['Config']['Env']
-    for var in env:
-        var_data = var.split("=")
-        name = var_data[0]
-        value = var_data[1]
-        if name == env_var:
-            return value
+    env = container.attrs['Config'].get('Env')
+    for var in env or ():
+        if "=" in var:
+            name, value = var.split("=", 1)
+            if name == env_var:
+                return value
     return None
 
 def is_env_var_equal(container, env_var_name, expected_value):
-    envs = container.attrs['Config']['Env']
-    for var in envs:
-        if "=" in var:
-            var_data = var.split("=")
-            name = var_data[0]
-            value = var_data[1]
-            if name == env_var_name:
-                if value == expected_value:
-                    return True
-                return False
-    return False
+    value = get_container_env_value(container, env_var_name)
+    return value is not None and value == expected_value

@@ -18,7 +18,7 @@ from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 
 logger = logging.getLogger(__name__)
 
-MAX_RETRIES = 12  # Max_retries constant for network errors
+MAX_RETRIES = 6  # Total attempts per chunk
 # edge-tts' receive_timeout does not cover a stalled websocket, so a dropped
 # connection can hang forever; cap each chunk so it fails and gets retried.
 CHUNK_TIMEOUT_SECONDS = 300
@@ -71,10 +71,6 @@ class CommWithPauses:
             "Parsing the text, looking for break/pauses in text: "
             f"<{self.full_text}>"
         )
-        if self.break_string not in self.full_text:
-            logger.debug("No break/pauses found in the text")
-            return [self.full_text]
-
         parts = self.full_text.split(self.break_string)
 
         # Filter out empty parts and parts that don't contain meaningful text which may cause NoAudioReceived error in Edge TTS, then strip each meaningful part
@@ -116,11 +112,11 @@ class CommWithPauses:
 
     async def chunkify(self):
         logger.debug("Chunkifying the text")
-        for content in self.parsed:
+        for idx, content in enumerate(self.parsed):
             logger.debug(f"content from parsed: <{content}>")
             audio_bytes = await self.generate_audio(content)
             self.file.write(audio_bytes)
-            if content != self.parsed[-1] and self.break_duration > 0:
+            if idx < len(self.parsed) - 1 and self.break_duration > 0:
                 # only same break duration for all breaks is supported now
                 pause_bytes = self.generate_pause(self.break_duration)
                 self.file.write(pause_bytes)
@@ -141,26 +137,25 @@ class CommWithPauses:
             if chunk["type"] == "audio":
                 temp_chunk.write(chunk["data"])
 
+        if temp_chunk.getbuffer().nbytes == 0:
+            raise RuntimeError("EdgeTTS received empty audio stream for text chunk")
         temp_chunk.seek(0)
-        # handle the case where the chunk is empty
         try:
             logger.debug("Decoding the chunk")
             decoded_chunk = AudioSegment.from_mp3(temp_chunk)
+        except (InterruptedError, asyncio.CancelledError):
+            raise
         except Exception as e:
-            logger.warning(
-                f"Failed to decode the chunk, reason: {e}, returning a silent chunk."
-            )
-            decoded_chunk = AudioSegment.silent(0, 24000)
+            raise RuntimeError(f"Failed to decode EdgeTTS audio chunk: {e}") from e
+        if len(decoded_chunk.raw_data) == 0:
+            raise RuntimeError("EdgeTTS decoded empty audio for non-empty text chunk")
         logger.debug("Returning the decoded chunk")
         return decoded_chunk.raw_data  # type: ignore
 
     async def get_audio_stream(self) -> io.BytesIO:
-        await self.chunkify() # main logic to chunkify the text and generate audio segments
-
-        self.file.seek(0)
-        audio: AudioSegment = AudioSegment.from_raw(
-            self.file, sample_width=2, frame_rate=24000, channels=1
-        )
+        audio = await self.get_audio_segment()
+        if not audio.raw_data:
+            raise ValueError("EdgeTTS found no meaningful text to synthesize")
 
         output_bytes = io.BytesIO()
         audio.export(output_bytes, format=self.output_format_ext)
@@ -172,6 +167,8 @@ class CommWithPauses:
         Generate and return an AudioSegment (PCM) so callers can merge in-memory
         and perform a single encode at the end to avoid quality loss.
         """
+        if not self.parsed:
+            return AudioSegment.silent(0, frame_rate=24000)
         await self.chunkify()
         self.file.seek(0)
         return AudioSegment.from_raw(self.file, sample_width=2, frame_rate=24000, channels=1)
@@ -248,14 +245,17 @@ class EdgeTTSProvider(BaseTTSProvider):
                     segment = asyncio.run(
                         asyncio.wait_for(communicate.get_audio_segment(), CHUNK_TIMEOUT_SECONDS)
                     )
-                    segments.append(segment)
+                    if segment.raw_data:
+                        segments.append(segment)
                     break  # success
+                except (InterruptedError, ValueError):
+                    raise
                 except Exception as e:
                     logger.warning(
                         f"Error while converting text to speech for {chunk_id} (attempt {retry + 1}/{MAX_RETRIES}): {e}"
                     )
                     if retry < MAX_RETRIES - 1:
-                        sleep_time = 2**retry
+                        sleep_time = min(60, 2**retry)
                         logger.warning(
                             f"Sleeping for {sleep_time} seconds before retrying, you can also stop the program manually and check error logs."
                         )
@@ -264,8 +264,12 @@ class EdgeTTSProvider(BaseTTSProvider):
                         elif cancel_event.wait(sleep_time):
                             raise InterruptedError("Conversion cancelled") from e
                     else:
-                        raise e
+                        raise
 
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Conversion cancelled")
+        if not segments:
+            raise ValueError("EdgeTTS found no meaningful text to synthesize")
         # Merge all PCM segments
         combined = AudioSegment.empty()
         for seg in segments:
@@ -273,7 +277,7 @@ class EdgeTTSProvider(BaseTTSProvider):
 
         # Export once to MP3 at the desired bitrate to avoid downsampling artifacts
         target_bitrate = self._get_target_bitrate()
-        combined.export(output_file, format=self.get_output_file_extension(), bitrate=target_bitrate)
+        combined.export(output_file, format=self.get_output_file_extension(), bitrate=target_bitrate).close()
 
         set_audio_tags(output_file, audio_tags)
 
@@ -313,9 +317,9 @@ def get_edge_tts_supported_language():
         "cs-CZ", "cy-GB", "da-DK", "de-AT", "de-CH", "de-DE", "el-GR", "en-AU", "en-CA", "en-GB", "en-HK", "en-IE",
         "en-IN", "en-KE", "en-NG", "en-NZ", "en-PH", "en-SG", "en-TZ", "en-US", "en-ZA", "es-AR", "es-BO", "es-CL",
         "es-CO", "es-CR", "es-CU", "es-DO", "es-EC", "es-ES", "es-GQ", "es-GT", "es-HN", "es-MX", "es-NI", "es-PA",
-        "es-PE", "es-PR", "es-PY", "es-SV", "es-US", "es-UY", "es-VE", "et-EE", "fa-IR", "fi-FI", "fil-P", "fr-BE",
+        "es-PE", "es-PR", "es-PY", "es-SV", "es-US", "es-UY", "es-VE", "et-EE", "fa-IR", "fi-FI", "fil-PH", "fr-BE",
         "fr-CA", "fr-CH", "fr-FR", "ga-IE", "gl-ES", "gu-IN", "he-IL", "hi-IN", "hr-HR", "hu-HU", "id-ID", "is-IS",
-        "it-IT", "iu-Ca", "iu-La", "ja-JP", "jv-ID", "ka-GE", "kk-KZ", "km-KH", "kn-IN", "ko-KR", "lo-LA", "lt-LT",
+        "it-IT", "iu-Cans-CA", "iu-Latn-CA", "ja-JP", "jv-ID", "ka-GE", "kk-KZ", "km-KH", "kn-IN", "ko-KR", "lo-LA", "lt-LT",
         "lv-LV", "mk-MK", "ml-IN", "mn-MN", "mr-IN", "ms-MY", "mt-MT", "my-MM", "nb-NO", "ne-NP", "nl-BE", "nl-NL",
         "pl-PL", "ps-AF", "pt-BR", "pt-PT", "ro-RO", "ru-RU", "si-LK", "sk-SK", "sl-SI", "so-SO", "sq-AL", "sr-RS",
         "su-ID", "sv-SE", "sw-KE", "sw-TZ", "ta-IN", "ta-LK", "ta-MY", "ta-SG", "te-IN", "th-TH", "tr-TR", "uk-UA",

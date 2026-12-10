@@ -1,9 +1,8 @@
 import io
 import logging
 import math
-import tempfile
 import os
-from pydub import AudioSegment
+from httpx import URL
 
 from openai import OpenAI
 
@@ -33,14 +32,30 @@ Emotions: Calm reassurance, empathy, and gratitude.
 Pronunciation: Clear, precise: Ensures clarity, especially with key details. Focus on key words like 'refund' and 'patience.' 
 Pauses: Before and after the apology to give space for processing the apology."""
 
+
+def _is_custom_base_url() -> bool:
+    base_url = os.environ.get("OPENAI_BASE_URL", "").strip()
+    if not base_url:
+        return False
+    # Use the SDK transport's hostname normalization (including IDNA).
+    url = URL(base_url)
+    return url.scheme != "https" or url.raw_host.removesuffix(b".") != b"api.openai.com" or url.port not in (None, 443)
+
+
+def _is_mini_tts_model(model: str) -> bool:
+    return model == "gpt-4o-mini-tts" or model.startswith("gpt-4o-mini-tts-")
+
+
 def get_price(model):
     # https://platform.openai.com/docs/pricing#transcription-and-speech-generation
     if model == "tts-1": # $15 per 1 mil chars
         return 0.015
     elif model == "tts-1-hd": # $30 per 1 mil chars
         return 0.03
-    elif model == "gpt-4o-mini-tts": # $12 per 1 mil tokens (not chars, as 1 token is ~4 chars)
-        return 0.003 # TODO: this could be very wrong for Chinese. Not sure how openai calculates the audio token count.
+    elif _is_mini_tts_model(model):
+        # Rough character-based estimate. Actual cost depends on token usage,
+        # including generated audio, and varies by language and speech duration.
+        return 0.003
     else:
         logger.warning(f"OpenAI: Unsupported model name: {model}, unable to retrieve the price")
         return 0.0
@@ -54,7 +69,8 @@ class OpenAITTSProvider(BaseTTSProvider):
         config.instructions = config.instructions or None
         config.output_format = config.output_format or "mp3"
 
-        self.price = get_price(config.model_name)
+        self._custom_base_url = _is_custom_base_url()
+        self.price = 0.0 if self.is_free() else get_price(config.model_name)
         super().__init__(config)
 
         self.client = OpenAI(max_retries=4)  # User should set OPENAI_API_KEY environment variable
@@ -69,6 +85,7 @@ class OpenAITTSProvider(BaseTTSProvider):
         max_chars = 1800
 
         text_chunks = split_text(text, max_chars, self.config.language)
+        cancel_event = getattr(self.config, "_cancel_event", None)
 
         audio_segments = []
         chunk_ids = []
@@ -92,6 +109,8 @@ class OpenAITTSProvider(BaseTTSProvider):
             )
             if self.config.instructions:
                 speech_kwargs["instructions"] = self.config.instructions
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Conversion cancelled")
             response = self.client.audio.speech.create(**speech_kwargs)
 
             # Log response details
@@ -102,7 +121,8 @@ class OpenAITTSProvider(BaseTTSProvider):
             audio_segments.append(io.BytesIO(response.content))
             chunk_ids.append(chunk_id)
 
-        # Use utility function to merge audio segments
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Conversion cancelled")
         merge_audio_segments(audio_segments, output_file, self.config.output_format, chunk_ids, self.config.use_pydub_merge)
 
         set_audio_tags(output_file, audio_tags)
@@ -118,8 +138,17 @@ class OpenAITTSProvider(BaseTTSProvider):
             raise ValueError(f"OpenAI: Unsupported output format: {self.config.output_format}")
         if self.config.speed < 0.25 or self.config.speed > 4.0:
             raise ValueError(f"OpenAI: Unsupported speed: {self.config.speed}")
-        if self.config.instructions and self.config.model_name != "gpt-4o-mini-tts":
-            raise ValueError(f"OpenAI: Instructions are only supported for 'gpt-4o-mini-tts' model")
+        if (
+            self.config.instructions
+            and not self.is_free()
+            and not _is_mini_tts_model(self.config.model_name)
+        ):
+            raise ValueError("OpenAI: Instructions are only supported for 'gpt-4o-mini-tts' models")
+
+    def is_free(self) -> bool:
+        return self._custom_base_url
 
     def estimate_cost(self, total_chars):
+        if self.is_free():
+            return 0.0
         return math.ceil(total_chars / 1000) * self.price

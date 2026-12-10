@@ -3,8 +3,10 @@ import io
 import logging
 import math
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from time import sleep
+
 import requests
 
 from audiobook_generator.core.audio_tags import AudioTags
@@ -14,8 +16,44 @@ from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 
 logger = logging.getLogger(__name__)
 
-MAX_RETRIES = 12  # Max_retries constant for network errors
+MAX_RETRIES = 6  # Total attempts per request
 REQUEST_TIMEOUT_SECONDS = 60
+MAX_BREAKS_PER_REQUEST = 40
+ILLEGAL_XML_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
+
+
+def _is_retryable_request_error(exc: requests.exceptions.RequestException) -> bool:
+    if isinstance(exc, requests.exceptions.HTTPError) and exc.response is not None:
+        status = exc.response.status_code
+        return status in (408, 429) or 500 <= status < 600
+    return isinstance(exc, (
+        requests.exceptions.ConnectionError,
+        requests.exceptions.Timeout,
+        requests.exceptions.ChunkedEncodingError,
+    ))
+
+
+def _wait_before_retry(exc: requests.exceptions.RequestException, retry: int, cancel_event):
+    delay = min(60, 2 ** retry)
+    response = exc.response
+    if response is not None and response.status_code in (429, 503):
+        retry_after = response.headers.get("Retry-After", "").strip()
+        if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", retry_after):
+            delay = min(60, float(retry_after))
+
+    logger.warning("Waiting %s seconds before retrying Azure TTS", delay)
+    if cancel_event is None:
+        sleep(delay)
+    elif cancel_event.wait(delay):
+        raise InterruptedError("Conversion cancelled") from exc
+
+
+def _split_at_break_limit(chunk: str, marker: str):
+    parts = chunk.split(marker)
+    while len(parts) > MAX_BREAKS_PER_REQUEST + 1:
+        yield marker.join(parts[:MAX_BREAKS_PER_REQUEST]) + marker
+        parts = parts[MAX_BREAKS_PER_REQUEST:]
+    yield marker.join(parts)
 
 
 class AzureTTSProvider(BaseTTSProvider):
@@ -85,14 +123,10 @@ class AzureTTSProvider(BaseTTSProvider):
                 logger.warning(
                     f"Network error while getting access token (attempt {retry + 1}/{MAX_RETRIES}): {e}"
                 )
-                if retry < MAX_RETRIES - 1:
-                    if cancel_event is None:
-                        sleep(2 ** retry)
-                    elif cancel_event.wait(2 ** retry):
-                        raise InterruptedError("Conversion cancelled") from e
-                else:
-                    raise e
-        raise Exception("Failed to get access token")
+                if not _is_retryable_request_error(e) or retry == MAX_RETRIES - 1:
+                    raise
+                _wait_before_retry(e, retry, cancel_event)
+        raise RuntimeError("Failed to get Azure TTS access token")
 
     def _build_ssml(self, escaped_text: str) -> str:
         prosody = {
@@ -122,7 +156,12 @@ class AzureTTSProvider(BaseTTSProvider):
         # Adjust this value based on your testing
         max_chars = 1800 if self.config.language.startswith("zh") else 3000
 
-        text_chunks = split_text(text, max_chars, self.config.language)
+        break_marker = self.get_break_string().strip()
+        text_chunks = [
+            limited_chunk
+            for chunk in split_text(ILLEGAL_XML_CHARS.sub("", text), max_chars, self.config.language)
+            for limited_chunk in _split_at_break_limit(chunk, break_marker)
+        ]
         cancel_event = getattr(self.config, "_cancel_event", None)
 
         audio_segments = []
@@ -141,20 +180,21 @@ class AzureTTSProvider(BaseTTSProvider):
             logger.debug(f"Escaped text: [{escaped_text}]")
             # replace MAGIC_BREAK_STRING with a break tag for section/paragraph break
             escaped_text = escaped_text.replace(
-                self.get_break_string().strip(),
+                break_marker,
                 f" <break time='{self.config.break_duration}ms' /> ",
             )  # strip in case leading bank is missing
             ssml = self._build_ssml(escaped_text)
             logger.debug(f"SSML: [{ssml}]")
 
+            cached_token = self.access_token if not self.is_access_token_expired() else None
             for retry in range(MAX_RETRIES):
                 if cancel_event is not None and cancel_event.is_set():
                     raise InterruptedError("Conversion cancelled")
-                self.auto_renew_access_token()
+                token = self.auto_renew_access_token()
                 if cancel_event is not None and cancel_event.is_set():
                     raise InterruptedError("Conversion cancelled")
                 headers = {
-                    "Authorization": f"Bearer {self.access_token}",
+                    "Authorization": f"Bearer {token}",
                     "Content-Type": "application/ssml+xml",
                     "X-Microsoft-OutputFormat": self.config.output_format,
                     "User-Agent": "Python",
@@ -181,15 +221,21 @@ class AzureTTSProvider(BaseTTSProvider):
                     logger.warning(
                         f"Error while converting text to speech (attempt {retry + 1}): {e}"
                     )
-                    if retry < MAX_RETRIES - 1:
-                        logger.warning(f"Sleeping for {2 ** retry} seconds before retrying, you can also stop the program manually and check error logs.")
-                        if cancel_event is None:
-                            sleep(2 ** retry)
-                        elif cancel_event.wait(2 ** retry):
-                            raise InterruptedError("Conversion cancelled") from e
-                    else:
-                        raise e
+                    if (e.response is not None and e.response.status_code == 401
+                            and cached_token is not None and token == cached_token):
+                        if self.access_token == token:
+                            self.token_expiry_time = datetime.now(timezone.utc)
+                        cached_token = None
+                        if retry < MAX_RETRIES - 1:
+                            continue
+                    if not _is_retryable_request_error(e) or retry == MAX_RETRIES - 1:
+                        raise
+                    _wait_before_retry(e, retry, cancel_event)
 
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Conversion cancelled")
+        if not audio_segments:
+            raise ValueError("Azure TTS found no text to synthesize")
         # Use utility function to merge audio segments
         merge_audio_segments(audio_segments, output_file, self.get_output_file_extension(), chunk_ids, self.config.use_pydub_merge)
 
@@ -207,7 +253,12 @@ class AzureTTSProvider(BaseTTSProvider):
             return "silk"
         elif self.config.output_format.endswith("pcm"):
             return "pcm"
+        elif self.config.output_format == "g722-16khz-64kbps":
+            return "g722"
         elif self.config.output_format.startswith("raw"):
+            suffix = self.config.output_format.rsplit("-", 1)[-1]
+            if suffix in ("alaw", "mulaw"):
+                return suffix
             return "wav"
         elif self.config.output_format.startswith("webm"):
             return "webm"

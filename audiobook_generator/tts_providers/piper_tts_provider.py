@@ -1,10 +1,14 @@
 import asyncio
 import json
 import logging
+import os
 import re
+import shutil
 import subprocess
 import tempfile
+from contextlib import suppress
 from pathlib import Path
+from threading import Lock
 
 import requests
 from pydub import AudioSegment
@@ -21,6 +25,14 @@ from audiobook_generator.utils.utils import set_audio_tags
 logger = logging.getLogger(__name__)
 
 PIPER_DOCKER_LABELS = {"managed_by": "epub_to_audiobook"}
+PIPER_DOCKER_LOCK = Lock()
+WYOMING_READ_TIMEOUT = 60
+
+
+def _check_cancelled(cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("Conversion cancelled")
+
 
 class PiperTTSProvider(BaseTTSProvider):
     def __init__(self, config: GeneralConfig):
@@ -43,14 +55,22 @@ class PiperTTSProvider(BaseTTSProvider):
         text = re.sub(r"[^\S\r\n]?[—–―…()][^\S\r\n]?", "; ", text)  # Add speech pause after: em dash, en dash, horizontal bar, ellipsis, (, )
         logger.debug(f"After Piper-specific text processing: <{text[:100]}>")
 
-        if self.config.piper_path:
+        if self.config.piper_path and not os.environ.get("PIPER_HOST"):
             logger.info("Local Piper installation selected")
             self._text_to_speech_local(text, output_file, audio_tags)
         else:
-            logger.info("Docker Piper selected")
+            logger.info("Wyoming Piper selected")
             self._text_to_speech_docker(text, output_file, audio_tags)
 
-    def _text_to_speech_docker(self, text: str, output_file: str, audio_tags: AudioTags):
+    def check_docker_values_match(self, cancel_event):
+        with PIPER_DOCKER_LOCK:
+            _check_cancelled(cancel_event)
+            if self.docker_values_checked:
+                return
+            self._ensure_docker_container(cancel_event)
+            self.docker_values_checked = True
+
+    def _ensure_docker_container(self, cancel_event):
         config = self.config
         values = {"PIPER_VOICE": str(config.model_name)}
         for key, value, default in (
@@ -62,7 +82,20 @@ class PiperTTSProvider(BaseTTSProvider):
         ):
             values[key] = type(default)(value) if value is not None else default
 
-        def start_docker_container():
+        container = get_container(self.docker_container_name)
+        if container is not None:
+            if (container.labels or {}).get("managed_by") != PIPER_DOCKER_LABELS["managed_by"]:
+                raise RuntimeError(f"Docker container {self.docker_container_name!r} is unmanaged")
+            if container.status != "running" or any(
+                not is_env_var_equal(container, key, str(value))
+                for key, value in values.items()
+            ):
+                logger.info("Replacing stopped or misconfigured Piper Docker container")
+                remove_container(container)
+                container = None
+
+        if container is None:
+            _check_cancelled(cancel_event)
             logger.info("Starting docker container")
             container = get_docker_client().containers.run(
                 image=self.config.piper_docker_image,
@@ -77,104 +110,150 @@ class PiperTTSProvider(BaseTTSProvider):
                     **values,
                 }
             )
-            wait_until_initialised(container, "done.")
-
-        def check_docker_values_match():
-            if self.docker_values_checked:
-                return
-            logger.info("Checking docker values match")
-            container = get_container(self.docker_container_name)
-            if container is None:
-                start_docker_container()
-            else:
-                if (container.labels or {}).get("managed_by") != PIPER_DOCKER_LABELS["managed_by"]:
-                    raise RuntimeError(f"Docker container {self.docker_container_name!r} is unmanaged")
-                if container.status != "running" or any(
-                    not is_env_var_equal(container, key, str(value))
-                    for key, value in values.items()
-                ):
-                    logger.info("Replacing stopped or misconfigured Piper Docker container")
+            try:
+                wait_until_initialised(container, "done.", cancel_event=cancel_event)
+            except Exception:
+                try:
                     remove_container(container)
-                    start_docker_container()
-            self.docker_values_checked = True
+                except Exception:
+                    logger.exception("Could not remove Piper container after startup failed")
+                raise
 
-        async def synthesize_speech(input_text: str):
-            client = AsyncTcpClient('localhost', 10200)
-            synthesize = Synthesize(text=input_text)
-            request_event = synthesize.event()
+    async def synthesize_speech(self, text: str, host: str, port: int) -> AudioSegment:
+        audio_data = bytearray()
+        sample_rate = 22050
+        sample_width = 2
+        channels = 1
 
-            audio_data = bytearray()
-            sample_rate = 22050  # Default sample rate
-            sample_width = 2  # Default to 16-bit audio
-            channels = 1  # Default to mono
+        client = AsyncTcpClient(host, port)
+        async with client:
+            await client.write_event(Synthesize(text=text).event())
+            while True:
+                try:
+                    response_event = await asyncio.wait_for(client.read_event(), WYOMING_READ_TIMEOUT)
+                except asyncio.TimeoutError as exc:
+                    raise TimeoutError("Timed out waiting for Piper Wyoming audio") from exc
+                if response_event is None:
+                    raise RuntimeError("Piper Wyoming connection closed before audio-stop")
+                if response_event.type == "error":
+                    raise RuntimeError(f"Piper Wyoming error: {response_event.data}")
+                if response_event.type == "audio-start":
+                    sample_rate = response_event.data.get("rate", sample_rate)
+                    sample_width = response_event.data.get("width", sample_width)
+                    if sample_width > 4:
+                        sample_width //= 8
+                    channels = response_event.data.get("channels", channels)
+                elif response_event.type == "audio-chunk":
+                    audio_data.extend(response_event.payload or b"")
+                elif response_event.type == "audio-stop":
+                    if not audio_data and text.strip():
+                        raise RuntimeError("Piper Wyoming returned empty audio")
+                    return AudioSegment(
+                        data=bytes(audio_data),
+                        sample_width=sample_width,
+                        frame_rate=sample_rate,
+                        channels=channels,
+                    )
+                else:
+                    logger.debug("Ignoring Wyoming event type: %s", response_event.type)
 
-            async with client:
-                await client.write_event(request_event)
+    def _text_to_speech_docker(self, text: str, output_file: str, audio_tags: AudioTags):
+        cancel_event = getattr(self.config, "_cancel_event", None)
+        _check_cancelled(cancel_event)
+        host = os.environ.get("PIPER_HOST")
+        if host:
+            port = int(os.environ.get("PIPER_PORT") or self.docker_port)
+        else:
+            host, port = "localhost", self.docker_port
+            self.check_docker_values_match(cancel_event)
 
-                while True:
-                    response_event = await client.read_event()
-                    if response_event is None:
-                        break
+        async def synthesize():
+            _check_cancelled(cancel_event)
+            if cancel_event is None:
+                return await self.synthesize_speech(text, host, port)
+            task = asyncio.create_task(self.synthesize_speech(text, host, port))
+            try:
+                while not task.done():
+                    _check_cancelled(cancel_event)
+                    await asyncio.wait((task,), timeout=0.1)
+                return task.result()
+            finally:
+                if not task.done():
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
 
-                    if response_event.type == "audio-start":
-                        sample_rate = response_event.data.get("rate", sample_rate)
-                        sample_width = response_event.data.get("width", sample_width)
-                        if sample_width > 4:
-                            sample_width = sample_width // 8
-                        channels = response_event.data.get("channels", channels)
-                    elif response_event.type == "audio-chunk" and response_event.payload:
-                        audio_data.extend(response_event.payload)
-                    elif response_event.type == "audio-stop":
-                        return AudioSegment(
-                            data=bytes(audio_data),
-                            sample_width=sample_width,
-                            frame_rate=sample_rate,
-                            channels=channels,
-                        )
-                    else:
-                        logger.error(f"Unknown event type: {response_event.type}")
-            return None, sample_rate, sample_width, channels
+        audio_segment = asyncio.run(synthesize())
+        _check_cancelled(cancel_event)
+        self._export_audio(audio_segment, output_file, audio_tags)
 
-        # Start Text to Speech with Docker Piper
-        check_docker_values_match()
-        audio_segment = asyncio.run(synthesize_speech(text))
-        audio_segment.export(output_file, format=self.config.output_format)
-        if audio_tags:
-            set_audio_tags(output_file, audio_tags)
+    def _export_audio(self, audio, output_file, audio_tags):
+        destination = Path(output_file)
+        with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+            staged = Path(directory) / ("chapter" + destination.suffix)
+            audio.export(staged, format=self.config.output_format).close()
+            if audio_tags:
+                set_audio_tags(staged, audio_tags)
+            _check_cancelled(getattr(self.config, "_cancel_event", None))
+            staged.replace(destination)
 
 
     def download_voice_model(self) -> Path:
+        cancel_event = getattr(self.config, "_cancel_event", None)
+        _check_cancelled(cancel_event)
         model_name = self.config.model_name
-        voice_model_root_path = Path(self.config.piper_path).parent / "espeak-ng-data" / "voices"
+        if model_name:
+            local_model = Path(model_name).expanduser()
+            if local_model.suffix.lower() == ".onnx" and local_model.is_file():
+                return local_model
+
+        parts = str(model_name or "").split("-")
+        if len(parts) != 3 or any(not part or not part.replace("_", "").isalnum() for part in parts):
+            raise ValueError(f"Invalid Piper model name {model_name!r}. Expected lang-voice-quality or an existing .onnx file")
+        language_long, voice, quality = parts
+        language_short = language_long.split("_")[0]
+
+        model_dir = os.environ.get("PIPER_MODEL_DIR")
+        if model_dir:
+            voice_model_root_path = Path(model_dir).expanduser()
+        else:
+            voice_model_root_path = Path.home() / ".cache" / "epub_to_audiobook" / "piper"
+            executable = shutil.which(os.path.expanduser(self.config.piper_path)) if self.config.piper_path else None
+            if executable:
+                legacy_dir = Path(executable).parent / "espeak-ng-data" / "voices"
+                legacy_model = legacy_dir / f"{model_name}.onnx"
+                if legacy_model.is_file() and legacy_model.with_suffix(".onnx.json").is_file():
+                    return legacy_model
+
         voice_model_root_path.mkdir(parents=True, exist_ok=True)
         voice_model_path = voice_model_root_path / f"{model_name}.onnx"
         metadata_path = voice_model_path.with_suffix(".onnx.json")
-        if voice_model_path.is_file() and metadata_path.is_file():
-            return voice_model_path
-
-        language_long, voice, quality = model_name.split("-", 2)
-        language_short = language_long.split("_")[0]
         model_url = f"{self.base_voice_model_url}/{language_short}/{language_long}/{voice}/{quality}"
         for file_path in (voice_model_path, metadata_path):
             if file_path.is_file():
                 continue
 
+            _check_cancelled(cancel_event)
             url = f"{model_url}/{file_path.name}?download=true"
             logger.info("Downloading %s to %s", url, file_path)
             with tempfile.TemporaryDirectory(dir=voice_model_root_path) as download_dir:
                 download_path = Path(download_dir) / file_path.name
-                with requests.get(url, stream=True) as response:
+                with requests.get(url, stream=True, timeout=60) as response:
                     response.raise_for_status()
                     with download_path.open("wb") as file:
                         for chunk in response.iter_content(chunk_size=8192):
+                            _check_cancelled(cancel_event)
                             file.write(chunk)
+                _check_cancelled(cancel_event)
+                if download_path.stat().st_size == 0:
+                    raise RuntimeError(f"Piper downloaded an empty voice file: {file_path.name}")
                 download_path.replace(file_path)
             logger.info("Finished downloading %s", url)
         return voice_model_path
 
-    def _build_local_cmd(self, voice_model_path, tmpfilename):
+    def _build_local_cmd(self, voice_model_path, tmpfilename, executable=None):
         config = self.config
-        cmd = [config.piper_path, "--model", str(voice_model_path)]
+        cmd = [executable or config.piper_path, "--model", str(voice_model_path)]
         if config.piper_speaker is not None:
             num_speakers = None
             metadata_path = Path(f"{voice_model_path}.json")
@@ -197,7 +276,10 @@ class PiperTTSProvider(BaseTTSProvider):
         return cmd
 
     def _text_to_speech_local(self, text: str, output_file: str, audio_tags: AudioTags):
-        if not Path(self.config.piper_path).exists():
+        cancel_event = getattr(self.config, "_cancel_event", None)
+        _check_cancelled(cancel_event)
+        executable = shutil.which(os.path.expanduser(self.config.piper_path))
+        if executable is None:
             raise FileNotFoundError(f"Piper executable not found at {self.config.piper_path}")
 
         voice_model_path = self.download_voice_model()
@@ -205,10 +287,34 @@ class PiperTTSProvider(BaseTTSProvider):
             logger.debug("created temporary directory %r", tmpdirname)
 
             tmpfilename = Path(tmpdirname) / "piper.wav"
-            cmd = self._build_local_cmd(voice_model_path, tmpfilename)
+            cmd = self._build_local_cmd(voice_model_path, tmpfilename, executable)
             logger.info("Running Piper TTS command: %s", cmd)
-            subprocess.run(cmd, input=text.encode("utf-8"), check=True)
+            _check_cancelled(cancel_event)
+            input_bytes = text.encode("utf-8")
+            if cancel_event is None:
+                subprocess.run(cmd, input=input_bytes, check=True)
+            else:
+                # A file-backed stdin lets Piper read at its own pace while we poll.
+                with tempfile.TemporaryFile() as stdin:
+                    stdin.write(input_bytes)
+                    stdin.seek(0)
+                    with subprocess.Popen(cmd, stdin=stdin) as process:
+                        while process.poll() is None and not cancel_event.wait(0.1):
+                            pass
+                        if process.poll() is None:
+                            process.terminate()
+                            try:
+                                process.wait(timeout=2)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
+                                process.wait()
+                        _check_cancelled(cancel_event)
+                        if process.returncode != 0:
+                            raise subprocess.CalledProcessError(process.returncode, cmd)
 
+            _check_cancelled(cancel_event)
+            if tmpfilename.is_symlink() or not tmpfilename.is_file() or tmpfilename.stat().st_size == 0:
+                raise RuntimeError("Piper executable did not produce a non-empty WAV file")
             logger.info(
                 f"Piper TTS command completed, converting {tmpfilename} to {self.config.output_format} format"
             )
@@ -216,9 +322,10 @@ class PiperTTSProvider(BaseTTSProvider):
             # Convert the wav file to the desired format
             with tmpfilename.open("rb") as wav_file:
                 audio = AudioSegment.from_wav(wav_file)
-            audio.export(output_file, format=self.config.output_format).close()
-            if audio_tags:
-                set_audio_tags(output_file, audio_tags)
+            if not audio.raw_data:
+                raise RuntimeError("Piper executable returned an empty WAV file")
+            _check_cancelled(cancel_event)
+            self._export_audio(audio, output_file, audio_tags)
 
             logger.info(f"Conversion completed, output file: {output_file}")
 
@@ -401,7 +508,7 @@ voice_data = {
         "faber": {"medium": None}
     },
     "pt_PT": {
-        "tugаo": {"medium": None}
+        "tugão": {"medium": None}
     },
     "ro_RO": {
         "mihai": {"medium": None}
