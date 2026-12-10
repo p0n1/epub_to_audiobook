@@ -189,7 +189,8 @@ usage: main.py [-h] [--tts {azure,openai,edge,piper}]
                [--newline_mode {single,double,none}]
                [--title_mode {auto,tag_text,first_few}]
                [--chapter_start CHAPTER_START] [--chapter_end CHAPTER_END]
-               [--output_text] [--remove_endnotes] [--remove_reference_numbers]
+               [--output_text] [--output_m4b] [--remove_endnotes]
+               [--remove_reference_numbers]
                [--remove_urls] [--footnote_mode {keep,remove,inline}]
                [--zh_convert {none,t2s,s2t}]
                [--search_and_replace_file SEARCH_AND_REPLACE_FILE]
@@ -263,6 +264,9 @@ options:
   --output_text         Enable Output Text. This will export a plain text file
                         for each chapter specified and write the files to the
                         output folder specified.
+  --output_m4b          Package chapter audio into a single M4B with chapter
+                        markers, book metadata, and cover art. Requires
+                        ffmpeg and ffprobe.
   --remove_endnotes     This will remove endnote numbers from the end or
                         middle of sentences. This is useful for academic
                         books.
@@ -350,6 +354,8 @@ python3 main.py examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub output_
 ```
 
 Executing the above command will generate a directory named `output_folder` and save the MP3 files for each chapter inside it using default TTS provider and voice. Once generated, you can import these audio files into [Audiobookshelf](https://github.com/advplyr/audiobookshelf) or play them with any audio player of your choice.
+
+Add `--output_m4b` to also create a single `.m4b` audiobook with chapter markers, book metadata, and an embedded JPEG or PNG cover when available. This option requires `ffmpeg` and `ffprobe` on your `PATH`.
 
 ## Preview Mode
 

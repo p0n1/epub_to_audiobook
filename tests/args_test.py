@@ -11,6 +11,7 @@ class TestHandleArgs(unittest.TestCase):
         config = handle_args()
         self.assertEqual(config.tts, 'azure')
         self.assertFalse(config.remove_urls)
+        self.assertFalse(config.output_m4b)
         self.assertEqual(config.footnote_mode, 'keep')
         self.assertEqual(config.zh_convert, 'none')
 
@@ -23,6 +24,10 @@ class TestHandleArgs(unittest.TestCase):
         self.assertTrue(config.remove_urls)
         self.assertEqual(config.footnote_mode, 'inline')
         self.assertEqual(config.zh_convert, 't2s')
+
+    @patch('sys.argv', ['program', 'input_file.epub', 'output_folder', '--output_m4b'])
+    def test_output_m4b_arg(self):
+        self.assertTrue(handle_args().output_m4b)
 
     # Test openai arguments
     @patch('sys.argv', ['program', 'input_file.epub', 'output_folder', '--tts', 'openai'])

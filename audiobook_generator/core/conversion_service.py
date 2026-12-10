@@ -1,5 +1,6 @@
 """Inspect books and convert chapters independently of the CLI."""
 
+import logging
 import mimetypes
 import os
 import tempfile
@@ -12,11 +13,14 @@ from typing import Callable, Optional, Sequence
 
 from audiobook_generator.book_parsers.base_book_parser import BaseBookParser, get_book_parser
 from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core.audio_packager import package_m4b
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.cover_image import CoverImage
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider, get_tts_provider
 from audiobook_generator.utils.filename_sanitizer import make_safe_filename
 
+
+logger = logging.getLogger(__name__)
 
 _MIME_TO_EXT = {
     "image/jpeg": "jpg",
@@ -84,6 +88,7 @@ class ConversionResult:
     cancelled: bool
     output_files: list[tuple[int, str, str]]
     cover_path: Optional[str] = None
+    m4b_path: Optional[str] = None
 
 
 def _process_chapter(
@@ -313,5 +318,24 @@ class ConversionService:
         result.failed_chapters.sort()
         result.output_files.sort()
         result.cancelled = cancel_event.is_set()
+        if config.output_m4b and not config.preview and not result.cancelled:
+            if result.failed_chapters:
+                logger.warning("M4B packaging skipped because one or more chapters failed.")
+            elif result.output_files:
+                m4b_filename = make_safe_filename(
+                    title=result.book_title,
+                    idx=None,
+                    output_dir=config.output_folder,
+                    ext=".m4b",
+                    collision_check=False,
+                )
+                result.m4b_path = package_m4b(
+                    result.output_files,
+                    os.path.join(config.output_folder, m4b_filename),
+                    book_title=result.book_title,
+                    book_author=result.book_author,
+                    cover_path=result.cover_path,
+                )
+                logger.info("Created M4B audiobook at %s", result.m4b_path)
         emit("cancelled" if result.cancelled else "completed")
         return result

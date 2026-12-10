@@ -83,10 +83,13 @@ class TestConversionService(unittest.TestCase):
         self.assertIsNone(self.config.output_format)
         self.assertFalse(self.output.exists())
 
-    def test_explicit_selection_deduplicates_and_keeps_original_indices(self):
+    @patch("audiobook_generator.core.conversion_service.package_m4b")
+    def test_explicit_selection_deduplicates_and_keeps_original_indices(self, package):
         self.config.chapter_start = 99
         result = self.service.convert(self.config, chapter_indices=[4, 2, 4])
 
+        package.assert_not_called()
+        self.assertIsNone(result.m4b_path)
         self.assertEqual(result.total_chapters, 2)
         self.assertEqual(result.completed_chapters, [2, 4])
         self.assertEqual(result.output_files, [
@@ -185,6 +188,58 @@ class TestConversionService(unittest.TestCase):
         self.assertEqual(self.chapter_path(2, ".txt").read_text(), self.chapters[1][1])
         self.assertFalse(self.chapter_path(2).exists())
 
+    @patch("audiobook_generator.core.conversion_service.package_m4b")
+    def test_packages_m4b_after_successful_conversion(self, package):
+        self.config.output_m4b = True
+        self.config.skip_existing = True
+        self.output.mkdir()
+        self.chapter_path(2).write_bytes(b"existing audio")
+        expected_path = str(self.output / "The_Book.m4b")
+        package.return_value = expected_path
+
+        result = self.service.convert(self.config, chapter_indices=[2, 1])
+
+        self.assertEqual(result.completed_chapters, [1])
+        self.assertEqual(result.skipped_chapters, [2])
+        package.assert_called_once_with(
+            [(1, "First", str(self.chapter_path(1))), (2, "Second", str(self.chapter_path(2)))],
+            expected_path,
+            book_title="The Book",
+            book_author="The Author",
+            cover_path=str(self.output / "cover.png"),
+        )
+        self.assertEqual(result.m4b_path, expected_path)
+
+    @patch("audiobook_generator.core.conversion_service.package_m4b")
+    def test_skips_m4b_when_a_chapter_fails(self, package):
+        self.config.output_m4b = True
+        synthesize = self.worker_provider.text_to_speech.side_effect
+
+        def fail_second(text, path, tags):
+            if tags.idx == 2:
+                raise OSError("synthesis failed")
+            synthesize(text, path, tags)
+
+        self.worker_provider.text_to_speech.side_effect = fail_second
+        with self.assertLogs("audiobook_generator.core.conversion_service", level="WARNING") as logs:
+            result = self.service.convert(self.config, chapter_indices=[1, 2])
+
+        self.assertEqual(result.completed_chapters, [1])
+        self.assertEqual(result.failed_chapters, [(2, "synthesis failed")])
+        self.assertIn("M4B packaging skipped because one or more chapters failed.", logs.records[0].message)
+        package.assert_not_called()
+        self.assertIsNone(result.m4b_path)
+
+    @patch("audiobook_generator.core.conversion_service.package_m4b")
+    def test_skips_m4b_in_preview(self, package):
+        self.config.output_m4b = self.config.preview = True
+
+        result = self.service.convert(self.config, chapter_indices=[1])
+
+        self.assertEqual(result.completed_chapters, [1])
+        package.assert_not_called()
+        self.assertIsNone(result.m4b_path)
+
     def test_paid_confirmation_receives_selected_inspection_and_can_decline(self):
         self.metadata_provider.is_free.return_value = False
         self.config.output_text = True
@@ -229,8 +284,10 @@ class TestConversionService(unittest.TestCase):
         self.metadata_provider.text_to_speech.assert_not_called()
         self.assertEqual(self.worker_provider.text_to_speech.call_count, 3)
 
-    def test_cancel_waits_for_running_chapters_and_stops_the_rest(self):
+    @patch("audiobook_generator.core.conversion_service.package_m4b")
+    def test_cancel_waits_for_running_chapters_and_stops_the_rest(self, package):
         self.config.worker_count = 2
+        self.config.output_m4b = True
         cancel = threading.Event()
         both_running = threading.Barrier(2, timeout=5)
         release_first = threading.Event()
@@ -273,6 +330,8 @@ class TestConversionService(unittest.TestCase):
             [event.chapter_idx for event in events if event.event_type == "chapter_started"], [1, 2],
         )
         self.assertEqual(events[-1], ConversionEvent("cancelled", completed_chapters=2, total_chapters=4))
+        package.assert_not_called()
+        self.assertIsNone(result.m4b_path)
 
     def test_keyboard_interrupt_signals_running_worker_before_waiting_for_it(self):
         cancel = threading.Event()

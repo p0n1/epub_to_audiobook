@@ -75,6 +75,11 @@ def handle_args():
         help="Enable Output Text. This will export a plain text file for each chapter specified and write the files to the output folder specified.",
     )
     parser.add_argument(
+        "--output_m4b",
+        action="store_true",
+        help="Package chapter audio into a single M4B with chapter markers, book metadata, and cover art. Requires ffmpeg and ffprobe.",
+    )
+    parser.add_argument(
         "--remove_endnotes",
         action="store_true",
         help="This will remove endnote numbers from the end or middle of sentences. This is useful for academic books.",

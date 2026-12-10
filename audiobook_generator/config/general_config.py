@@ -5,6 +5,7 @@ class GeneralConfig:
         self.output_folder = getattr(args, 'output_folder', None)
         self.preview = getattr(args, 'preview', None)
         self.output_text = getattr(args, 'output_text', None)
+        self.output_m4b = getattr(args, 'output_m4b', False)
         self.log = getattr(args, 'log', None)
         self.log_file = None
         self.no_prompt = getattr(args, 'no_prompt', None)
