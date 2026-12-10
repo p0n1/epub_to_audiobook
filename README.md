@@ -189,7 +189,9 @@ usage: main.py [-h] [--tts {azure,openai,edge,piper}]
                [--newline_mode {single,double,none}]
                [--title_mode {auto,tag_text,first_few}]
                [--chapter_start CHAPTER_START] [--chapter_end CHAPTER_END]
-               [--output_text] [--remove_endnotes]
+               [--output_text] [--remove_endnotes] [--remove_reference_numbers]
+               [--remove_urls] [--footnote_mode {keep,remove,inline}]
+               [--zh_convert {none,t2s,s2t}]
                [--search_and_replace_file SEARCH_AND_REPLACE_FILE]
                [--worker_count WORKER_COUNT]
                [--voice_name VOICE_NAME] [--output_format OUTPUT_FORMAT]
@@ -264,6 +266,20 @@ options:
   --remove_endnotes     This will remove endnote numbers from the end or
                         middle of sentences. This is useful for academic
                         books.
+  --remove_reference_numbers
+                        Strip bracketed reference numbers such as [3].
+  --remove_urls         Strip raw HTTP, HTTPS, FTP, FTPS, and mailto URLs from
+                        EPUB text.
+  --footnote_mode {keep,remove,inline}
+                        Keep EPUB footnotes (default), remove resolved
+                        citations and note blocks, or read notes inline
+                        where cited. Inline notes retain numbers when using
+                        the legacy number-removal options.
+  --zh_convert {none,t2s,s2t}
+                        Convert EPUB text and chapter titles to simplified
+                        (t2s) or traditional (s2t) Chinese. Default is none.
+                        For conversion, install the optional dependency
+                        with pip install '.[zh]'.
   --search_and_replace_file SEARCH_AND_REPLACE_FILE
                         Path to a file that contains 1 regex replace per line,
                         to help with fixing pronunciations, etc. The format

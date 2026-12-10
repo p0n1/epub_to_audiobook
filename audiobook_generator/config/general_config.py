@@ -19,6 +19,9 @@ class GeneralConfig:
         self.chapter_end = getattr(args, 'chapter_end', None)
         self.remove_endnotes = getattr(args, 'remove_endnotes', None)
         self.remove_reference_numbers = getattr(args, 'remove_reference_numbers', None)
+        self.remove_urls = getattr(args, 'remove_urls', False)
+        self.footnote_mode = getattr(args, 'footnote_mode', 'keep') or 'keep'
+        self.zh_convert = getattr(args, 'zh_convert', 'none') or 'none'
         self.search_and_replace_file = getattr(args, 'search_and_replace_file', None)
 
         # TTS provider: common arguments

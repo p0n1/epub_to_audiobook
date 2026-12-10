@@ -1,6 +1,10 @@
 import logging
+import posixpath
 import re
+from collections import defaultdict
+from itertools import groupby
 from typing import List, Optional, Tuple
+from urllib.parse import unquote, urlsplit
 
 import ebooklib
 from bs4 import BeautifulSoup
@@ -18,6 +22,64 @@ _BLOCK_TAGS = {
     "blockquote", "pre", "table", "tr", "td", "th", "caption", "figure", "figcaption",
     "section", "article", "aside", "header", "footer", "nav", "body",
 }
+
+_URL = re.compile(
+    r"""(?<![ \t])[ \t]*(?a:\b)(?:https?://|ftps?://|mailto:)[^\s<>"'“”‘’。．，、；：！？（）［］【】《》]+""",
+    re.IGNORECASE,
+)
+_SENTENCE_PUNCTUATION = ".,!?;:。．，、；：！？"
+_CLOSING_BRACKETS = {")": "(", "]": "["}
+_NUMBER_MARKER = r"\d+(?:\.\d+)*"
+_BRACKETED_MARKER = rf"(?:\[{_NUMBER_MARKER}\]|\({_NUMBER_MARKER}\))"
+_SYMBOL_MARKER = r"[*†‡§¹²³⁴⁵⁶⁷⁸⁹⁰]+"
+_FOOTNOTE_MARKER = re.compile(rf"(?:{_BRACKETED_MARKER}|[注註]?{_NUMBER_MARKER}|{_SYMBOL_MARKER})")
+_NOTE_ID = re.compile(r"(?:footnote|endnote|note|fn|nt|n|注|註)(?:$|[\d_.:-])", re.IGNORECASE)
+_LEADING_NOTE_MARKER = re.compile(
+    rf"^(?:{_BRACKETED_MARKER}|{_NUMBER_MARKER}[.)](?!\d)|"
+    rf"(?:[注註]{_NUMBER_MARKER}|{_SYMBOL_MARKER})(?=\s|$))\s*"
+)
+_BACK_ARROW = re.compile(r"[↩⤴↑↺⏎][\ufe0e\ufe0f]?")
+_ENDNOTE_NUMBER = re.compile(r'(?<!\d\.)(?<=[a-zA-Z.,!?;”")])(?!\d+\.\d)\d+')
+_REFERENCE_NUMBER = re.compile(r"\[\d+(\.\d+)?\]")
+
+
+def _strip_url(match: re.Match[str]) -> str:
+    url = match[0]
+    end = len(url)
+    unpaired = {}
+    while end:
+        last = url[end - 1]
+        if last in _CLOSING_BRACKETS:
+            if last not in unpaired:
+                unpaired[last] = url.count(last) - url.count(_CLOSING_BRACKETS[last])
+            if unpaired[last] <= 0:
+                break
+            unpaired[last] -= 1
+        elif last not in _SENTENCE_PUNCTUATION:
+            break
+        end -= 1
+
+    suffix = url[end:]
+    following = match.string[match.end():match.end() + 1]
+    if suffix or (following and following in _SENTENCE_PUNCTUATION + ")]）］】》"):
+        return suffix
+    # Retain the original word boundary when the URL was preceded by spaces.
+    return url[:len(url) - len(url.lstrip(" \t"))]
+
+
+def _get_zh_converter(mode: str):
+    if not mode or mode == "none":
+        return None
+    if mode not in ("t2s", "s2t"):
+        raise ValueError(f"Invalid Chinese conversion mode: {mode}")
+    try:
+        from opencc import OpenCC
+    except ImportError as error:
+        raise ImportError(
+            "Chinese conversion (--zh_convert) requires opencc-python-reimplemented. "
+            "Install it with: pip install opencc-python-reimplemented (or pip install '.[zh]')"
+        ) from error
+    return OpenCC(mode)
 
 
 class EpubBookParser(BaseBookParser):
@@ -85,15 +147,30 @@ class EpubBookParser(BaseBookParser):
     def get_chapters(self, break_string) -> List[Tuple[str, str]]:
         chapters = []
         search_and_replaces = self.get_search_and_replaces()
-        # Read in spine (reading) order; the manifest order can be anything
-        for idref, _ in self.book.spine:
-            item = self.book.get_item_with_id(idref)
-            if item is None or item.get_type() != ebooklib.ITEM_DOCUMENT:
-                continue
-            content = item.get_content()
-            soup = BeautifulSoup(content, "lxml-xml")
+        converter = _get_zh_converter(self.config.zh_convert)
+        documents = self._spine_documents()
+        inline_notes = {}
+        if self.config.footnote_mode in ("remove", "inline"):
+            documents = list(documents)
+            inline_notes = self._process_footnotes(documents)
+
+        for _, soup in documents:
             self._separate_glued_blocks(soup)
-            raw = soup.get_text(strip=False)
+            notes = inline_notes.get(id(soup), ())
+            protect_notes = bool(notes) and (self.config.remove_endnotes or self.config.remove_reference_numbers)
+            if protect_notes:
+                # Apply legacy number cleanup only to the prose between the inserted notes.
+                parts = []
+                for is_note, strings in groupby(soup.strings, key=lambda node: id(node) in notes):
+                    text = "".join(strings)
+                    if self.config.remove_urls:
+                        text = _URL.sub(_strip_url, text)
+                    parts.append(text if is_note else self._remove_reference_markers(text))
+                raw = "".join(parts)
+            else:
+                raw = soup.get_text(strip=False)
+                if self.config.remove_urls:
+                    raw = _URL.sub(_strip_url, raw)
             logger.debug(f"Raw text: <{raw[:]}>")
 
             # Replace excessive whitespaces and newline characters based on the mode
@@ -110,20 +187,8 @@ class EpubBookParser(BaseBookParser):
             cleaned_text = re.sub(r"\s+", " ", cleaned_text)
             logger.debug(f"Cleaned text step 2: <{cleaned_text[:100]}>")
 
-            # Removes end-note numbers
-            if self.config.remove_endnotes:
-                # Preserve both sides of a decimal, including embedded values like v2.5.
-                cleaned_text = re.sub(
-                    r'(?<!\d\.)(?<=[a-zA-Z.,!?;”")])(?!\d+\.\d)\d+',
-                    "",
-                    cleaned_text,
-                )
-                logger.debug(f"Cleaned text step 4: <{cleaned_text[:100]}>")
-
-            # Removes references numbers like [1] or [2.3]
-            if self.config.remove_reference_numbers:
-                cleaned_text = re.sub(r'\[\d+(\.\d+)?\]', '', cleaned_text)
-                logger.debug(f"Cleaned text step 4.1 (removed brackets): <{cleaned_text[:100]}>")
+            if not protect_notes:
+                cleaned_text = self._remove_reference_markers(cleaned_text)
 
             # Does user defined search and replaces
             for search_and_replace in search_and_replaces:
@@ -153,6 +218,9 @@ class EpubBookParser(BaseBookParser):
                 title = cleaned_text[:60]
             else:
                 raise ValueError("Unsupported title_mode")
+            if converter is not None:
+                cleaned_text = converter.convert(cleaned_text)
+                title = converter.convert(title)
             logger.debug(f"Raw title: <{title}>")
             title = self._sanitize_title(title, break_string)
             logger.debug(f"Sanitized title: <{title}>")
@@ -160,6 +228,184 @@ class EpubBookParser(BaseBookParser):
             chapters.append((title, cleaned_text))
             soup.decompose()
         return chapters
+
+    def _spine_documents(self):
+        # The manifest order can differ from the reading order.
+        for idref, _ in self.book.spine:
+            item = self.book.get_item_with_id(idref)
+            if item is not None and item.get_type() == ebooklib.ITEM_DOCUMENT:
+                yield posixpath.normpath(item.get_name()), BeautifulSoup(item.get_content(), "lxml-xml")
+
+    def _remove_reference_markers(self, text: str) -> str:
+        if self.config.remove_endnotes:
+            # Preserve decimals, including embedded values like v2.5.
+            text = _ENDNOTE_NUMBER.sub("", text)
+        if self.config.remove_reference_numbers:
+            text = _REFERENCE_NUMBER.sub("", text)
+        return text
+
+    def _process_footnotes(self, documents) -> dict[int, set[int]]:
+        by_path = dict(documents)
+        by_basename = defaultdict(list)
+        for path, soup in by_path.items():
+            by_basename[posixpath.basename(path)].append(soup)
+
+        def resolve(path, soup, href):
+            try:
+                link = urlsplit(href)
+            except ValueError:
+                return None, ""
+            if link.scheme or link.netloc or not link.fragment:
+                return None, ""
+            if link.path:
+                relative_path = unquote(link.path)
+                soup = by_path.get(posixpath.normpath(posixpath.join(posixpath.dirname(path), relative_path)))
+                if soup is None:
+                    matches = by_basename[posixpath.basename(relative_path)]
+                    if len(matches) == 1:
+                        soup = matches[0]
+            return soup, unquote(link.fragment)
+
+        # Resolve every citation before removing any targets. Group by container
+        # identity because several fragment IDs can point into the same note.
+        references = defaultdict(list)
+        containers = {}
+        for path, soup in documents:
+            for anchor in soup.find_all("a", href=True):
+                label = anchor.get_text(strip=True)
+                if self._is_backlink(anchor, label):
+                    continue
+                sup = anchor.find_parent("sup")
+                explicit = self._is_explicit_noteref(anchor)
+                if not explicit and anchor.find_parent("nav") is not None:
+                    continue
+                if not (explicit or sup or anchor.find("sup") or self._is_note_marker(anchor, label)):
+                    continue
+                target_soup, fragment = resolve(path, soup, anchor["href"])
+                target = target_soup.find(id=fragment) if target_soup is not None else None
+                container = self._note_container(target, explicit)
+                if container is None or any(parent is container for parent in anchor.parents):
+                    continue
+                # A shared superscript may contain multiple links or other text.
+                citation = anchor
+                if sup and len(sup.find_all("a")) == 1 and sup.get_text(strip=True) == label and all(
+                    image.find_parent("a") is anchor for image in sup.find_all("img")
+                ):
+                    citation = sup
+                key = id(container)
+                containers[key] = (target_soup, container)
+                references[key].append((soup, anchor, citation))
+
+        # A numbered backlink can itself look like a citation. Identify these
+        # before changing the DOM so its destination is never removed as a note.
+        paths = {id(soup): path for path, soup in documents}
+        backlinks = defaultdict(list)
+        backlink_ids = set()
+        for key, (soup, container) in containers.items():
+            citation_ids = set()
+            for source, anchor, _ in references[key]:
+                # Readers can return to the containing paragraph or an inline wrapper.
+                tag = anchor
+                while tag is not None:
+                    if tag.has_attr("id"):
+                        citation_ids.add((id(source), tag["id"]))
+                    if tag.name in _BLOCK_TAGS:
+                        break
+                    tag = tag.parent
+            for link in container.find_all("a"):
+                linked_soup, fragment = resolve(paths[id(soup)], soup, link.get("href", ""))
+                if (id(linked_soup), fragment) in citation_ids or self._is_backlink(link, link.get_text(strip=True)):
+                    backlinks[key].append(link)
+                    backlink_ids.add(id(link))
+
+        note_texts = {}
+        for key, (_, container) in containers.items():
+            references[key] = [ref for ref in references[key] if id(ref[1]) not in backlink_ids]
+            if not references[key]:
+                continue
+            if self.config.footnote_mode == "inline":
+                for link in backlinks[key]:
+                    if link.parent is not None:
+                        link.decompose()
+                self._separate_glued_blocks(container)
+                note_text = _BACK_ARROW.sub("", container.get_text())
+                note_text = " ".join(note_text.split())
+                note_texts[key] = _LEADING_NOTE_MARKER.sub("", note_text, count=1)
+
+        for key, (_, container) in containers.items():
+            if references[key] and container.parent is not None:
+                container.decompose()
+
+        inline_notes = defaultdict(set)
+        for key, citations in references.items():
+            note = note_texts.get(key)
+            for source, _, citation in citations:
+                if citation.parent is None:
+                    continue
+                if note:
+                    node = NavigableString(self._format_inline_note(note))
+                    citation.replace_with(node)
+                    inline_notes[id(source)].add(id(node))
+                else:
+                    citation.decompose()
+        return inline_notes
+
+    @staticmethod
+    def _has_epub_type(tag, value: str) -> bool:
+        # The XML parser drops the prefix when the EPUB namespace is undeclared.
+        return value in tag.get("epub:type", tag.get("type", "")).split()
+
+    def _is_explicit_noteref(self, anchor) -> bool:
+        return self._has_epub_type(anchor, "noteref") or anchor.get("role") == "doc-noteref"
+
+    @staticmethod
+    def _is_note_marker(anchor, label: str) -> bool:
+        return (len(label) <= 8 and _FOOTNOTE_MARKER.fullmatch(label) is not None) or (
+            not label and anchor.find("img") is not None
+        )
+
+    def _is_backlink(self, anchor, label: str) -> bool:
+        return self._has_epub_type(anchor, "backlink") or anchor.get("role") == "doc-backlink" or (
+            bool(label) and not _BACK_ARROW.sub("", label).strip()
+        )
+
+    def _note_container(self, target, explicit: bool):
+        if target is None or self._is_explicit_noteref(target):
+            return None
+        fragment = target.get("id", "")
+        if target.name in ("a", "span", "sup"):
+            target = target.find_parent(_BLOCK_TAGS | {"html"})
+            if target is None or target.name not in ("aside", "li", "p", "dd"):
+                return None
+        if target.name not in ("aside", "li", "p", "div", "dd"):
+            return None
+        if target.find(("section", "article", "nav", "body", "html")):
+            return None
+        typed_note = (any(self._has_epub_type(target, kind) for kind in ("footnote", "endnote"))
+                      or target.get("role") in ("doc-footnote", "doc-endnote"))
+        if typed_note:
+            return target
+        if target.find(("aside", "ol", "ul", "h1", "h2", "h3", "h4", "h5", "h6")):
+            return None
+        if target.name == "div" and len(target.find_all("p", limit=2)) == 2:
+            return None
+        text = target.get_text(strip=True)
+        if len(text) > 1000:
+            return None
+        # A short numeric link can also be a cross-reference to ordinary prose.
+        if explicit or target.name == "aside" or _NOTE_ID.match(fragment) or _LEADING_NOTE_MARKER.match(text):
+            return target
+        if any(self._is_backlink(link, link.get_text(strip=True)) for link in target.find_all("a", href=True)):
+            return target
+        return None
+
+    def _format_inline_note(self, note: str) -> str:
+        language = (self.config.language or "").lower()
+        if language == "zh-cn":
+            return f"（注解：{note} 回到正文）"
+        if language in ("zh-tw", "zh-hk"):
+            return f"（註解：{note} 回到正文）"
+        return f" (Note: {note} End of note.) "
 
     def get_search_and_replaces(self):
         search_and_replaces = []

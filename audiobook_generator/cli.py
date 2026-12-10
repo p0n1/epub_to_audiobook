@@ -87,6 +87,25 @@ def handle_args():
     )
 
     parser.add_argument(
+        "--remove_urls",
+        action="store_true",
+        default=False,
+        help="Remove raw HTTP, HTTPS, FTP, FTPS, and mailto URLs from EPUB text.",
+    )
+    parser.add_argument(
+        "--footnote_mode",
+        choices=["keep", "remove", "inline"],
+        default="keep",
+        help="Keep EPUB footnotes (default), remove them, or read them inline at their citations.",
+    )
+    parser.add_argument(
+        "--zh_convert",
+        choices=["none", "t2s", "s2t"],
+        default="none",
+        help="Convert EPUB text and chapter titles to simplified (t2s) or traditional (s2t) Chinese. Requires OpenCC.",
+    )
+
+    parser.add_argument(
         "--search_and_replace_file",
         default="",
         help="""Path to a file that contains 1 regex replace per line, to help with fixing pronunciations, etc. The format is:
