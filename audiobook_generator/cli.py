@@ -247,7 +247,7 @@ def main(config=None, log_file=None):
         # generate a unique log file name.
         effective_log_file = generate_unique_log_path("EtA")
 
-    # Ensure config.log_file is updated, as it's used by AudiobookGenerator for worker processes.
+    # The conversion summary uses this path when chapters fail.
     config.log_file = effective_log_file
 
     setup_logging(config.log, str(effective_log_file))

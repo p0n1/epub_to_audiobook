@@ -1,0 +1,317 @@
+"""Inspect books and convert chapters independently of the CLI."""
+
+import mimetypes
+import os
+import tempfile
+import threading
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from copy import copy
+from dataclasses import dataclass
+from itertools import islice
+from typing import Callable, Optional, Sequence
+
+from audiobook_generator.book_parsers.base_book_parser import BaseBookParser, get_book_parser
+from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core.audio_tags import AudioTags
+from audiobook_generator.core.cover_image import CoverImage
+from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider, get_tts_provider
+from audiobook_generator.utils.filename_sanitizer import make_safe_filename
+
+
+_MIME_TO_EXT = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/gif": "gif",
+    "image/webp": "webp",
+    "image/svg+xml": "svg",
+    "image/tiff": "tiff",
+    "image/bmp": "bmp",
+}
+
+
+def _ext_for_mime(mime: str) -> str:
+    """Return a safe file extension for an image MIME type, defaulting to 'jpg'."""
+    if not mime:
+        return "jpg"
+    if mime in _MIME_TO_EXT:
+        return _MIME_TO_EXT[mime]
+    ext = mimetypes.guess_extension(mime)
+    return ext.lstrip(".") if ext else "jpg"
+
+
+@dataclass
+class ChapterInfo:
+    idx: int
+    title: str
+    char_count: int
+    text_preview: str
+
+
+@dataclass
+class BookInspection:
+    book_title: str
+    book_author: str
+    cover: Optional[CoverImage]
+    chapters: list[ChapterInfo]
+    total_chars: int
+    estimated_cost: float
+    is_free: bool
+
+
+@dataclass
+class ConversionEvent:
+    """Progress counts include chapters that finished, were skipped, or failed."""
+
+    event_type: str
+    chapter_idx: Optional[int] = None
+    chapter_title: Optional[str] = None
+    completed_chapters: int = 0
+    total_chapters: int = 0
+    output_file: Optional[str] = None
+    error: Optional[str] = None
+    message: str = ""
+
+
+@dataclass
+class ConversionResult:
+    output_folder: str
+    book_title: str
+    book_author: str
+    total_chapters: int
+    completed_chapters: list[int]
+    skipped_chapters: list[int]
+    failed_chapters: list[tuple[int, str]]
+    cancelled: bool
+    output_files: list[tuple[int, str, str]]
+    cover_path: Optional[str] = None
+
+
+def _process_chapter(
+    config: GeneralConfig, provider: BaseTTSProvider, tags: AudioTags, text: str
+) -> tuple[str, Optional[str]]:
+    def chapter_path(ext: str) -> str:
+        filename = make_safe_filename(
+            title=tags.title,
+            idx=tags.idx,
+            output_dir=config.output_folder,
+            ext=ext,
+            collision_check=False,
+        )
+        return os.path.join(config.output_folder, filename)
+
+    if config.output_text:
+        with open(chapter_path(".txt"), "w", encoding="utf-8") as text_file:
+            text_file.write(text)
+    if config.preview:
+        return "chapter_completed", None
+
+    audio_ext = "." + provider.get_output_file_extension()
+    output_file = chapter_path(audio_ext)
+    if config.skip_existing and os.path.isfile(output_file) and os.path.getsize(output_file) > 0:
+        return "chapter_skipped", output_file
+
+    with tempfile.TemporaryDirectory(dir=config.output_folder) as staging_dir:
+        staged_file = os.path.join(staging_dir, "chapter" + audio_ext)
+        provider.text_to_speech(text, staged_file, tags)
+        os.replace(staged_file, output_file)
+    return "chapter_completed", output_file
+
+
+def _select_indices(config: GeneralConfig, chapter_indices: Optional[Sequence[int]], count: int) -> list[int]:
+    if chapter_indices is not None:
+        if not chapter_indices:
+            raise ValueError("chapter_indices must contain at least one chapter index.")
+        for idx in chapter_indices:
+            if isinstance(idx, bool) or not isinstance(idx, int) or not 1 <= idx <= count:
+                raise ValueError(f"Chapter index {idx} is out of range. Expected an integer from 1 to {count}.")
+        return sorted(set(chapter_indices))
+
+    start, end = config.chapter_start, config.chapter_end
+    if start < 1 or start > count:
+        raise ValueError(f"Chapter start index {start} is out of range. Check your input.")
+    if end < -1 or end > count:
+        raise ValueError(f"Chapter end index {end} is out of range. Check your input.")
+    if end == -1:
+        end = count
+    if start > end:
+        raise ValueError(f"Chapter start index {start} is larger than chapter end index {end}. Check your input.")
+    return list(range(start, end + 1))
+
+
+class ConversionService:
+    """Coordinate conversion independently of the CLI.
+
+    When supplied, on_inspection receives the selected inspection and the full
+    chapter count before confirmation or file creation.
+    """
+
+    def __init__(
+        self,
+        book_parser_factory: Callable[[GeneralConfig], BaseBookParser] = get_book_parser,
+        tts_provider_factory: Callable[[GeneralConfig], BaseTTSProvider] = get_tts_provider,
+        *,
+        on_inspection: Optional[Callable[[BookInspection, int], None]] = None,
+    ):
+        self._book_parser_factory = book_parser_factory
+        self._tts_provider_factory = tts_provider_factory
+        self._on_inspection = on_inspection
+
+    def _read_book(
+        self, config: GeneralConfig
+    ) -> tuple[BaseBookParser, BaseTTSProvider, list[tuple[str, str]]]:
+        parser = self._book_parser_factory(config)
+        provider = self._tts_provider_factory(config)
+        chapters = [
+            (title, text)
+            for title, text in parser.get_chapters(provider.get_break_string())
+            if text.strip()
+        ]
+        return parser, provider, chapters
+
+    @staticmethod
+    def _inspect(
+        parser: BaseBookParser,
+        provider: BaseTTSProvider,
+        chapters: list[tuple[str, str]],
+        indices: Sequence[int],
+    ) -> BookInspection:
+        chapter_info = []
+        for idx in indices:
+            title, text = chapters[idx - 1]
+            chapter_info.append(ChapterInfo(idx, title, len(text), text[:200]))
+        total_chars = sum(chapter.char_count for chapter in chapter_info)
+        return BookInspection(
+            book_title=parser.get_book_title(),
+            book_author=parser.get_book_author(),
+            cover=parser.get_book_cover(),
+            chapters=chapter_info,
+            total_chars=total_chars,
+            estimated_cost=provider.estimate_cost(total_chars),
+            is_free=provider.is_free(),
+        )
+
+    def inspect_book(self, config: GeneralConfig) -> BookInspection:
+        """Inspect all non-empty chapters without exporting text or audio."""
+        parser, provider, chapters = self._read_book(copy(config))
+        return self._inspect(parser, provider, chapters, range(1, len(chapters) + 1))
+
+    def convert(
+        self,
+        config: GeneralConfig,
+        *,
+        chapter_indices: Optional[Sequence[int]] = None,
+        on_event: Optional[Callable[[ConversionEvent], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        confirm_callback: Optional[Callable[[BookInspection], bool]] = None,
+    ) -> ConversionResult:
+        """Convert selected chapters, delivering progress callbacks serially across threads."""
+        if cancel_event is None:
+            cancel_event = threading.Event()
+
+        parser, provider, chapters = self._read_book(config)
+        indices = _select_indices(config, chapter_indices, len(chapters))
+        inspection = self._inspect(parser, provider, chapters, indices)
+        result = ConversionResult(
+            output_folder=os.fspath(config.output_folder),
+            book_title=inspection.book_title,
+            book_author=inspection.book_author,
+            total_chapters=len(indices),
+            completed_chapters=[],
+            skipped_chapters=[],
+            failed_chapters=[],
+            cancelled=False,
+            output_files=[],
+        )
+        event_lock = threading.Lock()
+        completed_count = 0
+        worker = threading.local()
+
+        def emit(event_type: str, **details) -> None:
+            if on_event is not None:
+                on_event(ConversionEvent(
+                    event_type,
+                    completed_chapters=completed_count,
+                    total_chapters=result.total_chapters,
+                    **details,
+                ))
+
+        def process(idx: int) -> None:
+            nonlocal completed_count
+            title, text = chapters[idx - 1]
+            with event_lock:
+                if cancel_event.is_set():
+                    return
+                emit("chapter_started", chapter_idx=idx, chapter_title=title)
+
+            tags = AudioTags(title, result.book_author, result.book_title, idx, inspection.cover)
+            output_file = error = None
+            try:
+                if not hasattr(worker, "provider"):
+                    worker.provider = self._tts_provider_factory(copy(config))
+                event_type, output_file = _process_chapter(config, worker.provider, tags, text)
+            except Exception as exc:
+                error = str(exc) or type(exc).__name__
+                event_type = "chapter_failed"
+
+            with event_lock:
+                if error is not None:
+                    result.failed_chapters.append((idx, error))
+                elif event_type == "chapter_skipped":
+                    result.skipped_chapters.append(idx)
+                else:
+                    result.completed_chapters.append(idx)
+                if output_file is not None:
+                    result.output_files.append((idx, title, output_file))
+                completed_count += 1
+                emit(event_type, chapter_idx=idx, chapter_title=title, output_file=output_file, error=error)
+
+        if self._on_inspection is not None:
+            self._on_inspection(inspection, len(chapters))
+
+        should_confirm = not (inspection.is_free or config.no_prompt or config.preview)
+        if not cancel_event.is_set() and should_confirm and confirm_callback is not None:
+            result.cancelled = not confirm_callback(inspection)
+        if result.cancelled or cancel_event.is_set():
+            result.cancelled = True
+            emit("cancelled")
+            return result
+
+        max_workers = max(1, int(config.worker_count or 1))
+        os.makedirs(result.output_folder, exist_ok=True)
+        if inspection.cover is not None:
+            ext = _ext_for_mime(inspection.cover.mime)
+            result.cover_path = os.path.join(result.output_folder, f"cover.{ext}")
+            with open(result.cover_path, "wb") as cover_file:
+                cover_file.write(inspection.cover.data)
+
+        emit("started")
+        if not cancel_event.is_set():
+            executor = ThreadPoolExecutor(max_workers=max_workers)
+            remaining = iter(indices)
+            pending = set()
+            try:
+                # Keep at most one outstanding chapter per worker.
+                pending.update(executor.submit(process, idx) for idx in islice(remaining, max_workers))
+                while pending and not cancel_event.is_set():
+                    done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        future.result()
+                    if not cancel_event.is_set():
+                        pending.update(executor.submit(process, idx) for idx in islice(remaining, len(done)))
+            except KeyboardInterrupt:
+                cancel_event.set()
+            finally:
+                executor.shutdown(wait=True, cancel_futures=True)
+
+            # Surface callback errors from chapters that finished during cancellation.
+            for future in pending:
+                if not future.cancelled():
+                    future.result()
+
+        result.completed_chapters.sort()
+        result.skipped_chapters.sort()
+        result.failed_chapters.sort()
+        result.output_files.sort()
+        result.cancelled = cancel_event.is_set()
+        emit("cancelled" if result.cancelled else "completed")
+        return result

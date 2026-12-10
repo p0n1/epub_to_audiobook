@@ -66,19 +66,21 @@ class TestAudiobookGenerator(unittest.TestCase):
                 patch.object(generator, "get_book_parser") as get_parser,
                 patch.object(generator, "get_tts_provider") as get_provider,
                 patch.object(generator, "confirm_conversion") as confirm,
-                patch.object(generator.multiprocessing, "Pool") as pool,
             ):
                 parser = get_parser.return_value
                 parser.get_book_title.return_value = "Book"
                 parser.get_book_author.return_value = "Author"
                 parser.get_book_cover.return_value = None
                 parser.get_chapters.return_value = [("Chapter", "Chapter text.")]
-                get_provider.return_value.is_free.return_value = is_free
-                get_provider.return_value.estimate_cost.return_value = 0.0
+                provider = get_provider.return_value
+                provider.is_free.return_value = is_free
+                provider.estimate_cost.return_value = 0.0
+                provider.get_output_file_extension.return_value = "mp3"
+                provider.text_to_speech.side_effect = (
+                    lambda text, path, tags: Path(path).write_bytes(b"audio")
+                )
                 self.config.no_prompt = no_prompt
                 self.config.preview = preview
-                worker_pool = pool.return_value.__enter__.return_value
-                worker_pool.imap_unordered.return_value = [(1, True)]
 
                 self.generator.run()
 
@@ -86,10 +88,22 @@ class TestAudiobookGenerator(unittest.TestCase):
                     confirm.assert_called_once_with()
                 else:
                     confirm.assert_not_called()
-                worker_pool.imap_unordered.assert_called_once_with(
-                    self.generator.process_chapter_wrapper,
-                    [(1, "Chapter", "Chapter text.")],
-                )
+                if preview:
+                    provider.text_to_speech.assert_not_called()
+                else:
+                    provider.text_to_speech.assert_called_once()
+                    text, _, tags = provider.text_to_speech.call_args.args
+                    self.assertEqual(text, "Chapter text.")
+                    self.assertEqual((tags.idx, tags.title, tags.book_title, tags.author), (1, "Chapter", "Book", "Author"))
+                self.assertEqual(self.generator.book_title, "Book")
+
+    def test_confirmation_preserves_cli_exit_behavior(self):
+        with patch("builtins.input", return_value="Y"):
+            self.assertIsNone(generator.confirm_conversion())
+
+        with patch("builtins.input", return_value="n"), self.assertRaises(SystemExit) as raised:
+            generator.confirm_conversion()
+        self.assertEqual(raised.exception.code, 0)
 
 
 class TestPydubMergeCleanup(unittest.TestCase):

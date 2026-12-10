@@ -127,15 +127,10 @@ class TestAudiobookGeneratorCoverSaving(unittest.TestCase):
         mock_tts.estimate_cost.return_value = 0.0
         mock_tts.get_output_file_extension.return_value = 'mp3'
 
-        with patch('audiobook_generator.core.audiobook_generator.get_book_parser', return_value=mock_parser), \
-             patch('audiobook_generator.core.audiobook_generator.get_tts_provider', return_value=mock_tts), \
-             patch('multiprocessing.Pool') as mock_pool_cls:
-            mock_pool = MagicMock()
-            mock_pool.__enter__ = MagicMock(return_value=mock_pool)
-            mock_pool.__exit__ = MagicMock(return_value=False)
-            mock_pool.imap_unordered.return_value = []
-            mock_pool_cls.return_value = mock_pool
-
+        with (
+            patch('audiobook_generator.core.audiobook_generator.get_book_parser', return_value=mock_parser),
+            patch('audiobook_generator.core.audiobook_generator.get_tts_provider', return_value=mock_tts),
+        ):
             from audiobook_generator.core.audiobook_generator import AudiobookGenerator
             AudiobookGenerator(config).run()
 

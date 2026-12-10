@@ -1,41 +1,19 @@
 import logging
-import mimetypes
-import multiprocessing
-import os
-import tempfile
+import threading
 
 from audiobook_generator.book_parsers.base_book_parser import get_book_parser
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_tags import AudioTags
+from audiobook_generator.core.conversion_service import (
+    BookInspection,
+    ConversionEvent,
+    ConversionService,
+    _ext_for_mime as _ext_for_mime,
+    _process_chapter,
+)
 from audiobook_generator.tts_providers.base_tts_provider import get_tts_provider
-from audiobook_generator.utils.log_handler import setup_logging
-from audiobook_generator.utils.filename_sanitizer import make_safe_filename
 
 logger = logging.getLogger(__name__)
-
-
-_MIME_TO_EXT = {
-    'image/jpeg': 'jpg',
-    'image/png': 'png',
-    'image/gif': 'gif',
-    'image/webp': 'webp',
-    'image/svg+xml': 'svg',
-    'image/tiff': 'tiff',
-    'image/bmp': 'bmp',
-}
-
-
-def _ext_for_mime(mime: str) -> str:
-    """Return a safe file extension for an image MIME type, defaulting to 'jpg'."""
-    if not mime:
-        return 'jpg'
-    if mime in _MIME_TO_EXT:
-        return _MIME_TO_EXT[mime]
-    # Fall back to mimetypes stdlib (strips the leading dot)
-    ext = mimetypes.guess_extension(mime)
-    if ext:
-        return ext.lstrip('.')
-    return 'jpg'
 
 
 def confirm_conversion():
@@ -53,6 +31,18 @@ def get_total_chars(chapters):
     return total_characters
 
 
+def _log_chapter_event(event: ConversionEvent) -> None:
+    idx, title, output_file = event.chapter_idx, event.chapter_title, event.output_file
+    if event.event_type == "chapter_started":
+        logger.info("Processing chapter %s: %s", idx, title)
+    elif event.event_type == "chapter_completed" and output_file is not None:
+        logger.info("✅ Converted chapter %s: %s, output file: %s", idx, title, output_file)
+    elif event.event_type == "chapter_skipped":
+        logger.info("Skipping chapter %s because the audio file exists: %s", idx, output_file)
+    elif event.event_type == "chapter_failed":
+        logger.error("Error processing chapter %s, error: %s", idx, event.error)
+
+
 class AudiobookGenerator:
     def __init__(self, config: GeneralConfig):
         self.config = config
@@ -66,170 +56,89 @@ class AudiobookGenerator:
     def process_chapter(self, idx, title, text):
         """Process a single chapter: write text (if needed) and convert to audio."""
         try:
-            logger.info(f"Processing chapter {idx}: {title}")
-            tts_provider = get_tts_provider(self.config)
-
-            # Save chapter text if required
-            if self.config.output_text:
-                safe_txt_name = make_safe_filename(
-                    title=title,
-                    idx=idx,
-                    output_dir=self.config.output_folder,
-                    ext=".txt",
-                    collision_check=False,
-                )
-                text_file = os.path.join(self.config.output_folder, safe_txt_name)
-                with open(text_file, "w", encoding="utf-8") as f:
-                    f.write(text)
-
-            # Skip audio generation in preview mode
-            if self.config.preview:
-                return True
-
-            # Generate audio file (safe, length-limited, cross-platform)
-            audio_ext = "." + tts_provider.get_output_file_extension()
-            safe_audio_name = make_safe_filename(
-                title=title,
-                idx=idx,
-                output_dir=self.config.output_folder,
-                ext=audio_ext,
-                collision_check=False,
-            )
-            output_file = os.path.join(self.config.output_folder, safe_audio_name)
-            if (
-                self.config.skip_existing
-                and os.path.isfile(output_file)
-                and os.path.getsize(output_file) > 0
-            ):
-                logger.info("Skipping chapter %s because the audio file exists: %s", idx, output_file)
-                return True
-
-            audio_tags = AudioTags(
-                title, self.book_author, self.book_title, idx,
-                self.cover,
-            )
-            # Publish only finished audio so a failed chapter can be resumed.
-            with tempfile.TemporaryDirectory(dir=self.config.output_folder) as staging_dir:
-                staged_file = os.path.join(staging_dir, "chapter" + audio_ext)
-                tts_provider.text_to_speech(text, staged_file, audio_tags)
-                os.replace(staged_file, output_file)
-
-            logger.info(f"✅ Converted chapter {idx}: {title}, output file: {output_file}")
-
+            _log_chapter_event(ConversionEvent("chapter_started", idx, title))
+            provider = get_tts_provider(self.config)
+            tags = AudioTags(title, self.book_author, self.book_title, idx, self.cover)
+            event_type, output_file = _process_chapter(self.config, provider, tags, text)
+            _log_chapter_event(ConversionEvent(event_type, idx, title, output_file=output_file))
             return True
         except Exception as e:
-            logger.exception(f"Error processing chapter {idx}, error: {e}")
+            logger.exception("Error processing chapter %s, error: %s", idx, e)
             return False
 
     def process_chapter_wrapper(self, args):
-        """Wrapper for process_chapter to handle unpacking args for imap."""
+        """Unpack the chapter arguments and return its index and success status."""
         idx, title, text = args
         return idx, self.process_chapter(idx, title, text)
 
     def run(self):
-        try:
-            logger.info("Starting audiobook generation...")
-            book_parser = get_book_parser(self.config)
-            tts_provider = get_tts_provider(self.config)
+        cancel_event = threading.Event()
+        chapter_titles = {}
 
-            os.makedirs(self.config.output_folder, exist_ok=True)
-
-            # Log and save book metadata
-            self.book_title = book_parser.get_book_title()
-            self.book_author = book_parser.get_book_author()
-            logger.info(f"Book title: {self.book_title}")
-            logger.info(f"Book author: {self.book_author}")
-
-            self.cover = book_parser.get_book_cover()
-            if self.cover:
-                ext = _ext_for_mime(self.cover.mime)
-                cover_path = os.path.join(self.config.output_folder, f"cover.{ext}")
-                with open(cover_path, 'wb') as f:
-                    f.write(self.cover.data)
-                logger.info(f"Cover saved: {cover_path}")
-
-            chapters = book_parser.get_chapters(tts_provider.get_break_string())
-            # Filter out empty or very short chapters
-            chapters = [(title, text) for title, text in chapters if text.strip()]
-
-            logger.info(f"Chapters count: {len(chapters)}.")
-
-            # Check chapter start and end args
-            if self.config.chapter_start < 1 or self.config.chapter_start > len(chapters):
-                raise ValueError(
-                    f"Chapter start index {self.config.chapter_start} is out of range. Check your input."
-                )
-            if self.config.chapter_end < -1 or self.config.chapter_end > len(chapters):
-                raise ValueError(
-                    f"Chapter end index {self.config.chapter_end} is out of range. Check your input."
-                )
+        def report_inspection(inspection: BookInspection, chapter_count: int) -> None:
+            self.book_title = inspection.book_title
+            self.book_author = inspection.book_author
+            self.cover = inspection.cover
+            chapter_titles.update((chapter.idx, chapter.title) for chapter in inspection.chapters)
             if self.config.chapter_end == -1:
-                self.config.chapter_end = len(chapters)
-            if self.config.chapter_start > self.config.chapter_end:
-                raise ValueError(
-                    f"Chapter start index {self.config.chapter_start} is larger than chapter end index {self.config.chapter_end}. Check your input."
-                )
+                self.config.chapter_end = chapter_count
 
-            logger.info(
-                f"Converting chapters from {self.config.chapter_start} to {self.config.chapter_end}."
-            )
+            logger.info("Book title: %s", self.book_title)
+            logger.info("Book author: %s", self.book_author)
+            logger.info("Chapters count: %s.", chapter_count)
+            logger.info("Converting chapters from %s to %s.", self.config.chapter_start, self.config.chapter_end)
+            logger.info("Total characters in selected book chapters: %s", inspection.total_chars)
+            logger.info("Estimate book voiceover would cost you roughly: $%.2f\n", inspection.estimated_cost)
 
-            # Initialize total_characters to 0
-            total_characters = get_total_chars(
-                chapters[self.config.chapter_start - 1 : self.config.chapter_end]
-            )
-            logger.info(f"Total characters in selected book chapters: {total_characters}")
-            rough_price = tts_provider.estimate_cost(total_characters)
-            logger.info(f"Estimate book voiceover would cost you roughly: ${rough_price:.2f}\n")
-
-            if tts_provider.is_free():
+            if inspection.is_free:
                 logger.info("Skipping confirmation because the TTS provider is free.")
             elif self.config.no_prompt:
                 logger.info("Skipping prompt as passed parameter no_prompt")
             elif self.config.preview:
                 logger.info("Skipping prompt as in preview mode")
-            else:
-                confirm_conversion()
+            if self.config.preview:
+                for chapter in inspection.chapters:
+                    logger.info("Chapter %s: %s (%s characters)", chapter.idx, chapter.title, chapter.char_count)
 
-            # Prepare chapters for processing
-            chapters_to_process = chapters[self.config.chapter_start - 1 : self.config.chapter_end]
-            tasks = [
-                (idx, title, text)
-                for idx, (title, text) in enumerate(
-                    chapters_to_process, start=self.config.chapter_start
-                )
-            ]
+        def confirm(_inspection: BookInspection) -> bool:
+            confirm_conversion()
+            return True
 
-            # Track failed chapters
-            failed_chapters = []
+        try:
+            logger.info("Starting audiobook generation...")
+            service = ConversionService(
+                book_parser_factory=get_book_parser,
+                tts_provider_factory=get_tts_provider,
+                on_inspection=report_inspection,
+            )
+            result = service.convert(
+                self.config,
+                on_event=_log_chapter_event,
+                cancel_event=cancel_event,
+                confirm_callback=confirm,
+            )
 
-            # Use multiprocessing to process chapters in parallel
-            with multiprocessing.Pool(
-                processes=self.config.worker_count,
-                initializer=setup_logging,
-                initargs=(self.config.log, self.config.log_file, True)
-            ) as pool:
-                # Process chapters and collect results
-                results = list(pool.imap_unordered(self.process_chapter_wrapper, tasks))
-
-                # Check for failed chapters
-                for idx, success in results:
-                    if not success:
-                        chapter_title = chapters_to_process[idx - self.config.chapter_start][0]
-                        failed_chapters.append((idx, chapter_title))
-
-            if failed_chapters:
+            if result.cover_path is not None:
+                logger.info("Cover saved: %s", result.cover_path)
+            if result.failed_chapters:
                 logger.warning("The following chapters failed to convert:")
-                for idx, title in failed_chapters:
-                    logger.warning(f"  - Chapter {idx}: {title}")
-                logger.info(f"Conversion completed with {len(failed_chapters)} failed chapters. Check your output directory: {self.config.output_folder} and log file: {self.config.log_file} for more details.")
+                for idx, _error in result.failed_chapters:
+                    logger.warning("  - Chapter %s: %s", idx, chapter_titles[idx])
+            if result.cancelled:
+                logger.info("Audiobook generation process interrupted by user (Ctrl+C).")
+            elif result.failed_chapters:
+                logger.info(
+                    "Conversion completed with %s failed chapters. Check your output directory: %s "
+                    "and log file: %s for more details.",
+                    len(result.failed_chapters), result.output_folder, self.config.log_file,
+                )
             else:
-                logger.info(f"All chapters converted successfully. Check your output directory: {self.config.output_folder}")
+                logger.info("All chapters converted successfully. Check your output directory: %s", result.output_folder)
 
         except KeyboardInterrupt:
+            cancel_event.set()
             logger.info("Audiobook generation process interrupted by user (Ctrl+C).")
         except Exception as e:
-            logger.exception(f"Error during audiobook generation: {e}")
+            logger.exception("Error during audiobook generation: %s", e)
         finally:
             logger.debug("AudiobookGenerator.run() method finished.")
-

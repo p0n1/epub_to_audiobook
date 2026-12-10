@@ -1,0 +1,310 @@
+import threading
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from audiobook_generator.book_parsers.base_book_parser import BaseBookParser
+from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core.audio_tags import AudioTags
+from audiobook_generator.core.conversion_service import ChapterInfo, ConversionEvent, ConversionService
+from audiobook_generator.core.cover_image import CoverImage
+from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
+from audiobook_generator.utils.filename_sanitizer import make_safe_filename
+
+
+class TestConversionService(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.output = Path(directory.name) / "audiobook"
+        self.config = GeneralConfig(SimpleNamespace(
+            output_folder=str(self.output), chapter_start=1, chapter_end=-1, worker_count=1,
+        ))
+        self.cover = CoverImage(b"test image", "image/png")
+        self.chapters = [
+            ("First", "A" * 210),
+            ("Second", "Second chapter."),
+            ("Third", "Third chapter."),
+            ("Fourth", "Fourth chapter."),
+        ]
+        self.parser = Mock(spec=BaseBookParser)
+        self.parser.get_book_title.return_value = "The Book"
+        self.parser.get_book_author.return_value = "The Author"
+        self.parser.get_book_cover.return_value = self.cover
+        self.parser.get_chapters.return_value = [self.chapters[0], ("Empty", " \n "), *self.chapters[1:]]
+        self.metadata_provider = self.make_provider()
+        self.worker_provider = self.make_provider()
+        self.parser_factory = Mock(return_value=self.parser)
+        self.provider_factory = Mock(side_effect=[self.metadata_provider, self.worker_provider])
+        self.service = ConversionService(self.parser_factory, self.provider_factory)
+
+    @staticmethod
+    def make_provider():
+        provider = Mock(spec=BaseTTSProvider)
+        provider.is_free.return_value = True
+        provider.estimate_cost.side_effect = lambda chars: chars / 1000
+        provider.get_break_string.return_value = "<break>"
+        provider.get_output_file_extension.return_value = "mp3"
+        provider.text_to_speech.side_effect = lambda text, path, tags: Path(path).write_bytes(text.encode())
+        return provider
+
+    def chapter_path(self, idx, ext=".mp3"):
+        return self.output / make_safe_filename(
+            self.chapters[idx - 1][0], idx, str(self.output), ext, collision_check=False,
+        )
+
+    def test_inspection_metadata_and_previews_are_read_only(self):
+        self.config.output_text = True
+        self.config.chapter_start = 3
+
+        def provider_factory(config):
+            config.output_format = "mp3"
+            return self.metadata_provider
+
+        self.provider_factory.side_effect = provider_factory
+        result = self.service.inspect_book(self.config)
+
+        self.assertEqual((result.book_title, result.book_author, result.cover),
+                         ("The Book", "The Author", self.cover))
+        self.assertEqual(result.chapters, [
+            ChapterInfo(idx, title, len(text), text[:200])
+            for idx, (title, text) in enumerate(self.chapters, 1)
+        ])
+        self.assertEqual(result.chapters[0].text_preview, "A" * 200)
+        self.assertEqual(result.total_chars, sum(len(text) for _, text in self.chapters))
+        self.metadata_provider.estimate_cost.assert_called_once_with(result.total_chars)
+        self.assertEqual(result.estimated_cost, result.total_chars / 1000)
+        self.assertTrue(result.is_free)
+        self.parser.get_chapters.assert_called_once_with("<break>")
+        self.assertEqual(self.provider_factory.call_count, 1)
+        self.metadata_provider.text_to_speech.assert_not_called()
+        self.assertIsNone(self.config.output_format)
+        self.assertFalse(self.output.exists())
+
+    def test_explicit_selection_deduplicates_and_keeps_original_indices(self):
+        self.config.chapter_start = 99
+        result = self.service.convert(self.config, chapter_indices=[4, 2, 4])
+
+        self.assertEqual(result.total_chapters, 2)
+        self.assertEqual(result.completed_chapters, [2, 4])
+        self.assertEqual(result.output_files, [
+            (idx, self.chapters[idx - 1][0], str(self.chapter_path(idx))) for idx in (2, 4)
+        ])
+        self.assertEqual(result.cover_path, str(self.output / "cover.png"))
+        self.assertEqual(Path(result.cover_path).read_bytes(), self.cover.data)
+        for idx in (2, 4):
+            self.assertEqual(self.chapter_path(idx).read_text(), self.chapters[idx - 1][1])
+        self.assertFalse(self.chapter_path(1).exists())
+        self.assertFalse(self.chapter_path(3).exists())
+        self.assertEqual(self.worker_provider.text_to_speech.call_args.args[2],
+                         AudioTags("Fourth", "The Author", "The Book", 4, self.cover))
+
+    def test_invalid_explicit_indices_do_not_create_output(self):
+        self.provider_factory.side_effect = None
+        self.provider_factory.return_value = self.metadata_provider
+        for selection in ([], [0], [1, 5], [1.5], [True]):
+            with self.subTest(selection=selection), self.assertRaises(ValueError):
+                self.service.convert(self.config, chapter_indices=selection)
+            self.assertFalse(self.output.exists())
+
+    def test_chapter_range_keeps_legacy_validation_messages(self):
+        self.provider_factory.side_effect = None
+        self.provider_factory.return_value = self.metadata_provider
+        for start, end, message in (
+            (0, 5, "Chapter start index 0 is out of range."),
+            (5, -1, "Chapter start index 5 is out of range."),
+            (1, -2, "Chapter end index -2 is out of range."),
+            (1, 5, "Chapter end index 5 is out of range."),
+            (1, 0, "Chapter start index 1 is larger than chapter end index 0."),
+            (3, 2, "Chapter start index 3 is larger than chapter end index 2."),
+        ):
+            with self.subTest(start=start, end=end):
+                self.config.chapter_start = start
+                self.config.chapter_end = end
+                with self.assertRaises(ValueError) as raised:
+                    self.service.convert(self.config)
+                self.assertEqual(str(raised.exception), f"{message} Check your input.")
+                self.assertFalse(self.output.exists())
+
+    def test_events_and_outputs_for_success_skip_and_atomic_failure(self):
+        self.config.skip_existing = True
+        self.config.output_text = True
+        self.output.mkdir()
+        self.chapter_path(1).touch()
+        self.chapter_path(2).write_bytes(b"existing")
+
+        def synthesize(text, path, tags):
+            self.assertEqual(Path(path).parent.parent, self.output)
+            Path(path).write_bytes(b"audio")
+            if tags.idx == 3:
+                raise OSError("export failed")
+
+        self.worker_provider.text_to_speech.side_effect = synthesize
+        events = []
+        result = self.service.convert(self.config, chapter_indices=[1, 2, 3], on_event=events.append)
+
+        self.assertEqual(events, [
+            ConversionEvent("started", total_chapters=3),
+            ConversionEvent("chapter_started", 1, "First", 0, 3),
+            ConversionEvent("chapter_completed", 1, "First", 1, 3, str(self.chapter_path(1))),
+            ConversionEvent("chapter_started", 2, "Second", 1, 3),
+            ConversionEvent("chapter_skipped", 2, "Second", 2, 3, str(self.chapter_path(2))),
+            ConversionEvent("chapter_started", 3, "Third", 2, 3),
+            ConversionEvent("chapter_failed", 3, "Third", 3, 3, error="export failed"),
+            ConversionEvent("completed", completed_chapters=3, total_chapters=3),
+        ])
+        self.assertEqual(result.completed_chapters, [1])
+        self.assertEqual(result.skipped_chapters, [2])
+        self.assertEqual(result.failed_chapters, [(3, "export failed")])
+        self.assertEqual(result.output_files, [
+            (1, "First", str(self.chapter_path(1))), (2, "Second", str(self.chapter_path(2))),
+        ])
+        self.assertEqual(self.chapter_path(1).read_bytes(), b"audio")
+        self.assertEqual(self.chapter_path(2).read_bytes(), b"existing")
+        self.assertFalse(self.chapter_path(3).exists())
+        self.assertFalse(any(path.is_dir() for path in self.output.iterdir()))
+        for idx in (1, 2, 3):
+            self.assertEqual(self.chapter_path(idx, ".txt").read_text(), self.chapters[idx - 1][1])
+        self.assertEqual(self.worker_provider.text_to_speech.call_count, 2)
+
+    def test_preview_exports_text_without_synthesizing_audio(self):
+        self.metadata_provider.is_free.return_value = False
+        self.config.preview = self.config.output_text = True
+        self.config.chapter_start = self.config.chapter_end = 2
+        confirm = Mock(return_value=False)
+
+        result = self.service.convert(self.config, confirm_callback=confirm)
+
+        confirm.assert_not_called()
+        self.metadata_provider.text_to_speech.assert_not_called()
+        self.worker_provider.text_to_speech.assert_not_called()
+        self.assertEqual(result.completed_chapters, [2])
+        self.assertEqual(result.output_files, [])
+        self.assertEqual(self.chapter_path(2, ".txt").read_text(), self.chapters[1][1])
+        self.assertFalse(self.chapter_path(2).exists())
+
+    def test_paid_confirmation_receives_selected_inspection_and_can_decline(self):
+        self.metadata_provider.is_free.return_value = False
+        self.config.output_text = True
+        confirm = Mock(return_value=False)
+        events = []
+
+        result = self.service.convert(
+            self.config, chapter_indices=[2, 4], on_event=events.append, confirm_callback=confirm,
+        )
+
+        confirm.assert_called_once()
+        inspection = confirm.call_args.args[0]
+        self.assertEqual([chapter.idx for chapter in inspection.chapters], [2, 4])
+        self.assertFalse(inspection.is_free)
+        self.assertEqual(inspection.total_chars, len(self.chapters[1][1]) + len(self.chapters[3][1]))
+        self.metadata_provider.estimate_cost.assert_called_once_with(inspection.total_chars)
+        self.assertEqual(inspection.estimated_cost, inspection.total_chars / 1000)
+        self.assertTrue(result.cancelled)
+        self.assertEqual(result.output_files, [])
+        self.assertIsNone(result.cover_path)
+        self.assertEqual(events, [ConversionEvent("cancelled", total_chapters=2)])
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.provider_factory.call_count, 1)
+
+    def test_single_worker_reuses_one_provider_across_three_chapters(self):
+        threads = []
+
+        def create_provider(config):
+            threads.append(threading.get_ident())
+            return self.metadata_provider if len(threads) == 1 else self.worker_provider
+
+        self.provider_factory.side_effect = create_provider
+        self.config.chapter_start = 2
+        self.config.worker_count = 1
+        result = self.service.convert(self.config)
+
+        self.assertEqual(result.completed_chapters, [2, 3, 4])
+        self.assertEqual(self.config.chapter_end, -1)
+        self.assertEqual(self.provider_factory.call_count, 2)
+        self.assertEqual(threads[0], threading.get_ident())
+        self.assertNotEqual(threads[0], threads[1])
+        self.metadata_provider.text_to_speech.assert_not_called()
+        self.assertEqual(self.worker_provider.text_to_speech.call_count, 3)
+
+    def test_cancel_waits_for_running_chapters_and_stops_the_rest(self):
+        self.config.worker_count = 2
+        cancel = threading.Event()
+        both_running = threading.Barrier(2, timeout=5)
+        release_first = threading.Event()
+        events = []
+        provider_threads = []
+
+        def create_worker_provider(config):
+            if threading.current_thread() is threading.main_thread():
+                return self.metadata_provider
+            provider = self.make_provider()
+            owner = threading.get_ident()
+            provider_threads.append(owner)
+
+            def synthesize(text, path, tags):
+                self.assertEqual(threading.get_ident(), owner)
+                both_running.wait()
+                if tags.idx == 1:
+                    self.assertTrue(release_first.wait(timeout=5))
+                Path(path).write_bytes(b"audio")
+
+            provider.text_to_speech.side_effect = synthesize
+            return provider
+
+        def record(event):
+            events.append(event)
+            if event.event_type == "chapter_completed" and event.chapter_idx == 2:
+                cancel.set()
+                release_first.set()
+
+        self.provider_factory.side_effect = create_worker_provider
+        result = self.service.convert(self.config, cancel_event=cancel, on_event=record)
+
+        self.assertTrue(result.cancelled)
+        self.assertEqual(len(set(provider_threads)), 2)
+        self.assertEqual(self.provider_factory.call_count, 3)
+        self.assertEqual(result.completed_chapters, [1, 2])
+        self.assertEqual([idx for idx, _, _ in result.output_files], [1, 2])
+        self.assertEqual([event.chapter_idx for event in events if event.event_type == "chapter_completed"], [2, 1])
+        self.assertCountEqual(
+            [event.chapter_idx for event in events if event.event_type == "chapter_started"], [1, 2],
+        )
+        self.assertEqual(events[-1], ConversionEvent("cancelled", completed_chapters=2, total_chapters=4))
+
+    def test_keyboard_interrupt_signals_running_worker_before_waiting_for_it(self):
+        cancel = threading.Event()
+        running = threading.Event()
+        events = []
+
+        def synthesize(text, path, tags):
+            running.set()
+            self.assertTrue(cancel.wait(timeout=5))
+            Path(path).write_bytes(b"audio")
+
+        def interrupt(*args, **kwargs):
+            self.assertTrue(running.wait(timeout=5))
+            raise KeyboardInterrupt
+
+        self.worker_provider.text_to_speech.side_effect = synthesize
+        with patch("audiobook_generator.core.conversion_service.wait", side_effect=interrupt):
+            result = self.service.convert(self.config, cancel_event=cancel, on_event=events.append)
+
+        self.assertTrue(cancel.is_set())
+        self.assertTrue(result.cancelled)
+        self.assertEqual(result.completed_chapters, [1])
+        self.assertEqual(events[-1], ConversionEvent("cancelled", completed_chapters=1, total_chapters=4))
+
+    def test_pre_cancelled_conversion_creates_no_outputs(self):
+        cancel = threading.Event()
+        cancel.set()
+        events = []
+
+        result = self.service.convert(self.config, cancel_event=cancel, on_event=events.append)
+
+        self.assertTrue(result.cancelled)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(events, [ConversionEvent("cancelled", total_chapters=4)])
+        self.assertEqual(self.provider_factory.call_count, 1)
