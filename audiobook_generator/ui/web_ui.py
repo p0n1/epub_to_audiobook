@@ -6,6 +6,7 @@ from datetime import datetime
 
 import gradio as gr
 from gradio_log import Log
+from audiobook_generator.cli import main
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.tts_providers.azure_tts_provider import get_azure_supported_languages, \
     get_azure_supported_voices, get_azure_supported_output_formats
@@ -16,7 +17,6 @@ from audiobook_generator.tts_providers.openai_tts_provider import get_openai_sup
 from audiobook_generator.tts_providers.piper_tts_provider import get_piper_supported_languages, \
     get_piper_supported_voices, get_piper_supported_qualities, get_piper_supported_speakers
 from audiobook_generator.utils.log_handler import generate_unique_log_path
-from main import main
 
 selected_tts = "Edge"
 running_process: Optional[Process] = None

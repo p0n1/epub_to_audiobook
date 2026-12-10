@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "epub-to-audiobook"
+version = "0.9.0"
+description = "Convert EPUB ebooks to audiobooks, optimized for Audiobookshelf"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "beautifulsoup4>=4.13.4",
+    "EbookLib>=0.19",
+    "mutagen>=1.47.0",
+    "openai>=1.85.0",
+    "requests>=2.32.4",
+    "edge-tts>=7.3.1",
+    "pydub>=0.25.1",
+    'audioop-lts>=0.2.1; python_version >= "3.13"',
+    "wyoming>=1.6.0",
+    "docker>=7.1.0",
+    "sentencex>=0.6.1",
+]
+
+[project.optional-dependencies]
+ui = [
+    "gradio==5.50.0",
+    "gradio_log==0.0.8",
+    'numpy<2.0; python_version < "3.13" and platform_machine == "x86_64"',
+]
+zh = ["opencc-python-reimplemented>=0.1.7"]
+dev = ["ruff>=0.15.0", "pytest>=8.0.0"]
+
+[project.scripts]
+epub-to-audiobook = "audiobook_generator.cli:main"
+epub-to-audiobook-ui = "audiobook_generator.ui.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["audiobook_generator*"]
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

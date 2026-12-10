@@ -75,6 +75,19 @@ When you import the generated MP3 files into Audiobookshelf, the chapter titles 
     export OPENAI_API_KEY=<your_openai_api_key> # for OpenAI
     ```
 
+For an editable package install, replace step 3 with one of these commands. With
+`uv`, use `uv pip install` in place of `pip install`.
+
+```bash
+pip install -e .         # CLI only
+pip install -e '.[ui]'   # CLI and WebUI
+pip install -e '.[zh]'   # CLI and OpenCC for Chinese text conversion
+pip install -e '.[ui,zh]' # CLI, WebUI, and OpenCC
+```
+
+Run the installed commands with `epub-to-audiobook` or, with the `ui` extra,
+`epub-to-audiobook-ui`.
+
 ## Web Interface (WebUI)
 
 For users who prefer a graphical interface, this project includes a web-based UI built with Gradio. The WebUI provides an intuitive way to configure all the options and convert your EPUB files without using the command line.
