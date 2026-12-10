@@ -25,7 +25,7 @@ dependencies = [
 
 [project.optional-dependencies]
 ui = [
-    "gradio==5.50.0",
+    "gradio==6.16.0",
     "gradio_log==0.0.8",
     'numpy<2.0; python_version < "3.13" and platform_machine == "x86_64"',
 ]

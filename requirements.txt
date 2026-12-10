@@ -7,7 +7,7 @@ edge-tts==7.4.2
 pydub==0.25.1
 audioop-lts==0.2.2; python_version >= "3.13"
 wyoming==1.12.0
-gradio==5.50.0
+gradio==6.16.0
 docker==7.2.0
 sentencex==1.0.37
 gradio_log==0.0.8
