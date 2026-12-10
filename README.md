@@ -106,6 +106,7 @@ export OPENAI_BASE_URL=<custom_endpoint>       # Optional: For custom OpenAI-com
 ```
 
 Make sure to set the environment variables for the service you are using before starting the WebUI.
+Set `ETA_OUTPUT_ROOT` to choose which directory can hold Web UI output. It defaults to `audiobook_output`.
 
 ### Starting the WebUI
 
@@ -369,26 +370,10 @@ python3 main.py examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub output_
 
 ## Search & Replace
 
-You may want to search and replace text, either to expand abbreviations, or to help with pronunciation. You can do this by specifying a search and replace file, which contains a single regex search and replace per line, separated by '==':
-
-**Example**:
-
-**search.conf**:
-
-```text
-# this is the general structure
-<search>==<replace>
-# this is a comment
-# fix cardinal direction abbreviations
-N\.E\.==north east
-# be careful with your regexes, as this would also match Sally N. Smith
-N\.==north
-# pronounce Barbadoes like the locals
-Barbadoes==Barbayduss
-```
+Use a search-and-replace file to expand abbreviations or guide pronunciation. Save it as UTF-8 with one Python regex pattern and replacement per line, separated by `==`. Lines beginning with `#` are comments. The [example rules](./examples/search_and_replace.example.txt) show how to escape punctuation, reuse capture groups, and delete matches.
 
 ```bash
-python3 main.py examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub output_folder --search_and_replace_file search.conf
+python3 main.py examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub output_folder --search_and_replace_file examples/search_and_replace.example.txt
 ```
 
 **Example**:
@@ -558,52 +543,41 @@ Scroll down to the Kokoro TTS example below to see a more specific example of th
 
 ### Examples Using Piper TTS
 
-*Make sure you have installed Piper TTS and have an onnx model file and corresponding config file. Check [Piper TTS](https://github.com/rhasspy/piper) for more details. You can follow their instructions to install Piper TTS, download the models and config files, play with it and then come back to try the examples below.*
+Install Piper using the [Piper documentation](https://github.com/OHF-Voice/piper1-gpl). Pass the executable path with `--piper_path` and the voice ID with `--model_name`. The converter downloads the ONNX model and its config into `espeak-ng-data/voices` next to the executable if they are missing.
 
-This command will convert an EPUB file to an audiobook using Piper TTS using the bare minimum parameters.
-You always need to specify an onnx model file and the `piper` executable needs to be in the current $PATH. 
-
-```sh
-python3 main.py "path/to/book.epub" "path/to/output/folder" --tts piper --model_name <path_to>/en_US-libritts_r-medium.onnx
+```bash
+python3 main.py "path/to/book.epub" "path/to/output/folder" --tts piper --model_name en_US-libritts_r-medium --piper_path /path/to/piper
 ```
 
-You can specify your custom path to the piper executable by using the `--piper_path` parameter.
+For a multi-speaker Piper model, select the speaker ID with `--piper_speaker`.
 
 ```sh
-python3 main.py "path/to/book.epub" "path/to/output/folder" --tts piper --model_name <path_to>/en_US-libritts_r-medium.onnx --piper_path <path_to>/piper
-```
-
-Some models support multiple voices and that can be specified by using the voice_name parameter.
-
-```sh
-python3 main.py "path/to/book.epub" "path/to/output/folder" --tts piper --model_name <path_to>/en_US-libritts_r-medium.onnx --piper_speaker 256
+python3 main.py "path/to/book.epub" "path/to/output/folder" --tts piper --model_name en_US-libritts_r-medium --piper_path /path/to/piper --piper_speaker 256
 ```
 
 You can also specify speed (piper_length_scale) and pause duration (piper_sentence_silence).
 
 ```sh
-python3 main.py "path/to/book.epub" "path/to/output/folder" --tts piper --model_name <path_to>/en_US-libritts_r-medium.onnx --piper_speaker 256 --piper_length_scale 1.5 --piper_sentence_silence 0.5
+python3 main.py "path/to/book.epub" "path/to/output/folder" --tts piper --model_name en_US-libritts_r-medium --piper_path /path/to/piper --piper_speaker 256 --piper_length_scale 1.5 --piper_sentence_silence 0.5
 ```
 
 Piper TTS outputs `wav` format files (or raw) by default you should be able to specify any reasonable format via the `--output_format` parameter. The `opus` and `mp3` are good choices for size and compatibility.
 
 ```sh
-python3 main.py "path/to/book.epub" "path/to/output/folder" --tts piper --model_name <path_to>/en_US-libritts_r-medium.onnx --piper_speaker 256 --piper_length_scale 1.5 --piper_sentence_silence 0.5 --output_format opus
+python3 main.py "path/to/book.epub" "path/to/output/folder" --tts piper --model_name en_US-libritts_r-medium --piper_path /path/to/piper --piper_speaker 256 --piper_length_scale 1.5 --piper_sentence_silence 0.5 --output_format opus
 ```
 
-*Alternatively, you can use the following procedure to use piper in a docker container, which simplifies the process of running everything locally.*
+To run Piper through Docker from the CLI, pass an empty `--piper_path` and run the converter on a host with access to Docker.
 
-1. Ensure you have docker desktop installed on your system. See [Docker](https://www.docker.com/) to install (or use the [homebrew](https://formulae.brew.sh/formula/docker) formula).
-2. Download a Piper model & config file (see the [piper repo](https://github.com/rhasspy/piper) for details) and place them in the [piper_models](./piper_models/) directory at the top level of this project.
-3. Edit the [docker compose file](./docker-compose.piper-example.yml) to:
-   - In the `piper` container, set the `PIPER_VOICE` environment variable to the name of the model file you downloaded.
-   - In the `piper` container, map the `volumes` to the location of the piper models on your system (if you used the provided directory described in step 2, you can leave this as is).
-   - In the `epub_to_audiobook` container, update the `volumes` mapping from `<path/to/epub/dir/on/host>` to the actual path to the epub on your host machine.
-4. From the root of the repo, run `PATH_TO_EPUB_FILE=./Your_epub_file.epub OUTPUT_DIR=$(pwd)/path/to/audiobook_output docker compose -f docker-compose.piper-example.yml up --build`, **replacing the placeholder values and output dirs with your desired epub source and audio output respectively**.  (Leave in the $(pwd) !)  Note that the current config in the docker compose will automatically start the process, entirely in the container. If you want to run the main python process outside the container, you can uncomment the command `command: tail -f /dev/null`, and use `docker exec -it epub_to_audiobook /bin/bash` to connect to the container and run the python script manually (see comments in the  [docker compose file](./docker-compose.piper-example.yml) for more details).
+```bash
+python3 main.py "path/to/book.epub" "path/to/output/folder" --tts piper --model_name en_US-libritts_r-medium --piper_path ""
+```
+
+In the Web UI, select **Local** or **Docker** in the Piper tab. Set `PIPER_PATH` or `PIPER_DOCKER_IMAGE` in the Web UI server environment to override the defaults.
 
 ### Examples using Kokoro TTS
 
-The documented usage of Kokoro TTS with this script uses a docker image with endpoints that are OpenAI compatible. However, since it's a "self-hosted" service, you won't need to get an actual key. This requires docker, so follow the docker installation and setup instructions above in the Piper section if you don't have docker on your machine already.
+The documented usage of Kokoro TTS with this script uses a docker image with endpoints that are OpenAI compatible. However, since it's a "self-hosted" service, you won't need to get an actual key. See the [Docker installation guide](https://docs.docker.com/get-started/get-docker/) to set up Docker on your machine.
 
 To run, in one terminal tab, run either
 
@@ -622,18 +596,21 @@ Then in another tab, run
 ```bash
 export OPENAI_BASE_URL=http://localhost:8880/v1
 export OPENAI_API_KEY="fake"
-python main.py path/to/epub output-dir --tts openai --voice_name "af_bella(3)+af_alloy(1)" --model_name "tts-1" #you can replace this with any other voice name. Link below. 
+python main.py path/to/book.epub output-dir --tts openai --voice_name "af_bella(3)+af_alloy(1)" --model_name "tts-1"
 ```
 Note that passing `--model_name tts-1` parameter **is required** since kokoro breaks with the current default model_name value.
 
 Alternatively, you can do the entire set up through docker compose using the [docker compose file set up for kokoro](./docker-compose.kokoro-example.yml).
 
-To do so, open the file with your favorite editor and then:
+From the repository root, set `PATH_TO_EPUB_FILE` to the host EPUB path and start Compose.
 
-- From the root of the repo, run `PATH_TO_EPUB_FILE=./Your_epub_file.epub OUTPUT_DIR=$(pwd)/path/to/audiobook_output VOICE_NAME=Your_desired_voice docker compose -f docker-compose.kokoro-example.yml up --build`, **replacing the placeholder values and output dirs with your desired epub source and audio output respectively, and your voice name**. 
-  -  A list of voices can be found [here](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md), and you can sample what they sound like [here](https://huggingface.co/spaces/hexgrad/Kokoro-TTS).
-- Note that the current config in the docker compose will automatically start the process, entirely in the container. If you want to run the main python process outside the container, you can uncomment the command `command: tail -f /dev/null`, and use `docker exec -it epub_to_audiobook /bin/bash` to connect to the container and run the python script manually (see comments in the  [docker compose file](./docker-compose.kokoro-example.yml) for more details).
+```bash
+PATH_TO_EPUB_FILE=./Your_epub_file.epub docker compose -f docker-compose.kokoro-example.yml up --build
+```
 
+The converter reads the mounted book at `/epub_src/book.epub`. By default it writes to `/app/audiobook_output` in the container, which is `./audiobook_output` on the host. Set `OUTPUT_DIR` to a path relative to `/app` to save to another directory under the project mount.
+
+Kokoro chooses the synthesis language from the voice prefix. For example, `af_bella` uses American English, `bf_emma` uses British English, and `zf_xiaobei` uses Mandarin Chinese. Set `VOICE_NAME` in Compose or pass `--voice_name` on the CLI. See the [Kokoro voice list](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md).
 
 For more information on the image used for kokoro tts, visit this [repo](https://github.com/remsky/Kokoro-FastAPI).
 
@@ -649,7 +626,7 @@ Make sure ffmpeg binary is accessible from your path. If you are on a mac and us
 
 ### Piper TTS
 
-For installation-related issues, please refer to the [Piper TTS](https://github.com/rhasspy/piper) repository. It's important to note that if you're installing `piper-tts` via pip, [only Python 3.10](https://github.com/rhasspy/piper/issues/509) is currently supported. Mac users may encounter additional challenges when using the downloaded [binary](https://github.com/rhasspy/piper/issues/523). For more information on Mac-specific issues, please check [this issue](https://github.com/rhasspy/piper/issues/395) and [this pull request](https://github.com/rhasspy/piper/pull/412).
+For installation and platform requirements, see the [Piper TTS project](https://github.com/OHF-Voice/piper1-gpl).
 
 Also check [this](https://github.com/p0n1/epub_to_audiobook/issues/85) if you're having trouble with Piper TTS.
 

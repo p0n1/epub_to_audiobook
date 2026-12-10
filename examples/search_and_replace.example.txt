@@ -1,0 +1,17 @@
+# Save rules as UTF-8 with one Python regex pattern and replacement per line.
+# Separate the two with == and start comments with #. Rules run in file order.
+
+# Expand a compass abbreviation. \. matches a literal period.
+\bN\.E\.==north east
+
+# Expand "Dr." before a person's name. The lookahead leaves the name intact.
+\bDr\.(?=\s+[A-Z])==Doctor
+
+# Read "12 km" as "12 kilometers". \g<1> inserts the captured number.
+\b(\d+)\s*km\b==\g<1> kilometers
+
+# Guide pronunciation of a historical place name regardless of capitalization.
+(?i)\bBarbadoes\b==Barbayduss
+
+# Delete a numeric reference marker by leaving the replacement empty.
+\s*\[\d+\]==

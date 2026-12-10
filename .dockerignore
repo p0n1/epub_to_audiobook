@@ -25,9 +25,11 @@ __pycache__
 .hypothesis
 .github
 README.md
-LICENSE
 .vscode
-docker-compose.example.yml
+.agent/
+run.sh
+scripts/
+docker-compose*.yml
 examples/
 audiobook_output/
 private_examples/

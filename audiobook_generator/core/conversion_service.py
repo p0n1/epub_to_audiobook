@@ -6,6 +6,7 @@ import os
 import tempfile
 import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass
 from itertools import islice
@@ -91,6 +92,15 @@ class ConversionResult:
     m4b_path: Optional[str] = None
 
 
+@contextmanager
+def _staged_output(path):
+    """Replace the destination entry without following an existing file symlink."""
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as staging_dir:
+        staged_path = os.path.join(staging_dir, "output")
+        yield staged_path
+        os.replace(staged_path, path)
+
+
 def _process_chapter(
     config: GeneralConfig, provider: BaseTTSProvider, tags: AudioTags, text: str
 ) -> tuple[str, Optional[str]]:
@@ -105,8 +115,9 @@ def _process_chapter(
         return os.path.join(config.output_folder, filename)
 
     if config.output_text:
-        with open(chapter_path(".txt"), "w", encoding="utf-8") as text_file:
-            text_file.write(text)
+        with _staged_output(chapter_path(".txt")) as staged_path:
+            with open(staged_path, "w", encoding="utf-8") as text_file:
+                text_file.write(text)
     if config.preview:
         return "chapter_completed", None
 
@@ -294,8 +305,9 @@ class ConversionService:
         if inspection.cover is not None:
             ext = _ext_for_mime(inspection.cover.mime)
             result.cover_path = os.path.join(result.output_folder, f"cover.{ext}")
-            with open(result.cover_path, "wb") as cover_file:
-                cover_file.write(inspection.cover.data)
+            with _staged_output(result.cover_path) as staged_path:
+                with open(staged_path, "wb") as cover_file:
+                    cover_file.write(inspection.cover.data)
 
         emit("started")
         if not cancel_event.is_set():

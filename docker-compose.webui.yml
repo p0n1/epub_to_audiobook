@@ -19,7 +19,8 @@ services:
       # OPENAI_BASE_URL: <your_openai_base_url>
       OPENAI_API_KEY: <your_openai_api_key>
     ports:
-      - "7860:7860"
+      # Do not expose this unauthenticated UI directly to the public internet.
+      - "127.0.0.1:7860:7860"
     volumes:
       - ./:/app
     command: 'python3 /app_src/main_ui.py --host 0.0.0.0 --port 7860'

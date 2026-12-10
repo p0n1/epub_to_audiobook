@@ -172,6 +172,26 @@ class TestConversionService(unittest.TestCase):
             self.assertEqual(self.chapter_path(idx, ".txt").read_text(), self.chapters[idx - 1][1])
         self.assertEqual(self.worker_provider.text_to_speech.call_count, 2)
 
+    def test_preview_replaces_cover_and_text_symlinks_without_writing_through_them(self):
+        self.config.preview = self.config.output_text = True
+        self.output.mkdir()
+        outside = self.output.parent / "existing"
+        outside.write_bytes(b"original")
+        cover_path = self.output / "cover.png"
+        text_path = self.chapter_path(1, ".txt")
+        try:
+            for path in (cover_path, text_path):
+                path.symlink_to(outside)
+        except OSError as exc:
+            self.skipTest(f"Cannot create a file symlink: {exc}")
+
+        result = self.service.convert(self.config, chapter_indices=[1])
+
+        self.assertEqual(result.completed_chapters, [1])
+        self.assertEqual(outside.read_bytes(), b"original")
+        self.assertEqual(cover_path.read_bytes(), self.cover.data)
+        self.assertEqual(text_path.read_text(), self.chapters[0][1])
+
     def test_preview_exports_text_without_synthesizing_audio(self):
         self.metadata_provider.is_free.return_value = False
         self.config.preview = self.config.output_text = True

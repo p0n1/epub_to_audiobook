@@ -2,7 +2,10 @@ from multiprocessing import Process
 from threading import Lock
 from typing import Optional
 import os
+import shutil
 from datetime import datetime
+from pathlib import Path
+from uuid import uuid4
 
 import gradio as gr
 from gradio_log import Log
@@ -18,35 +21,61 @@ from audiobook_generator.tts_providers.piper_tts_provider import get_piper_suppo
     get_piper_supported_voices, get_piper_supported_qualities, get_piper_supported_speakers
 from audiobook_generator.utils.log_handler import generate_unique_log_path
 
-selected_tts = "Edge"
+DEFAULT_PIPER_PATH = "piper"
+DEFAULT_PIPER_DOCKER_IMAGE = "lscr.io/linuxserver/piper:latest"
+
 running_process: Optional[Process] = None
 running_process_lock = Lock()
 webui_log_file = None
 
 def on_tab_change(evt: gr.SelectData):
-    print(f"{evt.value} tab selected")
-    global selected_tts
-    selected_tts = evt.value
+    return evt.value
+
+
+def resolve_safe_output_dir(user_output_dir: Optional[str], base_root: Optional[Path] = None) -> str:
+    """Resolve a Web UI output directory within the server's configured root."""
+    if base_root is None:
+        base_root = Path(os.environ.get("ETA_OUTPUT_ROOT", "audiobook_output"))
+    root = base_root.resolve()
+    requested_dir = (user_output_dir or "").strip()
+
+    if not requested_dir:
+        timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        candidate = root / f"{timestamp}_{uuid4().hex}"
+    else:
+        candidate = Path(requested_dir)
+        if not candidate.is_absolute():
+            # Accept paths prefixed with the configured root as well as plain subdirectories.
+            root_prefix = base_root if not base_root.is_absolute() else Path(base_root.name)
+            if candidate.is_relative_to(root_prefix):
+                candidate = candidate.relative_to(root_prefix)
+            candidate = root / candidate
+
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError("Output directory must be within the configured output root.")
+    return str(resolved)
+
 
 def get_azure_voices_by_language(language):
-    voices_list = [voice for voice in get_azure_supported_voices() if voice.startswith(language)]
-    return gr.Dropdown(voices_list, value=voices_list[0], label="Voice", interactive=True, info="Select the voice")
+    voices_list = [voice for voice in get_azure_supported_voices() if voice.lower().startswith(language.lower())]
+    return gr.Dropdown(voices_list, value=voices_list[0] if voices_list else None, label="Voice", interactive=True, info="Select the voice")
 
 def get_edge_voices_by_language(language):
-    voices_list = [voice for voice in get_edge_tts_supported_voices() if voice.startswith(language)]
-    return gr.Dropdown(voices_list, value=voices_list[0], label="Voice", interactive=True, info="Select the voice")
+    voices_list = [voice for voice in get_edge_tts_supported_voices() if voice.lower().startswith(language.lower())]
+    return gr.Dropdown(voices_list, value=voices_list[0] if voices_list else None, label="Voice", interactive=True, info="Select the voice")
 
 def get_piper_supported_voices_gui(language):
     voices_list = get_piper_supported_voices(language)
-    return gr.Dropdown(voices_list, value=voices_list[0], label="Voice", interactive=True, info="Select the voice")
+    return gr.Dropdown(voices_list, value=voices_list[0] if voices_list else None, label="Voice", interactive=True, info="Select the voice")
 
 def get_piper_supported_qualities_gui(language, voice):
-    qualities_list = get_piper_supported_qualities(language, voice)
-    return gr.Dropdown(qualities_list, value=qualities_list[0], label="Quality", interactive=True, info="Select the quality")
+    qualities_list = get_piper_supported_qualities(language, voice) if voice else []
+    return gr.Dropdown(qualities_list, value=qualities_list[0] if qualities_list else None, label="Quality", interactive=True, info="Select the quality")
 
 def get_piper_supported_speakers_gui(language, voice, quality):
-    speakers_list = get_piper_supported_speakers(language, voice, quality)
-    return gr.Dropdown(speakers_list, value=speakers_list[0], label="Speaker", interactive=True, info="Select the speaker")
+    speakers_list = get_piper_supported_speakers(language, voice, quality) if voice and quality else []
+    return gr.Dropdown(speakers_list, value=speakers_list[0] if speakers_list else None, label="Speaker", interactive=True, info="Select the speaker")
 
 
 def process_ui_form(input_file, output_dir, worker_count, log_level, output_text, preview, skip_existing, use_pydub_merge,
@@ -55,11 +84,16 @@ def process_ui_form(input_file, output_dir, worker_count, log_level, output_text
                     azure_language, azure_voice, azure_output_format, azure_break_duration,
                     edge_language, edge_voice, edge_output_format, proxy, edge_voice_rate, edge_volume, edge_pitch, edge_break_duration,
                     piper_executable_path, piper_docker_image, piper_language, piper_voice, piper_quality, piper_speaker,
-                    piper_noise_scale, piper_noise_w_scale, piper_length_scale, piper_sentence_silence):
+                    piper_noise_scale, piper_noise_w_scale, piper_length_scale, piper_sentence_silence,
+                    selected_tts="Edge", piper_deployment="Docker"):
+
+    input_path = getattr(input_file, "name", input_file)
+    if not input_path:
+        raise gr.Error("Please upload an EPUB file first.")
 
     config = GeneralConfig(None)
-    config.input_file = input_file.name if hasattr(input_file, 'name') else input_file
-    config.output_folder = output_dir
+    config.input_file = input_path
+    config.output_folder = resolve_safe_output_dir(output_dir)
     config.preview = preview
     config.output_text = output_text
     config.log = log_level
@@ -76,7 +110,6 @@ def process_ui_form(input_file, output_dir, worker_count, log_level, output_text
     config.remove_reference_numbers = remove_reference_numbers
     config.search_and_replace_file = search_and_replace_file.name if hasattr(search_and_replace_file, 'name') else search_and_replace_file
 
-    global selected_tts
     if selected_tts == "OpenAI":
         config.tts = "openai"
         config.language = "en-US"
@@ -103,8 +136,16 @@ def process_ui_form(input_file, output_dir, worker_count, log_level, output_text
         config.break_duration = edge_break_duration
     elif selected_tts == "Piper":
         config.tts = "piper"
-        config.piper_path = piper_executable_path
-        config.piper_docker_image = piper_docker_image
+        # Resolve these server-side even if a caller supplies values for the display fields.
+        if piper_deployment == "Local":
+            server_path = os.environ.get("PIPER_PATH") or DEFAULT_PIPER_PATH
+            config.piper_path = shutil.which(server_path) or server_path
+            config.piper_docker_image = None
+        elif piper_deployment == "Docker":
+            config.piper_path = None
+            config.piper_docker_image = os.environ.get("PIPER_DOCKER_IMAGE") or DEFAULT_PIPER_DOCKER_IMAGE
+        else:
+            raise ValueError("Unsupported Piper deployment selected")
         config.model_name = f"{piper_language}-{piper_voice}-{piper_quality}"
         config.piper_speaker = piper_speaker
         config.piper_noise_scale = piper_noise_scale
@@ -155,16 +196,16 @@ def terminate_audiobook_generator():
             running_process = None
 
 def host_ui(config):
-    default_output_dir = os.path.join("audiobook_output", datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))
-    print(f"Default audiobook output directory: {default_output_dir}")
     with gr.Blocks(analytics_enabled=False, title="Epub to Audiobook Converter") as ui:
+        selected_tts = gr.State("Edge")
         with gr.Row(equal_height=True):
             with gr.Column():
                 input_file = gr.File(label="Select the book file to process", file_types=[".epub"], 
                                     file_count="single", interactive=True)
 
             with gr.Column():
-                output_dir = gr.Textbox(label="Set Output Directory", value=default_output_dir, interactive=True, info="Default one should be fine.")
+                output_dir = gr.Textbox(label="Set Output Directory", value="", interactive=True,
+                                        placeholder="Leave blank for auto-timestamped folder under audiobook_output")
                 log_level = gr.Dropdown(["INFO", "DEBUG", "WARNING", "ERROR", "CRITICAL"], label="Log Level", value="INFO", interactive=True)
 
             with gr.Column():
@@ -214,8 +255,8 @@ def host_ui(config):
                     openai_output_format = gr.Dropdown(get_openai_supported_output_formats(), label="Output Format", interactive=True)
                 with gr.Row(equal_height=True):
                     instructions = gr.TextArea(label="Voice Instructions", interactive=True, lines=3,
-                                               value=get_openai_instructions_example())
-                open_ai_tab.select(on_tab_change, inputs=None, outputs=None)
+                                               value="", placeholder=get_openai_instructions_example())
+                open_ai_tab.select(on_tab_change, inputs=None, outputs=selected_tts)
             with gr.Tab("Azure", id="azure_tab_id") as azure_tab:
                 gr.Markdown("It is expected that user configured: `MS_TTS_KEY` and `MS_TTS_REGION` in the environment variables.")
                 with gr.Row(equal_height=True):
@@ -231,7 +272,7 @@ def host_ui(config):
                         inputs=azure_language,
                         outputs=azure_voice,
                     )
-                azure_tab.select(on_tab_change, inputs=None, outputs=None)
+                azure_tab.select(on_tab_change, inputs=None, outputs=selected_tts)
 
             with gr.Tab("Edge", id="edge_tab_id") as edge_tab:
                 with gr.Row(equal_height=True):
@@ -255,28 +296,30 @@ def host_ui(config):
                         inputs=edge_language,
                         outputs=edge_voice,
                     )
-                edge_tab.select(on_tab_change, inputs=None, outputs=None)
+                edge_tab.select(on_tab_change, inputs=None, outputs=selected_tts)
 
             with gr.Tab("Piper", id="piper_tab_id") as piper_tab:
-                piper_tab.select(on_tab_change, inputs=None, outputs=None)
+                piper_tab.select(on_tab_change, inputs=None, outputs=selected_tts)
                 with gr.Row(equal_height=True):
                     with gr.Column():
-                        piper_deployment = gr.Dropdown(["Docker", "Local"], label="Select Piper Deployment", interactive=True)
+                        piper_deployment = gr.Dropdown(["Docker", "Local"], value="Docker",
+                                                       label="Select Piper Deployment", interactive=True)
 
                         local_group = gr.Group(visible=False)
                         with local_group:
-                            piper_executable_path = gr.Textbox(label="Piper executable path", interactive=True)
-                            piper_file_upload = gr.File(label="Upload Piper executable", 
-                                                      file_count="single", interactive=True)
-                            piper_file_upload.change(
-                                fn=lambda x: x.name if x else "",
-                                inputs=piper_file_upload,
-                                outputs=piper_executable_path
+                            piper_executable_path = gr.Textbox(
+                                label="Piper executable path",
+                                value=os.environ.get("PIPER_PATH") or DEFAULT_PIPER_PATH,
+                                interactive=False,
                             )
 
                         docker_group = gr.Row(visible=True, equal_height=True)
                         with docker_group:
-                            piper_docker_image = gr.Textbox(label="Piper Docker Image", value="lscr.io/linuxserver/piper:latest", interactive=True)
+                            piper_docker_image = gr.Textbox(
+                                label="Piper Docker Image",
+                                value=os.environ.get("PIPER_DOCKER_IMAGE") or DEFAULT_PIPER_DOCKER_IMAGE,
+                                interactive=False,
+                            )
 
                     piper_deployment.change(
                         fn=lambda x: (gr.update(visible=x == "Local"), gr.update(visible=x == "Docker")),
@@ -287,10 +330,12 @@ def host_ui(config):
                     with gr.Column():
                         with gr.Row(equal_height=True):
                             piper_language = gr.Dropdown(get_piper_supported_languages(), label="Language", value="en_US", interactive=True, info="Select language")
-                            piper_voice = gr.Dropdown(get_piper_supported_voices(piper_language.value), label="Voice", interactive=True, info="Select voice")
+                            piper_voice = get_piper_supported_voices_gui(piper_language.value)
                         with gr.Row(equal_height=True):
-                            piper_quality = gr.Dropdown(get_piper_supported_qualities(piper_language.value, piper_voice.value), label="Quality", interactive=True, info="Select quality")
-                            piper_speaker = gr.Dropdown(get_piper_supported_speakers(piper_language.value, piper_voice.value, piper_quality.value), label="Speaker", interactive=True, info="Select speaker if available")
+                            piper_quality = get_piper_supported_qualities_gui(piper_language.value, piper_voice.value)
+                            piper_speaker = get_piper_supported_speakers_gui(
+                                piper_language.value, piper_voice.value, piper_quality.value
+                            )
 
                     piper_language.change(
                         fn=get_piper_supported_voices_gui,
@@ -332,7 +377,8 @@ def host_ui(config):
                     azure_language, azure_voice, azure_output_format, azure_break_duration,
                     edge_language, edge_voice, edge_output_format, proxy, edge_voice_rate, edge_volume, edge_pitch, edge_break_duration,
                     piper_executable_path, piper_docker_image, piper_language, piper_voice, piper_quality, piper_speaker,
-                    piper_noise_scale, piper_noise_w_scale, piper_length_scale, piper_sentence_silence
+                    piper_noise_scale, piper_noise_w_scale, piper_length_scale, piper_sentence_silence,
+                    selected_tts, piper_deployment,
                 ],
                 outputs=None)
         with gr.Row():

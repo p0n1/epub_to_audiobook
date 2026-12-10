@@ -80,10 +80,9 @@ class TestOpenAiTtsProvider(unittest.TestCase):
         form = dict.fromkeys(signature(web_ui.process_ui_form).parameters)
         form.update(
             input_file="book.epub", output_dir="output", worker_count=1,
-            model="tts-1", voices="alloy", speed=1.0, openai_output_format="mp3",
+            selected_tts="OpenAI", model="tts-1", voices="alloy", speed=1.0, openai_output_format="mp3",
         )
         with (
-            patch.object(web_ui, "selected_tts", "OpenAI"),
             patch.object(web_ui, "launch_audiobook_generator") as launch,
             patch.object(openai_tts, "OpenAI") as client,
             patch.object(openai_tts, "merge_audio_segments") as merge,
