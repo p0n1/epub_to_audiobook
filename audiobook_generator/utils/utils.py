@@ -1,14 +1,16 @@
-import logging
-from typing import List
-import tempfile
-import os
 import io
-from pydub import AudioSegment
-from mutagen.id3._frames import TIT2, TPE1, TALB, TRCK, APIC
-from mutagen.id3 import ID3, ID3NoHeaderError
-from typing import List
-from sentencex import segment
+import logging
 import os
+import tempfile
+from typing import List
+
+import mutagen
+from mutagen.id3 import APIC, ID3, ID3NoHeaderError, TALB, TIT2, TPE1, TRCK
+from mutagen.wave import WAVE
+from pydub import AudioSegment
+from sentencex import segment
+
+from audiobook_generator.core.audio_tags import AudioTags
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +148,18 @@ def split_long_sentence(sentence: str, max_chars: int) -> List[str]:
     return parts
 
 
-def set_audio_tags(output_file, audio_tags):
+def _add_id3_text_tags(tags: ID3, audio_tags: AudioTags) -> None:
+    tags.add(TIT2(encoding=3, text=audio_tags.title))
+    tags.add(TPE1(encoding=3, text=audio_tags.author))
+    tags.add(TALB(encoding=3, text=audio_tags.book_title))
+    tags.add(TRCK(encoding=3, text=str(audio_tags.idx)))
+
+
+def set_audio_tags(output_file, audio_tags: AudioTags) -> None:
+    if os.path.splitext(output_file)[1].lower() != ".mp3":
+        _set_non_mp3_tags(output_file, audio_tags)
+        return
+
     try:
         try:
             tags = ID3(output_file)
@@ -154,10 +167,7 @@ def set_audio_tags(output_file, audio_tags):
         except ID3NoHeaderError:
             logger.debug(f"handling ID3NoHeaderError: {output_file}")
             tags = ID3()
-        tags.add(TIT2(encoding=3, text=audio_tags.title))
-        tags.add(TPE1(encoding=3, text=audio_tags.author))
-        tags.add(TALB(encoding=3, text=audio_tags.book_title))
-        tags.add(TRCK(encoding=3, text=str(audio_tags.idx)))
+        _add_id3_text_tags(tags, audio_tags)
         if audio_tags.cover:
             tags.add(APIC(
                 encoding=3,
@@ -169,7 +179,27 @@ def set_audio_tags(output_file, audio_tags):
         tags.save(output_file)
     except Exception as e:
         logger.error(f"Error while setting audio tags: {e}, {output_file}")
-        raise e  # TODO: use this raise to catch unknown errors for now
+        raise
+
+
+def _set_non_mp3_tags(output_file, audio_tags: AudioTags) -> None:
+    try:
+        audio = mutagen.File(output_file, easy=True)
+        if audio is None:
+            logger.warning("Audio tagging is unsupported for %s", output_file)
+            return
+        if isinstance(audio, WAVE):
+            if audio.tags is None:
+                audio.add_tags()
+            _add_id3_text_tags(audio.tags, audio_tags)
+        else:
+            audio["title"] = [audio_tags.title]
+            audio["artist"] = [audio_tags.author]
+            audio["album"] = [audio_tags.book_title]
+            audio["tracknumber"] = [str(audio_tags.idx)]
+        audio.save()
+    except (mutagen.MutagenError, OSError, ValueError, KeyError) as error:
+        logger.warning("Could not set audio tags for %s: %s", output_file, error)
 
 
 def is_special_char(char: str) -> bool:
@@ -220,21 +250,23 @@ def pydub_merge_audio_segments(tmp_files: List[str], output_file: str, output_fo
         logger.warning("No temporary files to merge")
         return
         
-    combined = AudioSegment.empty()
-    for tmp_file in tmp_files:
-        logger.debug(f"Loading chunk from temporary file: {tmp_file}")
-        segment = AudioSegment.from_file(tmp_file)
-        combined += segment
-        
-    # Export to final output file
-    logger.debug(f"Exporting to final output file: {output_file}")
-    combined.export(output_file, format=output_format)
-    logger.debug(f"Final output file exported: {output_file}")
+    try:
+        combined = AudioSegment.empty()
+        for tmp_file in tmp_files:
+            logger.debug(f"Loading chunk from temporary file: {tmp_file}")
+            input_format = "wav" if os.path.splitext(tmp_file)[1].lower() == ".wav" else None
+            with open(tmp_file, "rb") as source:
+                segment = AudioSegment.from_file(source, format=input_format)
+            combined += segment
 
-    # Delete the temporary files
-    for tmp_file in tmp_files:
-        os.remove(tmp_file)
-    logger.debug(f"Temporary files deleted: {tmp_files}")
+        logger.debug(f"Exporting to final output file: {output_file}")
+        with open(output_file, "w+b") as destination:
+            combined.export(destination, format=output_format)
+        logger.debug(f"Final output file exported: {output_file}")
+    finally:
+        for tmp_file in tmp_files:
+            if os.path.exists(tmp_file):
+                os.remove(tmp_file)
 
 
 def direct_merge_audio_segments(audio_segments: List[io.BytesIO], output_file: str) -> None:

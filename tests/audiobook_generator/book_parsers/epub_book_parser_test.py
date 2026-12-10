@@ -1,7 +1,8 @@
 import os
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
+from pathlib import Path
+from unittest.mock import MagicMock, Mock, patch
 
 import ebooklib
 
@@ -165,6 +166,49 @@ class TestGetBookCoverIntegration(unittest.TestCase):
         self.assertGreater(len(cover.data), 0)
         self.assertEqual(cover.mime, 'image/png')
 
+
+class TestEpubParserRegressions(unittest.TestCase):
+    def setUp(self):
+        self.config = get_azure_config()
+        self.book = epub.EpubBook()
+        with patch.object(epub, "read_epub", return_value=self.book):
+            self.parser = EpubBookParser(self.config)
+
+    def add_chapter(self, chapter_id, markup):
+        item = epub.EpubHtml(uid=chapter_id, file_name=f"{chapter_id}.xhtml")
+        item.get_content = Mock(return_value=markup)
+        self.book.add_item(item)
+        self.book.spine.append((chapter_id, "yes"))
+
+    def test_remove_endnotes_preserves_decimals(self):
+        self.config.remove_endnotes = True
+        self.add_chapter("chapter", (
+            '<p>6.9公里 3.14 v2.5 12.34% sentence.1 word2 "hello."3 '
+            'end.12 word1 “quote.”3 sentence!4 word.12</p>'
+        ))
+
+        _, text = self.parser.get_chapters(" ")[0]
+        self.assertEqual(
+            text, '6.9公里 3.14 v2.5 12.34% sentence. word "hello." end. word “quote.” sentence! word.',
+        )
+
+    def test_search_and_replace_no_trailing_newline(self):
+        self.add_chapter("chapter", "<p>Olá remove fim</p>")
+        with tempfile.TemporaryDirectory() as directory:
+            replacements = Path(directory) / "replacements.txt"
+            replacements.write_bytes(
+                "# comentário==ignored\r\n==ignored\r\nOlá==你好==世界\r\nremove ==\r\nfim==terminou"
+                .encode("utf-8")
+            )
+            self.config.search_and_replace_file = replacements
+            _, text = self.parser.get_chapters(" ")[0]
+        self.assertEqual(text, "你好==世界 terminou")
+
+    def test_cover_fallback_without_opf_namespace(self):
+        self.book.metadata.clear()
+        self.assertIsNone(self.parser.get_book_cover())
+        self.book.add_item(epub.EpubImage("art", "images/cover.png", "image/png", b"art"))
+        self.assertEqual(self.parser.get_book_cover(), CoverImage(b"art", "image/png"))
 
 if __name__ == '__main__':
     unittest.main()

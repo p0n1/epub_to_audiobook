@@ -59,7 +59,10 @@ class EpubBookParser(BaseBookParser):
             return CoverImage(data=cover_item.get_content(), mime=cover_item.media_type)
 
         # 3. OPF metadata <meta name="cover" content="<id>"/>
-        meta = self.book.get_metadata('OPF', 'cover')
+        try:
+            meta = self.book.get_metadata('OPF', 'cover')
+        except KeyError:  # EbookLib raises when the namespace is absent.
+            meta = []
         if meta:
             cover_id = meta[0][1].get('content')
             if cover_id:
@@ -105,7 +108,12 @@ class EpubBookParser(BaseBookParser):
 
             # Removes end-note numbers
             if self.config.remove_endnotes:
-                cleaned_text = re.sub(r'(?<=[a-zA-Z.,!?;”")])\d+', "", cleaned_text)
+                # Preserve both sides of a decimal, including embedded values like v2.5.
+                cleaned_text = re.sub(
+                    r'(?<!\d\.)(?<=[a-zA-Z.,!?;”")])(?!\d+\.\d)\d+',
+                    "",
+                    cleaned_text,
+                )
                 logger.debug(f"Cleaned text step 4: <{cleaned_text[:100]}>")
 
             # Removes references numbers like [1] or [2.3]
@@ -152,11 +160,13 @@ class EpubBookParser(BaseBookParser):
     def get_search_and_replaces(self):
         search_and_replaces = []
         if self.config.search_and_replace_file:
-            with open(self.config.search_and_replace_file) as fp:
-                search_and_replace_content = fp.readlines()
-                for search_and_replace in search_and_replace_content:
-                    if '==' in search_and_replace and not search_and_replace.startswith('==') and not search_and_replace.endswith('==') and not search_and_replace.startswith('#'):
-                        search_and_replaces = search_and_replaces + [ {'search': r"{}".format(search_and_replace.split('==')[0]), 'replace': r"{}".format(search_and_replace.split('==')[1][:-1])} ]
+            with open(self.config.search_and_replace_file, encoding="utf-8") as fp:
+                for line in fp:
+                    line = line.rstrip("\r\n")
+                    if "==" not in line or line.startswith(("==", "#")):
+                        continue
+                    search, replace = line.split("==", 1)
+                    search_and_replaces.append({"search": search, "replace": replace})
         return search_and_replaces
 
     @staticmethod

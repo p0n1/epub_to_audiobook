@@ -1,7 +1,12 @@
 import os
 import tempfile
 import unittest
+import wave
+from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+from mutagen.id3 import ID3NoHeaderError
+from mutagen.wave import WAVE
 
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.audiobook_generator import _ext_for_mime
@@ -150,6 +155,46 @@ class TestAudiobookGeneratorCoverSaving(unittest.TestCase):
             cover_files = [f for f in os.listdir(tmpdir) if f.startswith('cover.')]
             self.assertEqual(cover_files, [])
 
+
+class TestNonMp3AudioTags(unittest.TestCase):
+    @patch("audiobook_generator.utils.utils.mutagen.File")
+    @patch("audiobook_generator.utils.utils.ID3", side_effect=ID3NoHeaderError)
+    def test_non_mp3_uses_easy_tags(self, id3, open_audio):
+        set_audio_tags("chapter.opus", AudioTags("Chapter", "Author", "Book", 2))
+
+        id3.assert_not_called()
+        open_audio.assert_called_once_with("chapter.opus", easy=True)
+        audio = open_audio.return_value
+        self.assertEqual(dict(call.args for call in audio.__setitem__.call_args_list), {
+            "title": ["Chapter"], "artist": ["Author"], "album": ["Book"], "tracknumber": ["2"],
+        })
+        audio.save.assert_called_once_with()
+
+    @patch("audiobook_generator.utils.utils.mutagen.File")
+    def test_unsupported_formats_warn_without_raising(self, open_audio):
+        for error in (None, ID3NoHeaderError("missing header")):
+            with self.subTest(error=error), self.assertLogs(
+                "audiobook_generator.utils.utils", level="WARNING"
+            ) as logs:
+                open_audio.return_value = None
+                open_audio.side_effect = error
+                set_audio_tags("chapter.pcm", AudioTags("Chapter", "Author", "Book", 2))
+            self.assertIn("chapter.pcm", logs.output[0])
+
+    def test_wave_tags_use_riff_container(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "chapter.wav"
+            with wave.open(str(path), "wb") as audio:
+                audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+                audio.writeframes(b"\0\0" * 80)
+            set_audio_tags(path, AudioTags("Chapter", "Author", "Book", 2))
+
+            self.assertEqual(path.read_bytes()[:4], b"RIFF")
+            tags = WAVE(path).tags
+            self.assertEqual(tags["TIT2"].text, ["Chapter"])
+            self.assertEqual(tags["TPE1"].text, ["Author"])
+            self.assertEqual(tags["TALB"].text, ["Book"])
+            self.assertEqual(tags["TRCK"].text, ["2"])
 
 if __name__ == '__main__':
     unittest.main()
