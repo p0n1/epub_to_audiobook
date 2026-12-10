@@ -13,4 +13,4 @@ docker==7.2.0
 sentencex==1.0.37
 gradio_log==0.0.8
 # Mitigate NumPy 2.x X86_V2 baseline crash on older x86_64 CPUs in Python 3.11 Docker builds (Issue #187)
-numpy<2.0; python_version < "3.13" and platform_machine == "x86_64"
+numpy<3.0; python_version < "3.13" and platform_machine == "x86_64"
