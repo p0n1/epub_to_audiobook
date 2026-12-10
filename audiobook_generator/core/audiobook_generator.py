@@ -41,6 +41,10 @@ def _log_chapter_event(event: ConversionEvent) -> None:
         logger.info("Skipping chapter %s because the audio file exists: %s", idx, output_file)
     elif event.event_type == "chapter_failed":
         logger.error("Error processing chapter %s, error: %s", idx, event.error)
+    elif event.event_type == "failed":
+        logger.error("Conversion failed: %s", event.error or "all selected chapters failed")
+    elif event.event_type == "partial":
+        logger.warning("Some chapters failed to convert.")
 
 
 class AudiobookGenerator:
@@ -71,9 +75,10 @@ class AudiobookGenerator:
         idx, title, text = args
         return idx, self.process_chapter(idx, title, text)
 
-    def run(self):
+    def run(self) -> int:
         cancel_event = threading.Event()
         chapter_titles = {}
+        declined = False
 
         def report_inspection(inspection: BookInspection, chapter_count: int) -> None:
             self.book_title = inspection.book_title
@@ -101,7 +106,14 @@ class AudiobookGenerator:
                     logger.info("Chapter %s: %s (%s characters)", chapter.idx, chapter.title, chapter.char_count)
 
         def confirm(_inspection: BookInspection) -> bool:
-            confirm_conversion()
+            nonlocal declined
+            try:
+                confirm_conversion()
+            except SystemExit as exc:
+                if exc.code != 0:
+                    raise
+                declined = True
+                return False
             return True
 
         try:
@@ -124,21 +136,29 @@ class AudiobookGenerator:
                 logger.warning("The following chapters failed to convert:")
                 for idx, _error in result.failed_chapters:
                     logger.warning("  - Chapter %s: %s", idx, chapter_titles[idx])
-            if result.cancelled:
+            if result.status == "cancelled":
+                if declined and not cancel_event.is_set():
+                    return 0
                 logger.info("Audiobook generation process interrupted by user (Ctrl+C).")
-            elif result.failed_chapters:
+                return 130
+            if result.status == "failed":
+                return 1
+            if result.status == "partial":
                 logger.info(
-                    "Conversion completed with %s failed chapters. Check your output directory: %s "
-                    "and log file: %s for more details.",
-                    len(result.failed_chapters), result.output_folder, self.config.log_file,
+                    "Check your output directory: %s and log file: %s for more details.",
+                    result.output_folder, self.config.log_file,
                 )
-            else:
+                return 2
+            if not self.config.preview:
                 logger.info("All chapters converted successfully. Check your output directory: %s", result.output_folder)
+            return 0
 
         except KeyboardInterrupt:
             cancel_event.set()
             logger.info("Audiobook generation process interrupted by user (Ctrl+C).")
+            return 130
         except Exception as e:
             logger.exception("Error during audiobook generation: %s", e)
+            return 1
         finally:
             logger.debug("AudiobookGenerator.run() method finished.")

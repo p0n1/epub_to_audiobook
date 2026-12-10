@@ -105,7 +105,7 @@ class EpubBookParser(BaseBookParser):
     def validate_config(self):
         if self.config.input_file is None:
             raise ValueError("Epub Parser: Input file cannot be empty")
-        if not self.config.input_file.endswith(".epub"):
+        if not self.config.input_file.lower().endswith(".epub"):
             raise ValueError(f"Epub Parser: Unsupported file format: {self.config.input_file}")
 
     def get_book(self):
@@ -129,7 +129,7 @@ class EpubBookParser(BaseBookParser):
 
         # 2. Item with id 'cover' that is an image
         cover_item = self.book.get_item_with_id('cover')
-        if cover_item and cover_item.media_type.startswith('image/'):
+        if cover_item and (cover_item.media_type or "").startswith("image/"):
             return CoverImage(data=cover_item.get_content(), mime=cover_item.media_type)
 
         # 3. OPF metadata <meta name="cover" content="<id>"/>

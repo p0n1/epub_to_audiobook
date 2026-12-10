@@ -1,7 +1,12 @@
 import io
+import json
 import logging
 import os
+import re
+import shutil
+import subprocess
 import tempfile
+from pathlib import Path
 from typing import List
 
 import mutagen
@@ -10,6 +15,7 @@ from mutagen.wave import WAVE
 from pydub import AudioSegment
 from sentencex import segment
 
+from audiobook_generator.core.audio_packager import build_concat_list
 from audiobook_generator.core.audio_tags import AudioTags
 
 logger = logging.getLogger(__name__)
@@ -235,13 +241,19 @@ def save_segment_tmp(segment: io.BytesIO, output_format: str, prefix: str = None
     """
     kwargs = {"delete": False, "suffix": f".{output_format}"}
     if prefix:
-        kwargs["prefix"] = f"{prefix}_"
-        
-    with tempfile.NamedTemporaryFile(**kwargs) as tmp_file:
-        segment.seek(0)
-        tmp_file.write(segment.read())
-        logger.debug(f"Audio segment written to temporary file: {tmp_file.name}")
-        return tmp_file.name
+        safe_prefix = re.sub(r"[^a-zA-Z0-9_-]", "_", prefix[:40])
+        kwargs["prefix"] = f"{safe_prefix}_"
+
+    tmp_file = tempfile.NamedTemporaryFile(**kwargs)
+    try:
+        with tmp_file:
+            segment.seek(0)
+            shutil.copyfileobj(segment, tmp_file)
+    except BaseException:
+        Path(tmp_file.name).unlink(missing_ok=True)
+        raise
+    logger.debug("Audio segment written to temporary file: %s", tmp_file.name)
+    return tmp_file.name
 
 
 def pydub_merge_audio_segments(tmp_files: List[str], output_file: str, output_format: str) -> None:
@@ -267,13 +279,24 @@ def pydub_merge_audio_segments(tmp_files: List[str], output_file: str, output_fo
             combined += segment
 
         logger.debug(f"Exporting to final output file: {output_file}")
-        with open(output_file, "w+b") as destination:
-            combined.export(destination, format=output_format)
+        with tempfile.TemporaryDirectory(dir=Path(output_file).absolute().parent) as directory:
+            decoded = Path(directory) / "decoded.wav"
+            with decoded.open("wb") as destination:
+                combined.export(destination, format="wav")
+            merged = decoded
+            if output_format != "wav":
+                merged = Path(directory) / f"merged.{output_format}"
+                # Azure's Ogg chunks contain Opus. Some FFmpeg builds lack libvorbis.
+                codec = ["-c:a", "libopus"] if output_format == "ogg" else []
+                subprocess.run(
+                    ["ffmpeg", "-nostdin", "-v", "error", "-i", str(decoded), *codec, str(merged)],
+                    capture_output=True, text=True, check=True,
+                )
+            os.replace(merged, output_file)
         logger.debug(f"Final output file exported: {output_file}")
     finally:
         for tmp_file in tmp_files:
-            if os.path.exists(tmp_file):
-                os.remove(tmp_file)
+            Path(tmp_file).unlink(missing_ok=True)
 
 
 def direct_merge_audio_segments(audio_segments: List[io.BytesIO], output_file: str) -> None:
@@ -296,28 +319,96 @@ def direct_merge_audio_segments(audio_segments: List[io.BytesIO], output_file: s
     logger.debug(f"Direct writing completed: {output_file}")
 
 
-def merge_audio_segments(audio_segments: List[io.BytesIO], output_file: str, output_format: str, 
-                          chunk_ids: List[str], use_pydub_merge: bool) -> None:
-    """
-    Merge audio segments using either pydub or direct write method based on configuration
-    
-    Args:
-        audio_segments: List of audio segments (BytesIO objects)
-        output_file: Path to the final output file
-        output_format: Audio file format
-        chunk_ids: List of IDs for each audio chunk
-        use_pydub_merge: Whether to use pydub for merging (True) or direct write (False)
-    """
-    if use_pydub_merge:
-        logger.info(f"Using pydub to merge audio segments: {chunk_ids}")
-        tmp_files = []
-        for i, segment in enumerate(audio_segments):
-            tmp_file_path = save_segment_tmp(segment, output_format, chunk_ids[i])
-            tmp_files.append(tmp_file_path)
+def _probe_merge_stream(path: str) -> dict:
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0",
+         "-read_intervals", "%+#1", "-show_entries",
+         "stream=codec_name,sample_rate,channels,channel_layout,extradata_hash:packet_side_data=side_data_type",
+         "-show_data_hash", "sha256", "-of", "json", "-i", path],
+        capture_output=True, text=True, check=True, timeout=60,
+    )
+    info = json.loads(result.stdout)
+    streams = info["streams"]
+    if not streams:
+        raise ValueError(f"No audio stream in {path}")
+    stream = streams[0]
+    stream["skip_samples"] = any(
+        side.get("side_data_type") == "Skip Samples"
+        for packet in info.get("packets", []) for side in packet.get("side_data_list", [])
+    )
+    return stream
 
-        # Merge all audio chunks with pydub and create the final output file
+
+def ffmpeg_merge_audio_segments(audio_segments: List[io.BytesIO], output_file: str, output_format: str) -> None:
+    """Join compatible chunks by stream copy and decode incompatible chunks separately."""
+    with tempfile.TemporaryDirectory(dir=Path(output_file).absolute().parent) as directory:
+        staging = Path(directory).absolute()
+        files = []
+        for index, segment in enumerate(audio_segments):
+            path = staging / f"chunk_{index:04d}.{output_format}"
+            with path.open("wb") as chunk:
+                segment.seek(0)
+                shutil.copyfileobj(segment, chunk)
+            files.append(str(path))
+
+        merged = staging / f"merged.{output_format}"
+        command = ["ffmpeg", "-nostdin", "-y", "-xerror", "-v", "error"]
+        try:
+            if output_format == "pcm":
+                # Azure's headerless mono 16-bit PCM can be read as one raw stream.
+                raw_chunks = "|".join(Path(path).name for path in files)
+                command += ["-f", "s16le", "-i", f"concat:{raw_chunks}", "-c:a", "copy", "-f", "s16le"]
+            else:
+                # The concat demuxer can accept incompatible streams without reporting an error.
+                first = _probe_merge_stream(files[0])
+                if first.get("codec_name") == "flac":
+                    # FLAC frames carry their own sample positions, which restart in every chunk.
+                    raise ValueError("FLAC chunks require lossless re-encoding")
+                if first["skip_samples"] or first["codec_name"] in {"opus", "vorbis"}:
+                    raise ValueError("Independent chunk boundaries require trimming encoder delay")
+                if any(_probe_merge_stream(path) != first for path in files[1:]):
+                    raise ValueError("Audio chunk stream parameters differ")
+                concat_path = staging / "concat.txt"
+                concat_path.write_text(build_concat_list(files), encoding="utf-8")
+                command += ["-f", "concat", "-safe", "0", "-i", str(concat_path), "-map", "0:a:0", "-c:a", "copy"]
+            subprocess.run(command + [str(merged)], cwd=staging, capture_output=True, text=True, check=True)
+        except (subprocess.SubprocessError, OSError, ValueError) as copy_error:
+            diagnostic = getattr(copy_error, "stderr", None) or str(copy_error)
+            logger.debug("Audio stream copy unavailable, decoding chunks separately: %s", diagnostic.strip())
+            try:
+                pydub_merge_audio_segments(files, str(merged), output_format)
+            except Exception as decode_error:
+                raise RuntimeError(
+                    f"Could not merge {output_format} audio chunks. "
+                    f"FFmpeg stream copy: {diagnostic.strip()}. "
+                    f"Decode and export: {getattr(decode_error, 'stderr', None) or decode_error}"
+                ) from decode_error
+        os.replace(merged, output_file)
+
+
+def merge_audio_segments(audio_segments: List[io.BytesIO], output_file: str, output_format: str,
+                         chunk_ids: List[str], use_pydub_merge: bool) -> None:
+    """Merge audio chunks, preserving the original bytes for single-chunk output."""
+    if not audio_segments:
+        logger.warning("No audio segments to write")
+        return
+    if len(audio_segments) == 1:
+        with tempfile.TemporaryDirectory(dir=Path(output_file).absolute().parent) as directory:
+            staged = Path(directory) / "output"
+            direct_merge_audio_segments(audio_segments, staged)
+            os.replace(staged, output_file)
+        return
+    if not use_pydub_merge:
+        logger.info("Using FFmpeg to merge audio segments: %s", chunk_ids)
+        ffmpeg_merge_audio_segments(audio_segments, output_file, output_format)
+        return
+
+    logger.info("Using pydub to merge audio segments: %s", chunk_ids)
+    tmp_files = []
+    try:
+        for index, segment in enumerate(audio_segments):
+            tmp_files.append(save_segment_tmp(segment, output_format, chunk_ids[index]))
         pydub_merge_audio_segments(tmp_files, output_file, output_format)
-    else:
-        logger.info(f"Using direct write to merge audio segments: {chunk_ids}")
-        # Direct write audio segments to output file
-        direct_merge_audio_segments(audio_segments, output_file)
+    finally:
+        for tmp_file in tmp_files:
+            Path(tmp_file).unlink(missing_ok=True)

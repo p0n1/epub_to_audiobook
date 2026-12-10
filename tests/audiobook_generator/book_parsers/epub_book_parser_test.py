@@ -1,5 +1,6 @@
 import base64
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,6 +35,18 @@ class TestGetBookParser(unittest.TestCase):
         self.assertEqual(parser.get_book_title(), "The Life and Adventures of Robinson Crusoe")
         self.assertEqual(parser._sanitize_title(parser.get_book_title(), " @BRK#"), "The_Life_and_Adventures_of_Robinson_Crusoe")
         self.assertEqual(len(parser.get_chapters("   ")), 23)
+
+    def test_uppercase_epub_extension(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "book.EPUB"
+            shutil.copyfile(_FIXTURE_PATH, path)
+            config = get_azure_config()
+            config.input_file = str(path)
+
+            parser = get_book_parser(config)
+
+        self.assertIsInstance(parser, EpubBookParser)
+        self.assertEqual(parser.get_book_author(), "Daniel Defoe")
 
     def test_chapters_follow_spine_order(self):
         book = epub.EpubBook()
@@ -129,6 +142,19 @@ class TestGetBookCoverUnit(unittest.TestCase):
 
         cover = self.parser.get_book_cover()
         self.assertEqual(cover, CoverImage(data=b'opf-cover-bytes', mime='image/png'))
+
+    def test_cover_id_with_missing_media_type_falls_back_to_opf_cover(self):
+        cover_without_type = Mock(media_type=None)
+        opf_cover = Mock(media_type="image/png")
+        opf_cover.get_content.return_value = b"opf-cover"
+        self.parser.book.get_items_of_type.return_value = []
+        self.parser.book.get_item_with_id.side_effect = {"cover": cover_without_type, "art": opf_cover}.get
+        self.parser.book.get_metadata.side_effect = lambda ns, key: (
+            [(None, {"content": "art"})] if key == "cover" else []
+        )
+
+        self.assertEqual(self.parser.get_book_cover(), CoverImage(b"opf-cover", "image/png"))
+        cover_without_type.get_content.assert_not_called()
 
     def test_cover_strategy_filename_contains_cover(self):
         """Strategy 4: first image whose filename contains 'cover'."""

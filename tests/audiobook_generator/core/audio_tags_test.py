@@ -106,8 +106,10 @@ class TestAudiobookGeneratorCoverSaving(unittest.TestCase):
         config.chapter_start = 1
         config.chapter_end = -1
         config.no_prompt = True
-        config.preview = True  # skip actual TTS
+        config.preview = False
         config.output_text = False
+        config.output_m4b = False
+        config.skip_existing = False
         config.worker_count = 1
         config.log = 'WARNING'
         config.log_file = None
@@ -126,13 +128,14 @@ class TestAudiobookGeneratorCoverSaving(unittest.TestCase):
         mock_tts.get_break_string.return_value = ' '
         mock_tts.estimate_cost.return_value = 0.0
         mock_tts.get_output_file_extension.return_value = 'mp3'
+        mock_tts.text_to_speech.side_effect = lambda text, path, tags: Path(path).write_bytes(b"audio")
 
         with (
             patch('audiobook_generator.core.audiobook_generator.get_book_parser', return_value=mock_parser),
             patch('audiobook_generator.core.audiobook_generator.get_tts_provider', return_value=mock_tts),
         ):
             from audiobook_generator.core.audiobook_generator import AudiobookGenerator
-            AudiobookGenerator(config).run()
+            self.assertEqual(AudiobookGenerator(config).run(), 0)
 
     def test_cover_file_saved(self):
         with tempfile.TemporaryDirectory() as tmpdir:

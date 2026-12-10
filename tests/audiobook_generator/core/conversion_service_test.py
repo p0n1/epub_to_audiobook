@@ -86,10 +86,14 @@ class TestConversionService(unittest.TestCase):
     @patch("audiobook_generator.core.conversion_service.package_m4b")
     def test_explicit_selection_deduplicates_and_keeps_original_indices(self, package):
         self.config.chapter_start = 99
-        result = self.service.convert(self.config, chapter_indices=[4, 2, 4])
+        events = []
+        result = self.service.convert(self.config, chapter_indices=[4, 2, 4], on_event=events.append)
 
         package.assert_not_called()
         self.assertIsNone(result.m4b_path)
+        self.assertEqual(result.status, "succeeded")
+        self.assertIsNone(result.error)
+        self.assertEqual(events[-1], ConversionEvent("completed", completed_chapters=2, total_chapters=2))
         self.assertEqual(result.total_chapters, 2)
         self.assertEqual(result.completed_chapters, [2, 4])
         self.assertEqual(result.output_files, [
@@ -156,8 +160,10 @@ class TestConversionService(unittest.TestCase):
             ConversionEvent("chapter_skipped", 2, "Second", 2, 3, str(self.chapter_path(2))),
             ConversionEvent("chapter_started", 3, "Third", 2, 3),
             ConversionEvent("chapter_failed", 3, "Third", 3, 3, error="export failed"),
-            ConversionEvent("completed", completed_chapters=3, total_chapters=3),
+            ConversionEvent("partial", completed_chapters=3, total_chapters=3),
         ])
+        self.assertEqual(result.status, "partial")
+        self.assertIsNone(result.error)
         self.assertEqual(result.completed_chapters, [1])
         self.assertEqual(result.skipped_chapters, [2])
         self.assertEqual(result.failed_chapters, [(3, "export failed")])
@@ -172,8 +178,30 @@ class TestConversionService(unittest.TestCase):
             self.assertEqual(self.chapter_path(idx, ".txt").read_text(), self.chapters[idx - 1][1])
         self.assertEqual(self.worker_provider.text_to_speech.call_count, 2)
 
-    def test_preview_replaces_cover_and_text_symlinks_without_writing_through_them(self):
-        self.config.preview = self.config.output_text = True
+    def test_all_chapters_failed_emits_failed(self):
+        self.worker_provider.text_to_speech.side_effect = OSError("export failed")
+        events = []
+        result = self.service.convert(self.config, chapter_indices=[1, 2], on_event=events.append)
+
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.failed_chapters, [(1, "export failed"), (2, "export failed")])
+        self.assertEqual(events[-1], ConversionEvent("failed", completed_chapters=2, total_chapters=2))
+
+    def test_skipped_chapter_and_failure_emits_partial(self):
+        self.config.skip_existing = True
+        self.output.mkdir()
+        self.chapter_path(1).write_bytes(b"existing")
+        self.worker_provider.text_to_speech.side_effect = OSError("export failed")
+        events = []
+        result = self.service.convert(self.config, chapter_indices=[1, 2], on_event=events.append)
+
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.completed_chapters, [])
+        self.assertEqual(result.skipped_chapters, [1])
+        self.assertEqual(events[-1], ConversionEvent("partial", completed_chapters=2, total_chapters=2))
+
+    def test_cover_and_text_symlinks_are_replaced_without_writing_through_them(self):
+        self.config.output_text = True
         self.output.mkdir()
         outside = self.output.parent / "existing"
         outside.write_bytes(b"original")
@@ -192,6 +220,29 @@ class TestConversionService(unittest.TestCase):
         self.assertEqual(cover_path.read_bytes(), self.cover.data)
         self.assertEqual(text_path.read_text(), self.chapters[0][1])
 
+    def test_preview_without_text_leaves_no_output_directory(self):
+        self.config.preview = True
+        self.config.output_text = False
+        result = self.service.convert(self.config, chapter_indices=[1])
+
+        self.assertEqual(result.status, "succeeded")
+        self.assertFalse(self.output.exists())
+        self.assertIsNone(result.cover_path)
+        self.metadata_provider.text_to_speech.assert_not_called()
+        self.worker_provider.text_to_speech.assert_not_called()
+
+    def test_preview_with_text_preserves_existing_cover(self):
+        self.config.preview = self.config.output_text = True
+        self.output.mkdir()
+        cover = self.output / "cover.png"
+        cover.write_bytes(b"existing cover")
+
+        result = self.service.convert(self.config, chapter_indices=[1])
+
+        self.assertIsNone(result.cover_path)
+        self.assertEqual(cover.read_bytes(), b"existing cover")
+        self.assertEqual(self.chapter_path(1, ".txt").read_text(), self.chapters[0][1])
+
     def test_preview_exports_text_without_synthesizing_audio(self):
         self.metadata_provider.is_free.return_value = False
         self.config.preview = self.config.output_text = True
@@ -206,6 +257,8 @@ class TestConversionService(unittest.TestCase):
         self.provider_factory.assert_called_once_with(self.config)
         self.assertEqual(result.completed_chapters, [2])
         self.assertEqual(result.output_files, [])
+        self.assertIsNone(result.cover_path)
+        self.assertFalse((self.output / "cover.png").exists())
         self.assertEqual(self.chapter_path(2, ".txt").read_text(), self.chapters[1][1])
         self.assertFalse(self.chapter_path(2).exists())
 
@@ -234,6 +287,23 @@ class TestConversionService(unittest.TestCase):
         self.assertEqual(result.m4b_path, expected_path)
 
     @patch("audiobook_generator.core.conversion_service.package_m4b")
+    def test_m4b_failure_emits_terminal_event_and_propagates_the_error(self, package):
+        self.config.output_m4b = True
+        failure = RuntimeError("could not package book")
+        package.side_effect = failure
+        events = []
+
+        with self.assertRaises(RuntimeError) as raised:
+            self.service.convert(self.config, chapter_indices=[1], on_event=events.append)
+
+        self.assertIs(raised.exception, failure)
+        self.assertEqual([event.event_type for event in events],
+                         ["started", "chapter_started", "chapter_completed", "failed"])
+        self.assertEqual(events[-1], ConversionEvent(
+            "failed", completed_chapters=1, total_chapters=1, error="could not package book",
+        ))
+
+    @patch("audiobook_generator.core.conversion_service.package_m4b")
     def test_cancellation_during_m4b_packaging_sets_final_status(self, package):
         self.config.output_m4b = True
         cancel = threading.Event()
@@ -249,6 +319,7 @@ class TestConversionService(unittest.TestCase):
 
         package.assert_called_once()
         self.assertTrue(result.cancelled)
+        self.assertEqual(result.status, "cancelled")
         self.assertIsNone(result.m4b_path)
         self.assertEqual(events[-1], ConversionEvent("cancelled", completed_chapters=1, total_chapters=1))
 

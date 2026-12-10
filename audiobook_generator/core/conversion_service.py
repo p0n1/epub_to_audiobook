@@ -90,6 +90,8 @@ class ConversionResult:
     output_files: list[tuple[int, str, str]]
     cover_path: Optional[str] = None
     m4b_path: Optional[str] = None
+    status: str = "succeeded"
+    error: Optional[str] = None
 
 
 @contextmanager
@@ -294,15 +296,20 @@ class ConversionService:
 
         should_confirm = not (inspection.is_free or config.no_prompt or config.preview)
         if not cancel_event.is_set() and should_confirm and confirm_callback is not None:
-            result.cancelled = not confirm_callback(inspection)
+            try:
+                result.cancelled = not confirm_callback(inspection)
+            except KeyboardInterrupt:
+                cancel_event.set()
         if result.cancelled or cancel_event.is_set():
             result.cancelled = True
+            result.status = "cancelled"
             emit("cancelled")
             return result
 
         max_workers = max(1, int(config.worker_count or 1))
-        os.makedirs(result.output_folder, exist_ok=True)
-        if inspection.cover is not None:
+        if not config.preview or config.output_text:
+            os.makedirs(result.output_folder, exist_ok=True)
+        if not config.preview and inspection.cover is not None:
             ext = _ext_for_mime(inspection.cover.mime)
             result.cover_path = os.path.join(result.output_folder, f"cover.{ext}")
             with _staged_output(result.cover_path) as staged_path:
@@ -361,9 +368,18 @@ class ConversionService:
                 except KeyboardInterrupt:
                     cancel_event.set()
                     m4b_path = None
+                except Exception as exc:
+                    result.status = "failed"
+                    result.error = str(exc) or type(exc).__name__
+                    emit("failed", error=result.error)
+                    raise
                 result.cancelled = cancel_event.is_set()
                 if not result.cancelled and m4b_path is not None:
                     result.m4b_path = m4b_path
                     logger.info("Created M4B audiobook at %s", m4b_path)
-        emit("cancelled" if result.cancelled else "completed")
+        if result.cancelled:
+            result.status = "cancelled"
+        elif result.failed_chapters:
+            result.status = "partial" if result.completed_chapters or result.skipped_chapters else "failed"
+        emit("completed" if result.status == "succeeded" else result.status)
         return result

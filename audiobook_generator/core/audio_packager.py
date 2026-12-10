@@ -1,12 +1,16 @@
 """Package chapter audio and book metadata into a single M4B file."""
 
 import json
+import logging
 import os
 import subprocess
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Event
 from typing import Optional, Sequence
+
+
+logger = logging.getLogger(__name__)
 
 
 def escape_ffmetadata(value: str) -> str:
@@ -27,7 +31,7 @@ def _probe_audio_stream(file_path: str) -> tuple[int, str, str, str]:
         ["ffprobe", "-v", "error", "-select_streams", "a:0",
          "-show_entries", "format=duration:stream=codec_name,sample_rate,channels",
          "-of", "json", "-i", str(Path(file_path).absolute())],
-        capture_output=True, text=True, check=True,
+        capture_output=True, text=True, check=True, timeout=60,
     )
     info = json.loads(result.stdout)
     duration = max(1, int(round(float(info["format"]["duration"]) * 1000)))
@@ -66,7 +70,8 @@ def _run_ffmpeg(command: list[str], cancel_event: Optional[Event]) -> bool:
     """Run FFmpeg, returning False if cancelled."""
     if cancel_event is not None and cancel_event.is_set():
         return False
-    with subprocess.Popen(command) as process:
+    # FFmpeg can keep writing while we wait for it or poll for cancellation.
+    with TemporaryFile() as stderr_file, subprocess.Popen(command, stderr=stderr_file) as process:
         try:
             while cancel_event is None or not cancel_event.is_set():
                 try:
@@ -76,7 +81,10 @@ def _run_ffmpeg(command: list[str], cancel_event: Optional[Event]) -> bool:
                 if cancel_event is not None and cancel_event.is_set():
                     return False
                 if returncode:
-                    raise subprocess.CalledProcessError(returncode, command)
+                    stderr_file.seek(0)
+                    stderr = stderr_file.read().decode("utf-8", errors="replace")
+                    logger.error("FFmpeg exited with code %s: %s", returncode, stderr.strip())
+                    raise subprocess.CalledProcessError(returncode, command, stderr=stderr)
                 return True
             return False
         finally:

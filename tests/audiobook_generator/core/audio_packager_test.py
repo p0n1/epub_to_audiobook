@@ -3,17 +3,19 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import unittest
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Timer
 from unittest.mock import patch
 
 from mutagen.mp4 import MP4, MP4Cover
 from pydub import AudioSegment
 
 from audiobook_generator.core.audio_packager import (
+    _run_ffmpeg,
     build_concat_list,
     build_ffmetadata,
     escape_ffmetadata,
@@ -29,6 +31,30 @@ PNG_COVER = base64.b64decode(
 
 
 class TestAudioPackager(unittest.TestCase):
+    @patch("audiobook_generator.core.audio_packager.subprocess.run")
+    def test_probe_timeout_is_bounded(self, run):
+        run.side_effect = subprocess.TimeoutExpired("ffprobe", 60)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            probe_audio_duration_ms("chapter.wav")
+        self.assertEqual(run.call_args.kwargs["timeout"], 60)
+
+    def test_captures_more_stderr_than_a_pipe_can_hold(self):
+        cancel = Event()
+        timeout = Timer(5, cancel.set)
+        timeout.start()
+        self.addCleanup(timeout.join)
+        self.addCleanup(timeout.cancel)
+        command = [sys.executable, "-c", "import sys; sys.stderr.write('x' * 262144); sys.exit(7)"]
+
+        with (
+            self.assertLogs("audiobook_generator.core.audio_packager", level="ERROR"),
+            self.assertRaises(subprocess.CalledProcessError) as raised,
+        ):
+            _run_ffmpeg(command, cancel)
+
+        self.assertEqual(raised.exception.returncode, 7)
+        self.assertEqual(raised.exception.stderr, "x" * 262144)
+
     def test_escape_ffmetadata(self):
         self.assertEqual(
             escape_ffmetadata("A=B; C#D\\E\r\nF\rG\nH"),
@@ -256,8 +282,13 @@ class TestAudioPackagerRoundTrip(unittest.TestCase):
         cover.write_bytes(b"invalid PNG")
         previous_paths = set(self.directory.iterdir())
 
-        with self.assertRaises(subprocess.CalledProcessError):
+        with (
+            self.assertLogs("audiobook_generator.core.audio_packager", level="ERROR") as logs,
+            self.assertRaises(subprocess.CalledProcessError) as raised,
+        ):
             package_m4b(self.chapters, result, "Replacement Book", "Author", str(cover))
 
+        self.assertIn("png", raised.exception.stderr.lower())
+        self.assertIn(raised.exception.stderr.strip(), logs.output[0])
         self.assertEqual(self.output.read_bytes(), previous)
         self.assertEqual(set(self.directory.iterdir()), previous_paths)

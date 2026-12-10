@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -82,7 +84,7 @@ class TestAudiobookGenerator(unittest.TestCase):
                 self.config.no_prompt = no_prompt
                 self.config.preview = preview
 
-                self.generator.run()
+                self.assertEqual(self.generator.run(), 0)
 
                 if should_prompt:
                     confirm.assert_called_once_with()
@@ -104,6 +106,104 @@ class TestAudiobookGenerator(unittest.TestCase):
         with patch("builtins.input", return_value="n"), self.assertRaises(SystemExit) as raised:
             generator.confirm_conversion()
         self.assertEqual(raised.exception.code, 0)
+
+    def test_missing_epub_returns_fatal_error(self):
+        self.config.input_file = str(Path(self.output_folder) / "missing.epub")
+        with self.assertLogs(generator.__name__, level="ERROR"):
+            self.assertEqual(self.generator.run(), 1)
+
+    def test_main_script_exits_one_for_missing_epub(self):
+        script = Path(__file__).resolve().parents[3] / "main.py"
+        result = subprocess.run(
+            [sys.executable, str(script), "missing.epub", "output", "--no_prompt"],
+            cwd=self.output_folder, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("missing.epub", result.stderr)
+        self.assertFalse((Path(self.output_folder) / "output").exists())
+
+    def mock_conversion_dependencies(self, is_free=True):
+        parser_patch = patch.object(generator, "get_book_parser")
+        parser = parser_patch.start().return_value
+        self.addCleanup(parser_patch.stop)
+        parser.get_book_title.return_value = "Book"
+        parser.get_book_author.return_value = "Author"
+        parser.get_book_cover.return_value = None
+        parser.get_chapters.return_value = [("First", "First text."), ("Second", "Second text.")]
+        provider_patch = patch.object(generator, "get_tts_provider")
+        factory = provider_patch.start()
+        self.addCleanup(provider_patch.stop)
+        provider = factory.return_value
+        provider.is_free.return_value = is_free
+        provider.estimate_cost.return_value = 0.0
+        provider.get_output_file_extension.return_value = "mp3"
+        provider.text_to_speech.side_effect = lambda text, path, tags: Path(path).write_bytes(b"audio")
+        return factory
+
+    def test_all_failed_returns_one(self):
+        provider = self.mock_conversion_dependencies().return_value
+        provider.text_to_speech.side_effect = OSError("export failed")
+        with self.assertLogs(generator.__name__, level="ERROR"):
+            self.assertEqual(self.generator.run(), 1)
+        self.assertEqual(list(Path(self.output_folder).iterdir()), [])
+
+    def test_partial_failure_returns_two(self):
+        provider = self.mock_conversion_dependencies().return_value
+        export = provider.text_to_speech.side_effect
+
+        def synthesize(text, path, tags):
+            if tags.idx == 2:
+                raise OSError("export failed")
+            export(text, path, tags)
+
+        provider.text_to_speech.side_effect = synthesize
+        with self.assertLogs(generator.__name__, level="ERROR"):
+            self.assertEqual(self.generator.run(), 2)
+        output, = Path(self.output_folder).glob("*.mp3")
+        self.assertEqual(output.read_bytes(), b"audio")
+
+    def test_cancel_event_returns_130(self):
+        factory = self.mock_conversion_dependencies()
+        provider = factory.return_value
+
+        def configure_provider(config):
+            cancel = getattr(config, "_cancel_event", None)
+            if cancel is not None:
+                def interrupt(*args):
+                    cancel.set()
+                    raise InterruptedError("cancelled")
+
+                provider.text_to_speech.side_effect = interrupt
+            return provider
+
+        factory.side_effect = configure_provider
+        self.assertEqual(self.generator.run(), 130)
+        self.assertEqual(provider.text_to_speech.call_count, 1)
+
+    def test_keyboard_interrupt_during_confirmation_returns_130(self):
+        provider = self.mock_conversion_dependencies(is_free=False).return_value
+        with (patch("builtins.input", side_effect=KeyboardInterrupt),
+              patch.object(generator, "_log_chapter_event") as events):
+            self.assertEqual(self.generator.run(), 130)
+        self.assertEqual([call.args[0].event_type for call in events.call_args_list], ["cancelled"])
+        provider.text_to_speech.assert_not_called()
+
+    def test_declining_confirmation_returns_zero(self):
+        provider = self.mock_conversion_dependencies(is_free=False).return_value
+        with (patch("builtins.input", return_value="n"),
+              patch.object(generator, "_log_chapter_event") as events):
+            self.assertEqual(self.generator.run(), 0)
+        self.assertEqual([call.args[0].event_type for call in events.call_args_list], ["cancelled"])
+        provider.text_to_speech.assert_not_called()
+
+    def test_m4b_failure_returns_one(self):
+        self.mock_conversion_dependencies()
+        self.config.output_m4b = True
+        with (
+            patch("audiobook_generator.core.conversion_service.package_m4b", side_effect=OSError("bad container")),
+            self.assertLogs(generator.__name__, level="ERROR"),
+        ):
+            self.assertEqual(self.generator.run(), 1)
 
 
 class TestPydubMergeCleanup(unittest.TestCase):
