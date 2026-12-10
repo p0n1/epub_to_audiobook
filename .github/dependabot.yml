@@ -8,3 +8,6 @@ updates:
       - dependency-name: gradio
         update-types:
           - version-update:semver-major
+      - dependency-name: numpy
+        update-types:
+          - version-update:semver-major
