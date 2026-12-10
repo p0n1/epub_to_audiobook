@@ -3,7 +3,7 @@ import io
 import logging
 import math
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from time import sleep
 import requests
 
@@ -15,6 +15,7 @@ from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 logger = logging.getLogger(__name__)
 
 MAX_RETRIES = 12  # Max_retries constant for network errors
+REQUEST_TIMEOUT_SECONDS = 60
 
 
 class AzureTTSProvider(BaseTTSProvider):
@@ -31,7 +32,7 @@ class AzureTTSProvider(BaseTTSProvider):
         self.price = 0.016
         # access token and expiry time
         self.access_token = None
-        self.token_expiry_time = datetime.utcnow()
+        self.token_expiry_time = datetime.now(timezone.utc)
         super().__init__(config)
 
         subscription_key = os.environ.get("MS_TTS_KEY")
@@ -55,7 +56,7 @@ class AzureTTSProvider(BaseTTSProvider):
         )
 
     def is_access_token_expired(self) -> bool:
-        return self.access_token is None or datetime.utcnow() >= self.token_expiry_time
+        return self.access_token is None or datetime.now(timezone.utc) >= self.token_expiry_time
 
     def auto_renew_access_token(self) -> str:
         if self.access_token is None or self.is_access_token_expired():
@@ -63,14 +64,16 @@ class AzureTTSProvider(BaseTTSProvider):
                 f"azure tts access_token doesn't exist or is expired, getting new one"
             )
             self.access_token = self.get_access_token()
-            self.token_expiry_time = datetime.utcnow() + timedelta(minutes=9, seconds=1)
+            self.token_expiry_time = datetime.now(timezone.utc) + timedelta(minutes=9, seconds=1)
         return self.access_token
 
     def get_access_token(self) -> str:
         for retry in range(MAX_RETRIES):
             try:
                 logger.info("Getting new access token")
-                response = requests.post(self.TOKEN_URL, headers=self.TOKEN_HEADERS)
+                response = requests.post(
+                    self.TOKEN_URL, headers=self.TOKEN_HEADERS, timeout=REQUEST_TIMEOUT_SECONDS
+                )
                 response.raise_for_status()  # Will raise HTTPError for 4XX or 5XX status
                 access_token = str(response.text)
                 logger.info("Got new access token")
@@ -84,6 +87,25 @@ class AzureTTSProvider(BaseTTSProvider):
                 else:
                     raise e
         raise Exception("Failed to get access token")
+
+    def _build_ssml(self, escaped_text: str) -> str:
+        prosody = {
+            "rate": self.config.voice_rate,
+            "volume": self.config.voice_volume,
+            "pitch": self.config.voice_pitch,
+        }
+        attributes = " ".join(
+            f"{name}='{html.escape(value)}'" for name, value in prosody.items() if value
+        )
+        if attributes:
+            escaped_text = f"<prosody {attributes}>{escaped_text}</prosody>"
+
+        language = html.escape(self.config.language)
+        voice = html.escape(self.config.voice_name)
+        return (
+            "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' "
+            f"xml:lang='{language}'><voice name='{voice}'>{escaped_text}</voice></speak>"
+        )
 
     def text_to_speech(
             self,
@@ -113,7 +135,7 @@ class AzureTTSProvider(BaseTTSProvider):
                 self.get_break_string().strip(),
                 f" <break time='{self.config.break_duration}ms' /> ",
             )  # strip in case leading bank is missing
-            ssml = f"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{self.config.language}'><voice name='{self.config.voice_name}'>{escaped_text}</voice></speak>"
+            ssml = self._build_ssml(escaped_text)
             logger.debug(f"SSML: [{ssml}]")
 
             for retry in range(MAX_RETRIES):
@@ -129,7 +151,10 @@ class AzureTTSProvider(BaseTTSProvider):
                         "Sending request to Azure TTS, data length: " + str(len(ssml))
                     )
                     response = requests.post(
-                        self.TTS_URL, headers=headers, data=ssml.encode("utf-8")
+                        self.TTS_URL,
+                        headers=headers,
+                        data=ssml.encode("utf-8"),
+                        timeout=REQUEST_TIMEOUT_SECONDS,
                     )
                     response.raise_for_status()  # Will raise HTTPError for 4XX or 5XX status
                     logger.info(

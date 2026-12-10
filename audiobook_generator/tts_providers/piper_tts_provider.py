@@ -1,9 +1,10 @@
 import asyncio
+import json
 import logging
 import re
+import subprocess
 import tempfile
 from pathlib import Path
-from subprocess import run
 
 import requests
 from pydub import AudioSegment
@@ -48,6 +49,16 @@ class PiperTTSProvider(BaseTTSProvider):
             self._text_to_speech_docker(text, output_file, audio_tags)
 
     def _text_to_speech_docker(self, text: str, output_file: str, audio_tags: AudioTags):
+        config = self.config
+        values = {"PIPER_VOICE": str(config.model_name)}
+        for key, value, default in (
+            ("PIPER_SPEAKER", config.piper_speaker, 0),
+            ("PIPER_NOISE_SCALE", config.piper_noise_scale, 0.667),
+            ("PIPER_NOISE_W_SCALE", config.piper_noise_w_scale, 0.8),
+            ("PIPER_LENGTH_SCALE", config.piper_length_scale, 1.0),
+            ("PIPER_SENTENCE_SILENCE", config.piper_sentence_silence, 0.2),
+        ):
+            values[key] = type(default)(value) if value is not None else default
 
         def start_docker_container():
             logger.info("Starting docker container")
@@ -60,12 +71,7 @@ class PiperTTSProvider(BaseTTSProvider):
                     "PUID": 1000,
                     "PGID": 1000,
                     "TZ": "Etc/UTC",
-                    "PIPER_VOICE": f"{self.config.model_name}",
-                    "PIPER_SPEAKER": int(self.config.piper_speaker),
-                    "PIPER_NOISE_SCALE": float(self.config.piper_noise_scale),
-                    "PIPER_NOISE_W_SCALE": float(self.config.piper_noise_w_scale),
-                    "PIPER_LENGTH_SCALE": float(self.config.piper_length_scale),
-                    "PIPER_SENTENCE_SILENCE": float(self.config.piper_sentence_silence),
+                    **values,
                 }
             )
             wait_until_initialised(container, "done.")
@@ -83,14 +89,6 @@ class PiperTTSProvider(BaseTTSProvider):
                 return
             logger.info("Checking docker values match")
             container = get_docker_container()
-            values = {
-                "PIPER_VOICE": f"{self.config.model_name}",
-                "PIPER_SPEAKER": int(self.config.piper_speaker),
-                "PIPER_NOISE_SCALE": float(self.config.piper_noise_scale),
-                "PIPER_NOISE_W_SCALE": float(self.config.piper_noise_w_scale),
-                "PIPER_LENGTH_SCALE": float(self.config.piper_length_scale),
-                "PIPER_SENTENCE_SILENCE": float(self.config.piper_sentence_silence)
-            }
             for key, val in values.items():
                 if not is_env_var_equal(container, key, str(val)):
                     logger.info(f"Environment variable {key} is not equal to {val}, re-deploying docker")
@@ -144,87 +142,71 @@ class PiperTTSProvider(BaseTTSProvider):
             set_audio_tags(output_file, audio_tags)
 
 
+    def download_voice_model(self) -> Path:
+        model_name = self.config.model_name
+        voice_model_root_path = Path(self.config.piper_path).parent / "espeak-ng-data" / "voices"
+        voice_model_root_path.mkdir(parents=True, exist_ok=True)
+        voice_model_path = voice_model_root_path / f"{model_name}.onnx"
+        metadata_path = voice_model_path.with_suffix(".onnx.json")
+        if voice_model_path.is_file() and metadata_path.is_file():
+            return voice_model_path
+
+        language_long, voice, quality = model_name.split("-", 2)
+        language_short = language_long.split("_")[0]
+        model_url = f"{self.base_voice_model_url}/{language_short}/{language_long}/{voice}/{quality}"
+        for file_path in (voice_model_path, metadata_path):
+            if file_path.is_file():
+                continue
+
+            url = f"{model_url}/{file_path.name}?download=true"
+            logger.info("Downloading %s to %s", url, file_path)
+            with tempfile.TemporaryDirectory(dir=voice_model_root_path) as download_dir:
+                download_path = Path(download_dir) / file_path.name
+                with requests.get(url, stream=True) as response:
+                    response.raise_for_status()
+                    with download_path.open("wb") as file:
+                        for chunk in response.iter_content(chunk_size=8192):
+                            file.write(chunk)
+                download_path.replace(file_path)
+            logger.info("Finished downloading %s", url)
+        return voice_model_path
+
+    def _build_local_cmd(self, voice_model_path, tmpfilename):
+        config = self.config
+        cmd = [config.piper_path, "--model", str(voice_model_path)]
+        if config.piper_speaker is not None:
+            num_speakers = None
+            metadata_path = Path(f"{voice_model_path}.json")
+            if metadata_path.is_file():
+                with metadata_path.open(encoding="utf-8") as metadata:
+                    num_speakers = json.load(metadata).get("num_speakers")
+            if num_speakers is None or num_speakers > 1:
+                cmd.extend(["--speaker", str(config.piper_speaker)])
+
+        for option, value in (
+            ("--noise_scale", config.piper_noise_scale),
+            ("--noise_w", config.piper_noise_w_scale),
+            ("--sentence_silence", config.piper_sentence_silence),
+            ("--length_scale", config.piper_length_scale),
+        ):
+            if value is not None:
+                cmd.extend([option, str(value)])
+
+        cmd.extend(["-f", str(tmpfilename)])
+        return cmd
+
     def _text_to_speech_local(self, text: str, output_file: str, audio_tags: AudioTags):
+        if not Path(self.config.piper_path).exists():
+            raise FileNotFoundError(f"Piper executable not found at {self.config.piper_path}")
 
-        def check_piper_exists():
-            if not Path(self.config.piper_path).exists():
-                raise FileNotFoundError(f"Piper executable not found at {self.config.piper_path}")
-
-        def check_voice_model_present():
-            piper_root_path = Path(self.config.piper_path).parent
-            vmp = f"{piper_root_path}/espeak-ng-data/voices/{self.config.model_name}.onnx"
-            if Path(vmp).exists():
-                return vmp
-            return False
-
-        def download_voice_model():
-            model_segments = self.config.model_name.split("-")
-            language_short = self.config.model_name.split("_")[0]
-            language_long = model_segments[0]
-            voice = model_segments[1]
-            quality = model_segments[2]
-            piper_root_path = Path(self.config.piper_path).parent
-            voice_model_root_path = f"{piper_root_path}/espeak-ng-data/voices"
-            files_to_download = [
-                f"{self.base_voice_model_url}/{language_short}/{language_long}/{voice}/{quality}/{self.config.model_name}.onnx?download=true",
-                f"{self.base_voice_model_url}/{language_short}/{language_long}/{voice}/{quality}/{self.config.model_name}.onnx.json?download=true.json"
-            ]
-            for url in files_to_download:
-                file_name = f"{self.config.model_name}.onnx"
-                file_path = Path(f"{voice_model_root_path}/{file_name}")
-                if not file_path.exists():
-                    logger.info(f"Downloading {url} to {file_path}")
-                    with requests.get(url, stream=True) as response:
-                        response.raise_for_status()
-                        with open(file_path, "wb") as file:
-                            for chunk in response.iter_content(chunk_size=8192):
-                                file.write(chunk)
-                    logger.info(f"Finished downloading {url}")
-                else:
-                    logger.info(f"{file_name} already exists, skipping download")
-            return f"{voice_model_root_path}/{self.config.model_name}.onnx"
-
-        # Start Text to Speech with local Piper
-        check_piper_exists()
-        voice_model_path = check_voice_model_present()
-        if not voice_model_path:
-            logger.info(f"Voice model {self.config.model_name} not found, downloading...")
-            voice_model_path = download_voice_model()
-            if not voice_model_path:
-                raise FileNotFoundError(f"Voice model {self.config.model_name} not found after download")
-
+        voice_model_path = self.download_voice_model()
         with tempfile.TemporaryDirectory() as tmpdirname:
             logger.debug("created temporary directory %r", tmpdirname)
 
             tmpfilename = Path(tmpdirname) / "piper.wav"
-            if not tmpfilename.exists():
-                tmpfilename.touch()
-
-            cmd = [
-                self.config.piper_path,
-                "--model",
-                voice_model_path,
-                "--speaker",
-                str(self.config.piper_speaker),
-                "--noise_scale",
-                str(self.config.piper_noise_scale),
-                " --noise_w",
-                str(self.config.piper_noise_w_scale),
-                "--sentence_silence",
-                str(self.config.piper_sentence_silence),
-                "--length_scale",
-                str(self.config.piper_length_scale),
-                "-f",
-                tmpfilename
-            ]
-
-            logger.info(
-                f"Running Piper TTS command: {' '.join(str(arg) for arg in cmd)}"
-            )
-            run(
-                cmd,
-                input=text.encode("utf-8"),
-            )
+            cmd = self._build_local_cmd(voice_model_path, tmpfilename)
+            logger.info("Running Piper TTS command: %s", cmd)
+            subprocess.run(cmd, input=text.encode("utf-8"), check=True)
 
             # set audio tags, need to be done before conversion or opus won't work, not sure why
             if audio_tags:

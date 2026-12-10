@@ -172,7 +172,7 @@ python3 main.py -h
 ```bash
 usage: main.py [-h] [--tts {azure,openai,edge,piper}]
                [--log {DEBUG,INFO,WARNING,ERROR,CRITICAL}] [--preview]
-               [--no_prompt] [--language LANGUAGE]
+               [--no_prompt] [--skip_existing] [--language LANGUAGE]
                [--newline_mode {single,double,none}]
                [--title_mode {auto,tag_text,first_few}]
                [--chapter_start CHAPTER_START] [--chapter_end CHAPTER_END]
@@ -184,6 +184,8 @@ usage: main.py [-h] [--tts {azure,openai,edge,piper}]
                [--voice_volume VOICE_VOLUME] [--voice_pitch VOICE_PITCH]
                [--proxy PROXY] [--break_duration BREAK_DURATION]
                [--piper_path PIPER_PATH] [--piper_speaker PIPER_SPEAKER]
+               [--piper_noise_scale PIPER_NOISE_SCALE]
+               [--piper_noise_w_scale PIPER_NOISE_W_SCALE]
                [--piper_sentence_silence PIPER_SENTENCE_SILENCE]
                [--piper_length_scale PIPER_LENGTH_SCALE]
                input_file output_folder
@@ -211,6 +213,8 @@ options:
   --no_prompt           Don't ask the user if they wish to continue after
                         estimating the cloud cost for TTS. Useful for
                         scripting.
+  --skip_existing       Skip audio generation for chapters that already have
+                        an output audio file.
   --language LANGUAGE   Language for the text-to-speech service (default: en-
                         US). For Azure TTS (--tts=azure), check
                         https://learn.microsoft.com/en-us/azure/ai-
@@ -275,35 +279,35 @@ openai specific:
   --instructions INSTRUCTIONS
                         Instructions for the TTS model. Only supported for 'gpt-4o-mini-tts' model.
 
-edge specific:
-  --voice_rate VOICE_RATE
-                        Speaking rate of the text. Valid relative values range
-                        from -50%(--xxx='-50%') to +100%. For negative value
-                        use format --arg=value,
-  --voice_volume VOICE_VOLUME
-                        Volume level of the speaking voice. Valid relative
-                        values floor to -100%. For negative value use format
-                        --arg=value,
-  --voice_pitch VOICE_PITCH
-                        Baseline pitch for the text.Valid relative values like
-                        -80Hz,+50Hz, pitch changes should be within 0.5 to 1.5
-                        times the original audio. For negative value use
-                        format --arg=value,
-  --proxy PROXY         Proxy server for the TTS provider. Format:
-                        http://[username:password@]proxy.server:port
-
 azure/edge specific:
+  --voice_rate VOICE_RATE
+                        Speaking rate for Azure and Edge TTS (e.g. +20%).
+                        Use --voice_rate=-20% for negative values.
+  --voice_volume VOICE_VOLUME
+                        Voice volume for Azure and Edge TTS (e.g. +10%).
+                        Use --voice_volume=-10% for negative values.
+  --voice_pitch VOICE_PITCH
+                        Voice pitch for Azure and Edge TTS (e.g. +50Hz).
+                        Use --voice_pitch=-50Hz for negative values.
   --break_duration BREAK_DURATION
                         Break duration in milliseconds for the different
                         paragraphs or sections (default: 1250, means 1.25 s).
                         Valid values range from 0 to 5000 milliseconds for
                         Azure TTS.
 
+edge specific:
+  --proxy PROXY         Proxy server for the TTS provider. Format:
+                        http://[username:password@]proxy.server:port
+
 piper specific:
   --piper_path PIPER_PATH
                         Path to the Piper TTS executable
   --piper_speaker PIPER_SPEAKER
                         Piper speaker id, used for multi-speaker models
+  --piper_noise_scale PIPER_NOISE_SCALE
+                        Piper audio noise scale
+  --piper_noise_w_scale PIPER_NOISE_W_SCALE
+                        Piper duration noise scale
   --piper_sentence_silence PIPER_SENTENCE_SILENCE
                         Seconds of silence after each sentence
   --piper_length_scale PIPER_LENGTH_SCALE

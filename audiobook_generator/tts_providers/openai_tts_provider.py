@@ -83,14 +83,16 @@ class OpenAITTSProvider(BaseTTSProvider):
             )
 
             # NO retry for OpenAI TTS because SDK has built-in retry logic
-            response = self.client.audio.speech.create(
+            speech_kwargs = dict(
                 model=self.config.model_name,
                 voice=self.config.voice_name,
                 speed=self.config.speed,
-                instructions=self.config.instructions,
                 input=chunk,
                 response_format=self.config.output_format,
             )
+            if self.config.instructions:
+                speech_kwargs["instructions"] = self.config.instructions
+            response = self.client.audio.speech.create(**speech_kwargs)
 
             # Log response details
             logger.debug(f"Remote server response: status_code={response.response.status_code}, "
@@ -116,7 +118,7 @@ class OpenAITTSProvider(BaseTTSProvider):
             raise ValueError(f"OpenAI: Unsupported output format: {self.config.output_format}")
         if self.config.speed < 0.25 or self.config.speed > 4.0:
             raise ValueError(f"OpenAI: Unsupported speed: {self.config.speed}")
-        if self.config.instructions and len(self.config.instructions) > 0 and self.config.model_name != "gpt-4o-mini-tts":
+        if self.config.instructions and self.config.model_name != "gpt-4o-mini-tts":
             raise ValueError(f"OpenAI: Instructions are only supported for 'gpt-4o-mini-tts' model")
 
     def estimate_cost(self, total_chars):

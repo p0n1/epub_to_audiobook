@@ -2,6 +2,7 @@ import logging
 import mimetypes
 import multiprocessing
 import os
+import tempfile
 
 from audiobook_generator.book_parsers.base_book_parser import get_book_parser
 from audiobook_generator.config.general_config import GeneralConfig
@@ -95,12 +96,19 @@ class AudiobookGenerator:
                 collision_check=False,
             )
             output_file = os.path.join(self.config.output_folder, safe_audio_name)
+            if self.config.skip_existing and os.path.isfile(output_file):
+                logger.info("Skipping chapter %s because the audio file exists: %s", idx, output_file)
+                return True
 
             audio_tags = AudioTags(
                 title, self.book_author, self.book_title, idx,
                 self.cover,
             )
-            tts_provider.text_to_speech(text, output_file, audio_tags)
+            # Publish only finished audio so a failed chapter can be resumed.
+            with tempfile.TemporaryDirectory(dir=self.config.output_folder) as staging_dir:
+                staged_file = os.path.join(staging_dir, "chapter" + audio_ext)
+                tts_provider.text_to_speech(text, staged_file, audio_tags)
+                os.replace(staged_file, output_file)
 
             logger.info(f"✅ Converted chapter {idx}: {title}, output file: {output_file}")
 
@@ -170,8 +178,9 @@ class AudiobookGenerator:
             rough_price = tts_provider.estimate_cost(total_characters)
             logger.info(f"Estimate book voiceover would cost you roughly: ${rough_price:.2f}\n")
 
-            # Prompt user to continue if not in preview mode
-            if self.config.no_prompt:
+            if rough_price == 0:
+                logger.info("Skipping confirmation because the estimated cost is $0.00.")
+            elif self.config.no_prompt:
                 logger.info("Skipping prompt as passed parameter no_prompt")
             elif self.config.preview:
                 logger.info("Skipping prompt as in preview mode")

@@ -36,6 +36,11 @@ def handle_args():
         help="Don't ask the user if they wish to continue after estimating the cloud cost for TTS. Useful for scripting.",
     )
     parser.add_argument(
+        "--skip_existing",
+        action="store_true",
+        help="Skip audio generation for chapters that already have an output audio file.",
+    )
+    parser.add_argument(
         "--language",
         default="en-US",
         help="Language for the text-to-speech service (default: en-US). For Azure TTS (--tts=azure), check https://learn.microsoft.com/en-us/azure/ai-services/speech-service/language-support?tabs=tts#text-to-speech for supported languages. For OpenAI TTS (--tts=openai), their API detects the language automatically. But setting this will also help on splitting the text into chunks with different strategies in this tool, especially for Chinese characters. For Chinese books, use zh-CN, zh-TW, or zh-HK.",
@@ -139,41 +144,32 @@ def handle_args():
         help="Instructions for the TTS model. Only supported for 'gpt-4o-mini-tts' model.",
     )
 
-    edge_tts_group = parser.add_argument_group(title="edge specific")
-    edge_tts_group.add_argument(
-        "--voice_rate",
-        help="""
-            Speaking rate of the text. Valid relative values range from -50%%(--xxx='-50%%') to +100%%. 
-            For negative value use format --arg=value,
-        """,
-    )
-
-    edge_tts_group.add_argument(
-        "--voice_volume",
-        help="""
-            Volume level of the speaking voice. Valid relative values floor to -100%%.
-            For negative value use format --arg=value,
-        """,
-    )
-
-    edge_tts_group.add_argument(
-        "--voice_pitch",
-        help="""
-            Baseline pitch for the text.Valid relative values like -80Hz,+50Hz, pitch changes should be within 0.5 to 1.5 times the original audio.
-            For negative value use format --arg=value,
-        """,
-    )
-
-    edge_tts_group.add_argument(
-        "--proxy",
-        help="Proxy server for the TTS provider. Format: http://[username:password@]proxy.server:port",
-    )
-
     azure_edge_tts_group = parser.add_argument_group(title="azure/edge specific")
+    azure_edge_tts_group.add_argument(
+        "--voice_rate",
+        help="Speaking rate for Azure and Edge TTS (e.g. +20%%). Use --voice_rate=-20%% for negative values.",
+    )
+
+    azure_edge_tts_group.add_argument(
+        "--voice_volume",
+        help="Voice volume for Azure and Edge TTS (e.g. +10%%). Use --voice_volume=-10%% for negative values.",
+    )
+
+    azure_edge_tts_group.add_argument(
+        "--voice_pitch",
+        help="Voice pitch for Azure and Edge TTS (e.g. +50Hz). Use --voice_pitch=-50Hz for negative values.",
+    )
+
     azure_edge_tts_group.add_argument(
         "--break_duration",
         default="1250",
         help="Break duration in milliseconds for the different paragraphs or sections (default: 1250, means 1.25 s). Valid values range from 0 to 5000 milliseconds for Azure TTS.",
+    )
+
+    edge_tts_group = parser.add_argument_group(title="edge specific")
+    edge_tts_group.add_argument(
+        "--proxy",
+        help="Proxy server for the TTS provider. Format: http://[username:password@]proxy.server:port",
     )
 
     piper_tts_group = parser.add_argument_group(title="piper specific")
@@ -191,6 +187,18 @@ def handle_args():
         "--piper_speaker",
         default=0,
         help="Piper speaker id, used for multi-speaker models",
+    )
+    piper_tts_group.add_argument(
+        "--piper_noise_scale",
+        type=float,
+        default=None,
+        help="Piper audio noise scale",
+    )
+    piper_tts_group.add_argument(
+        "--piper_noise_w_scale",
+        type=float,
+        default=None,
+        help="Piper duration noise scale",
     )
     piper_tts_group.add_argument(
         "--piper_sentence_silence",

@@ -8,6 +8,7 @@ class GeneralConfig:
         self.log = getattr(args, 'log', None)
         self.log_file = None
         self.no_prompt = getattr(args, 'no_prompt', None)
+        self.skip_existing = getattr(args, 'skip_existing', None)
         self.worker_count = getattr(args, 'worker_count', None)
         self.use_pydub_merge = getattr(args, 'use_pydub_merge', None)
 
@@ -33,11 +34,11 @@ class GeneralConfig:
 
         # TTS provider: Azure & Edge TTS specific arguments
         self.break_duration = getattr(args, 'break_duration', None)
-
-        # TTS provider: Edge specific arguments
         self.voice_rate = getattr(args, 'voice_rate', None)
         self.voice_volume = getattr(args, 'voice_volume', None)
         self.voice_pitch = getattr(args, 'voice_pitch', None)
+
+        # TTS provider: Edge specific arguments
         self.proxy = getattr(args, 'proxy', None)
 
         # TTS provider: Piper specific arguments

@@ -1,0 +1,116 @@
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from pydub import AudioSegment
+
+from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core import audiobook_generator as generator
+from audiobook_generator.utils.filename_sanitizer import make_safe_filename
+from audiobook_generator.utils.utils import pydub_merge_audio_segments
+
+
+class TestAudiobookGenerator(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.output_folder = directory.name
+        self.config = GeneralConfig(SimpleNamespace(
+            output_folder=self.output_folder, chapter_start=1, chapter_end=-1, worker_count=1
+        ))
+        self.generator = generator.AudiobookGenerator(self.config)
+
+    def test_skip_existing_only_skips_chapters_with_audio_files(self):
+        chapter = (1, "Chapter", "Chapter text.")
+        filename = make_safe_filename("Chapter", 1, self.output_folder, ".mp3", collision_check=False)
+        output_file = Path(self.output_folder) / filename
+        self.config.skip_existing = True
+
+        with patch.object(generator, "get_tts_provider") as get_provider:
+            provider = get_provider.return_value
+            provider.get_output_file_extension.return_value = "mp3"
+
+            output_file.write_bytes(b"existing audio")
+            self.assertTrue(self.generator.process_chapter(*chapter))
+            provider.text_to_speech.assert_not_called()
+            self.assertEqual(output_file.read_bytes(), b"existing audio")
+
+            output_file.unlink()
+
+            def failed_export(text, path, tags):
+                Path(path).write_bytes(b"partial")
+                raise OSError("export failed")
+
+            provider.text_to_speech.side_effect = failed_export
+            with self.assertLogs(generator.__name__, level="ERROR"):
+                self.assertFalse(self.generator.process_chapter(*chapter))
+            self.assertEqual(list(Path(self.output_folder).iterdir()), [])
+
+            provider.text_to_speech.side_effect = lambda text, path, tags: Path(path).write_bytes(b"complete")
+            self.assertTrue(self.generator.process_chapter(*chapter))
+            self.assertEqual(output_file.read_bytes(), b"complete")
+            self.assertEqual(provider.text_to_speech.call_count, 2)
+
+    def test_confirmation_is_skipped_for_zero_estimated_cost(self):
+        for estimated_cost in (0, 0.01):
+            with (
+                self.subTest(estimated_cost=estimated_cost),
+                patch.object(generator, "get_book_parser") as get_parser,
+                patch.object(generator, "get_tts_provider") as get_provider,
+                patch.object(generator, "confirm_conversion") as confirm,
+                patch.object(generator.multiprocessing, "Pool") as pool,
+            ):
+                parser = get_parser.return_value
+                parser.get_book_title.return_value = "Book"
+                parser.get_book_author.return_value = "Author"
+                parser.get_book_cover.return_value = None
+                parser.get_chapters.return_value = [("Chapter", "Chapter text.")]
+                get_provider.return_value.estimate_cost.return_value = estimated_cost
+                worker_pool = pool.return_value.__enter__.return_value
+                worker_pool.imap_unordered.return_value = [(1, True)]
+
+                with self.assertLogs(generator.__name__, level="INFO") as logs:
+                    self.generator.run()
+
+                if estimated_cost == 0:
+                    confirm.assert_not_called()
+                    self.assertIn("estimated cost is $0.00", "\n".join(logs.output))
+                else:
+                    confirm.assert_called_once_with()
+                worker_pool.imap_unordered.assert_called_once_with(
+                    self.generator.process_chapter_wrapper,
+                    [(1, "Chapter", "Chapter text.")],
+                )
+
+
+class TestPydubMergeCleanup(unittest.TestCase):
+    def test_removes_all_existing_temp_files_when_decoding_fails(self):
+        with TemporaryDirectory() as directory:
+            first = Path(directory) / "first.wav"
+            missing = Path(directory) / "missing.wav"
+            last = Path(directory) / "last.wav"
+            first.touch()
+            last.touch()
+            error = ValueError("Cannot decode audio")
+
+            with patch.object(AudioSegment, "from_file", side_effect=error):
+                with self.assertRaises(ValueError) as raised:
+                    pydub_merge_audio_segments([first, missing, last], str(Path(directory) / "out.wav"), "wav")
+
+            self.assertIs(raised.exception, error)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_removes_temp_files_after_successful_export(self):
+        with TemporaryDirectory() as directory:
+            segment_file = Path(directory) / "segment.wav"
+            output_file = Path(directory) / "out.wav"
+            with AudioSegment.silent(10).export(segment_file, format="wav"):
+                pass
+
+            pydub_merge_audio_segments([segment_file], str(output_file), "wav")
+
+            self.assertFalse(segment_file.exists())
+            with output_file.open("rb") as audio:
+                self.assertEqual(len(AudioSegment.from_wav(audio)), 10)
