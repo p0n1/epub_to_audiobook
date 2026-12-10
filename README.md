@@ -657,6 +657,7 @@ Also check [this](https://github.com/p0n1/epub_to_audiobook/issues/85) if you're
 
 - [Epub to Audiobook (M4B)](https://github.com/duplaja/epub-to-audiobook-hf): Epub to MB4 Audiobook, with StyleTTS2 via HuggingFace Spaces API.
 - [Storyteller](https://storyteller-platform.gitlab.io/storyteller/): A self-hosted platform for automatically syncing ebooks and audiobooks.
+- [epub_to_audiobook_Chinese](https://github.com/Tspm1eca/epub_to_audiobook_Chinese): A Chinese-focused fork of this project by [@Tspm1eca](https://github.com/Tspm1eca) that inspired our HTML DOM footnote handling (`--footnote_mode`), URL removal (`--remove_urls`), and optional OpenCC Chinese conversion (`--zh_convert`).
 
 ## License
 
