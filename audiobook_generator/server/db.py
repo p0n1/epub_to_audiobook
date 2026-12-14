@@ -4,6 +4,7 @@ import json
 import sqlite3
 import threading
 import time
+from collections import Counter
 from concurrent.futures import Future
 from contextlib import closing, contextmanager
 from queue import Queue
@@ -100,7 +101,8 @@ class Database:
 
 def job(conn, jid, include_deleted=False):
     row = conn.execute(
-        """SELECT jobs.*,outputs.book_id,folder,nonce,manifest FROM jobs JOIN outputs USING(output_id)
+        """SELECT jobs.*,outputs.book_id,folder,nonce,manifest,books.metadata
+        FROM jobs JOIN outputs USING(output_id) JOIN books USING(book_id)
         WHERE job_id=?""",
         (jid,),
     ).fetchone()
@@ -109,6 +111,34 @@ def job(conn, jid, include_deleted=False):
     if row["deleted"] and not include_deleted:
         raise Problem(410, "job_deleted")
     return dict(row)
+
+
+def chapter_counts(conn, job_ids):
+    counts = {jid: Counter() for jid in job_ids}
+    if counts:
+        placeholders = ",".join("?" for _ in counts)
+        for jid, status, count in conn.execute(
+            f"""SELECT job_id,status,count(*) FROM job_chapters
+            WHERE job_id IN ({placeholders}) GROUP BY job_id,status""",
+            tuple(counts),
+        ):
+            counts[jid][status] = count
+    return counts
+
+
+def job_logs(conn, jid, limit=None):
+    sql = "SELECT seq,payload FROM job_events WHERE job_id=? AND event='log'"
+    if limit is None:
+        rows = conn.execute(sql + " ORDER BY seq", (jid,))
+    else:
+        rows = reversed(
+            conn.execute(sql + " ORDER BY seq DESC LIMIT ?", (jid, limit)).fetchall()
+        )
+    for seq, payload in rows:
+        data = json.loads(payload)
+        yield dict(
+            seq=seq, chapter_idx=data.get("chapter_idx"), message=data["message"]
+        )
 
 
 def append(conn, jid, event, **payload):

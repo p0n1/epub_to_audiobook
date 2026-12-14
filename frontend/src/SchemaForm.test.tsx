@@ -100,7 +100,7 @@ it("aborts and rejects superseded cascades, clears descendants and retains numer
   await resolve("voiceslanguage=fr", "Late");
   await resolve("speakersvoice=Hans", 7);
   expect(options()).toEqual({ language: "de", voice: "Hans", speaker: 7 });
-  expect(screen.getAllByText("discovery_failed")).toHaveLength(2);
+  expect(screen.getAllByText(/Using backup choices/)).toHaveLength(2);
   expect(screen.queryByText("Late")).toBeNull();
 });
 
@@ -117,8 +117,77 @@ it("restores the numeric default after a reset while a dependency stays hidden",
       choices: { source: "speakers", depends_on: ["language", "voice"] },
     }),
   ];
-  render(<TestForm p={{ ...provider, options_schema: { version: 1, fields } }} />);
+  render(
+    <TestForm p={{ ...provider, options_schema: { version: 1, fields } }} />,
+  );
   change("speaker", "2");
   change("language", "fr");
   expect(options()).toEqual({ language: "fr", mode: "local", speaker: 0 });
+});
+
+it("keeps custom labels and descriptions in Chinese and excludes sensitive fields from preferences", async () => {
+  const { I18nProvider } = await import("./i18n");
+  const { remember, restore } = await import("./preferences");
+  const { initialParse, initialOutput } = await import("./Settings");
+  localStorage.setItem("eta_lang", "zh");
+  const p: Provider = {
+    ...provider,
+    options_schema: {
+      version: 1,
+      fields: [
+        field("custom", { label: "Texture", description: "Custom texture" }),
+        field("api_key"),
+        field("subscriptionKey"),
+        field("auth_key"),
+        field("passwd"),
+        field("private_token"),
+        field("managed", { server_managed: true, value: "test" }),
+        field("volume", { type: "integer", min: 0, max: 5, default: 1 }),
+      ],
+    },
+  };
+  render(
+    <I18nProvider>
+      <TestForm p={p} />
+    </I18nProvider>,
+  );
+  expect(screen.getByLabelText("Texture")).toBeVisible();
+  expect(screen.getByText("Custom texture")).toBeVisible();
+  remember(
+    p,
+    {
+      custom: "soft",
+      api_key: "secret",
+      subscriptionKey: "secret",
+      auth_key: "secret",
+      passwd: "secret",
+      private_token: "secret",
+      managed: "secret",
+      volume: 100,
+    },
+    initialParse,
+    initialOutput,
+    1,
+  );
+  expect(localStorage.getItem("eta_studio_prefs_v1")).not.toContain("secret");
+  expect(restore([p]).values).toEqual({
+    custom: "soft",
+    volume: 1,
+    managed: "test",
+  });
+  localStorage.clear();
+});
+
+it("never includes secret dependencies in a choice URL", () => {
+  const choices = vi.spyOn(api, "choices");
+  const fields = [
+    field("api_key"),
+    field("voice", { choices: { source: "voices", depends_on: ["api_key"] } }),
+  ];
+  render(
+    <TestForm p={{ ...provider, options_schema: { version: 1, fields } }} />,
+  );
+  change("api_key", "sensitive");
+  expect(screen.getByLabelText("api_key")).toHaveAttribute("type", "password");
+  expect(choices).not.toHaveBeenCalled();
 });

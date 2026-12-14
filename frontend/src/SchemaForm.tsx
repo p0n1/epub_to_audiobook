@@ -1,3 +1,4 @@
+import { useI18n } from "./i18n";
 import {
   useEffect,
   useId,
@@ -15,6 +16,11 @@ import type {
   Value,
 } from "./api/types";
 
+export const sensitive = (f: OptionField) =>
+  f.widget === "password" ||
+  /(?:api|access|private|subscription|auth)[_-]?key|(?:^|[_-])key$|password|passwd|token|secret|credential|authorization|bearer/i.test(
+    f.key,
+  );
 const managed = (f: OptionField) => f.server_managed || f.read_only;
 const visible = (f: OptionField, values: Options) =>
   Object.entries(f.visible_if).every(([key, list]) =>
@@ -64,11 +70,13 @@ interface Props {
   setValues: Dispatch<SetStateAction<Options>>;
 }
 export function SchemaForm(props: Props) {
+  const { t, error } = useI18n();
   const { provider: p, values } = props;
   if (!p.available)
     return (
       <p role="alert">
-        {p.display_name} unavailable · {p.reason}
+        {p.display_name} {t("unavailable", "不可用")} ·{" "}
+        {p.reason && error(p.reason)}
       </p>
     );
   return (
@@ -88,6 +96,8 @@ function Field({
   setValues,
   field: f,
 }: Props & { field: OptionField }) {
+  const { t, term, error } = useI18n();
+  const label = term(f.key, f.label);
   const id = useId();
   const seq = useRef(0);
   const [response, setResponse] = useState<{
@@ -100,7 +110,7 @@ function Field({
     hiddenDependency = false;
   for (const key of f.choices?.depends_on ?? []) {
     const parent = p.options_schema.fields.find((item) => item.key === key);
-    if (parent && !visible(parent, values)) {
+    if (!parent || sensitive(parent) || !visible(parent, values)) {
       hiddenDependency = true;
       continue;
     }
@@ -127,10 +137,16 @@ function Field({
         if (generation !== seq.current) return;
         setResponse({ query, data });
         const value = data.default;
-        if (value != null)
-          setValues((prev) =>
-            prev[f.key] == null ? change(p, prev, f.key, value) : prev,
-          );
+        setValues((prev) => {
+          const old = prev[f.key];
+          if (
+            old != null &&
+            (f.allow_custom || data.items.some((item) => item.value === old))
+          )
+            return prev;
+          if (old == null && value == null) return prev;
+          return change(p, prev, f.key, value ?? "");
+        });
       })
       .catch((error) => {
         if (generation === seq.current)
@@ -178,8 +194,8 @@ function Field({
   return (
     <div className={f.widget === "textarea" ? "wide" : ""}>
       <div className="row justify-between">
-        <label htmlFor={id}>{f.label}</label>
-        {data && <small className="badge">{data.source}</small>}
+        <label htmlFor={id}>{label}</label>
+        {data && <small className="badge">{term(data.source)}</small>}
       </div>
       {managed(f) ? (
         <output id={id}>{String(f.value ?? v)}</output>
@@ -199,7 +215,11 @@ function Field({
           f.widget === "combobox") ? (
         <select {...common}>
           <option value="" disabled={f.required}>
-            {waiting ? "Waiting…" : source && !current ? "Loading…" : "Default"}
+            {waiting
+              ? t("Waiting…", "等待中…")
+              : source && !current
+                ? t("Loading…", "加载中…")
+                : t("Default", "默认")}
           </option>
           {options}
         </select>
@@ -208,7 +228,7 @@ function Field({
           {slider && (
             <input
               type="range"
-              aria-label={f.label + " slider"}
+              aria-label={label + t(" slider", "滑块")}
               {...limits}
               value={v === "" ? (f.min ?? 0) : Number(v)}
               onChange={(e) => update(e.target.valueAsNumber)}
@@ -217,15 +237,17 @@ function Field({
           <input
             {...common}
             {...(numeric ? limits : { maxLength: f.max_length ?? undefined })}
-            type={numeric ? "number" : "text"}
+            type={numeric ? "number" : sensitive(f) ? "password" : "text"}
             list={f.allow_custom ? id + "-list" : undefined}
           />
           {f.allow_custom && <datalist id={id + "-list"}>{options}</datalist>}
         </div>
       )}
-      {f.description && <small>{f.description}</small>}
+      {f.description && <small>{term(f.description, f.description)}</small>}
       {(current?.error || data?.warning_code) && (
-        <small role="alert">{current?.error || data?.warning_code}</small>
+        <small role="alert">
+          {error(current?.error || data?.warning_code!)}
+        </small>
       )}
     </div>
   );

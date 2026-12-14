@@ -35,7 +35,12 @@ const failure = (status: number, message: string) =>
   json(
     {
       error: {
-        code: "error",
+        code:
+          status === 429
+            ? "login_throttled"
+            : status === 401
+              ? "invalid_token"
+              : "upload_busy",
         message,
         field: null,
         retryable: status === 503,
@@ -47,6 +52,8 @@ const failure = (status: number, message: string) =>
 const click = async (name: string) =>
   fireEvent.click(await screen.findByRole("button", { name }));
 beforeEach(() => {
+  localStorage.clear();
+  vi.spyOn(api, "books").mockResolvedValue([]);
   history.replaceState(null, "", "/");
   vi.spyOn(api, "health").mockResolvedValue({
     status: "ok",
@@ -118,7 +125,7 @@ it("uploads, re-inspects, quotes disjoint chapters and reuses a key only on tran
   fireEvent.click(screen.getByLabelText(/I accept/));
   fireEvent.click(updated);
   fireEvent.click(updated);
-  await screen.findByText("Busy");
+  await screen.findByText(/Server busy/);
   expect(creates).toHaveLength(1);
   await click("Create audiobook");
   await screen.findByText("← All jobs");
@@ -269,6 +276,22 @@ it("bounds live logs, renders messages as text and disconnects on route changes"
   );
   render(<App />);
   const log = await screen.findByRole("log");
+  expect(log).toHaveTextContent("Preparing audio");
+  act(() => {
+    for (const seq of [3, 4, 4])
+      stream.dispatchEvent(
+        new MessageEvent("log", {
+          data: JSON.stringify({
+            job_id: "a",
+            seq,
+            message: "Merged once",
+            chapter_idx: null,
+          }),
+        }),
+      );
+  });
+  expect(log.children).toHaveLength(3);
+  expect(log).toHaveTextContent("Merged once");
   act(() => {
     for (let seq = 4; seq <= 504; seq++) {
       stream.dispatchEvent(
@@ -300,12 +323,10 @@ it("quotes a custom range without acknowledgement when free and enforces M4B eli
     total_chapters: 3,
     inspection_id: "i",
   });
-  const price = vi
-    .spyOn(api, "quote")
-    .mockResolvedValue({
-      ...quote,
-      cost_estimate: { kind: "free", amount: null, note: "" },
-    });
+  const price = vi.spyOn(api, "quote").mockResolvedValue({
+    ...quote,
+    cost_estimate: { kind: "free", amount: null, note: "" },
+  });
   render(<App />);
   const range = await screen.findByLabelText("Chapter range");
   fireEvent.change(range, { target: { value: "1, 3" } });
@@ -327,7 +348,8 @@ it("quotes a custom range without acknowledgement when free and enforces M4B eli
   expect(screen.getByLabelText("Create M4B")).not.toBeChecked();
   await screen.findByRole("button", { name: "Create audiobook" });
   expect(price.mock.calls.at(-1)?.[1].output).toMatchObject({
-    output_m4b: false, m4b_bitrate: "64k",
+    output_m4b: false,
+    m4b_bitrate: "64k",
   });
 });
 
@@ -337,7 +359,9 @@ it("returns to sign-in when health reports only public fields after expiry", asy
     .mockResolvedValueOnce({ ...auth, auth_required: true })
     .mockResolvedValue({ ...auth, auth_required: true, authenticated: false });
   vi.mocked(api.health).mockResolvedValue({
-    status: "ok", api_version: 1, ui_built: true,
+    status: "ok",
+    api_version: 1,
+    ui_built: true,
   });
   render(<App />);
   await screen.findByLabelText("Access token");
@@ -347,19 +371,29 @@ it("returns to sign-in when health reports only public fields after expiry", asy
 it("rechecks the session after a protected request returns 401", async () => {
   history.replaceState(null, "", "/jobs/a");
   vi.mocked(api.detail).mockRestore();
-  vi.stubGlobal("fetch", vi.fn()
-    .mockResolvedValueOnce(json({ ...auth, auth_required: true }))
-    .mockResolvedValueOnce(failure(401, "Authentication required"))
-    .mockResolvedValueOnce(json({ ...auth, auth_required: true, authenticated: false })));
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(json({ ...auth, auth_required: true }))
+      .mockResolvedValueOnce(failure(401, "Authentication required"))
+      .mockResolvedValueOnce(
+        json({ ...auth, auth_required: true, authenticated: false }),
+      ),
+  );
   render(<App />);
   await screen.findByLabelText("Access token");
   expect(screen.queryByText("← All jobs")).toBeNull();
 });
 
 it("uses a stable UUID on transient retry without crypto.randomUUID", async () => {
-  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+  vi.stubGlobal("crypto", {
+    getRandomValues: crypto.getRandomValues.bind(crypto),
+  });
   const submit = intent();
-  const send = vi.fn(async (_key: string) => job).mockRejectedValueOnce(Error("offline"));
+  const send = vi
+    .fn(async (_key: string) => job)
+    .mockRejectedValueOnce(Error("offline"));
   await expect(submit(send)).rejects.toThrow("offline");
   await submit(send);
   expect(send.mock.calls[0][0]).toMatch(
@@ -375,7 +409,12 @@ it("starts playback with the new track already bound", async () => {
     ...job,
     artifacts: [
       ...job.artifacts,
-      { ...job.artifacts[0], artifact_id: "second", chapter_idx: 2, filename: "two.wav" },
+      {
+        ...job.artifacts[0],
+        artifact_id: "second",
+        chapter_idx: 2,
+        filename: "two.wav",
+      },
     ],
   });
   const played: (string | null)[] = [];
@@ -387,5 +426,184 @@ it("starts playback with the new track already bound", async () => {
   render(<App />);
   await click("Next track");
   await click("Previous track");
-  expect(played).toEqual(["/api/jobs/a/artifacts/second", "/api/jobs/a/artifacts/first"]);
+  expect(played).toEqual([
+    "/api/jobs/a/artifacts/second",
+    "/api/jobs/a/artifacts/first",
+  ]);
+});
+
+it("uses responsive branding and remembers theme and language across remounts", async () => {
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.spyOn(navigator, "language", "get").mockReturnValue("zh-CN");
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const first = render(<App />);
+  await screen.findByText("转换工作室");
+  expect(screen.getByText("EPUB to Audiobook")).toBeInTheDocument();
+  expect(screen.getByText("EtA")).toBeInTheDocument();
+  expect(document.querySelector(".brand")?.textContent).toBe(
+    "EPUB to AudiobookEtA",
+  );
+  expect(document.documentElement).toHaveClass("dark");
+  await click("切换主题");
+  await click("EN");
+  expect(localStorage.getItem("eta_theme")).toBe("light");
+  expect(localStorage.getItem("eta_lang")).toBe("en");
+  first.unmount();
+  const second = render(<App />);
+  await screen.findByText("Conversion studio");
+  expect(document.documentElement).not.toHaveClass("dark");
+  await click("Toggle theme");
+  await click("中文");
+  second.unmount();
+  render(<App />);
+  await screen.findByText("转换工作室");
+  expect(document.documentElement).toHaveClass("dark");
+  expect(localStorage.getItem("eta_lang")).toBe("zh");
+});
+
+it("loads recent books from the API and inspects a selection without uploading", async () => {
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.books).mockRestore();
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(json([{ ...book, created_at: 1 }]));
+  vi.stubGlobal("fetch", fetcher);
+  const inspect = vi
+    .spyOn(api, "inspect")
+    .mockResolvedValue({
+      ...book,
+      ...quote,
+      chapters,
+      total_chapters: 3,
+      inspection_id: "i",
+    });
+  render(<App />);
+  await screen.findByText("Recent books");
+  expect(fetcher).toHaveBeenCalledWith(
+    "/api/books",
+    expect.objectContaining({ method: "GET" }),
+  );
+  fireEvent.click(screen.getByText("Book"));
+  expect(location.pathname).toBe("/books/b");
+  await screen.findByText("Title 1");
+  expect(inspect).toHaveBeenCalledWith(
+    "b",
+    expect.objectContaining({
+      tts: { id: provider.id, options: { output_format: "mp3" } },
+    }),
+    expect.any(AbortSignal),
+  );
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("restores schema-validated settings and resets the Studio", async () => {
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  localStorage.setItem(
+    "eta_studio_prefs_v1",
+    JSON.stringify({
+      ...job.config,
+      tts: {
+        id: provider.id,
+        options: { obsolete: "old", output_format: "invalid" },
+      },
+    }),
+  );
+  const first = render(<App />);
+  const format = await screen.findByLabelText("output_format");
+  expect(format).toHaveValue("mp3");
+  fireEvent.change(format, { target: { value: "raw" } });
+  fireEvent.change(screen.getByLabelText("Workers"), {
+    target: { value: "4" },
+  });
+  fireEvent.click(screen.getByLabelText("Save text"));
+  expect(
+    JSON.parse(localStorage.getItem("eta_studio_prefs_v1")!).tts.options,
+  ).toEqual({ output_format: "raw" });
+  first.unmount();
+  render(<App />);
+  expect(await screen.findByLabelText("output_format")).toHaveValue("raw");
+  expect(screen.getByLabelText("Workers")).toHaveValue(4);
+  expect(screen.getByLabelText("Save text")).toBeChecked();
+  await click("Reset defaults");
+  expect(screen.getByLabelText("Workers")).toHaveValue(1);
+  expect(screen.getByLabelText("Save text")).not.toBeChecked();
+  expect(screen.getByLabelText("output_format")).toHaveValue("mp3");
+});
+
+it("shows rich job cards with searchable metadata and skipped progress", async () => {
+  history.replaceState(null, "", "/jobs");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.jobs).mockResolvedValue([
+    { ...job, skipped_chapters: 1, total_chapters: 3 },
+  ]);
+  render(<App />);
+  expect(
+    await screen.findByRole("link", { name: job.book_title }),
+  ).toHaveAttribute("href", "/jobs/a");
+  expect(screen.getByText("synthetic · River · Wave")).toBeVisible();
+  expect(screen.getByText("2 / 3")).toBeVisible();
+  expect(screen.getByRole("progressbar")).toHaveAttribute("value", "2");
+  const search = screen.getByLabelText("Search jobs");
+  fireEvent.change(search, { target: { value: "missing" } });
+  expect(screen.queryByRole("article")).toBeNull();
+  for (const value of ["woolf", "RIVER", "waves", "audio", "synthetic"]) {
+    fireEvent.change(search, { target: { value } });
+    expect(screen.getByRole("article")).toBeVisible();
+  }
+});
+
+it("displays a terminal snapshot and persisted logs, filters, copies and reuses settings", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  const copy = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: copy },
+    configurable: true,
+  });
+  render(<App />);
+  await screen.findByText("Configuration snapshot");
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+    job.book_title,
+  );
+  expect(screen.getByText("abc == def")).toBeInTheDocument();
+  const log = screen.getByRole("log");
+  expect(log).toHaveTextContent("Preparing audio");
+  expect(screen.getByText("Download .log")).toHaveAttribute(
+    "href",
+    "/api/jobs/a/logs?download=true",
+  );
+  fireEvent.change(screen.getByLabelText("Search logs"), {
+    target: { value: "FIRST" },
+  });
+  expect(log).not.toHaveTextContent("Preparing audio");
+  expect(log).toHaveTextContent("Rendering first chapter");
+  await click("Copy logs");
+  expect(copy).toHaveBeenCalledWith("#3 · Chapter 1 · Rendering first chapter");
+  await screen.findByText("Copied");
+  await click("Reuse settings");
+  await screen.findByText(/Settings reused/);
+  expect(location.pathname).toBe("/books/b");
+  expect(screen.getByLabelText(/Footnotes/)).toHaveValue("inline");
+  expect(screen.getByLabelText("Workers")).toHaveValue(3);
+  expect(screen.getByLabelText("Create M4B")).toBeChecked();
+  await click("Dismiss");
+  expect(screen.queryByText(/Settings reused/)).toBeNull();
+});
+
+it("counts replacement rules using the EPUB parser's delimiter and comment rules", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.detail).mockResolvedValue({
+    ...job,
+    config: {
+      ...job.config,
+      parse: {
+        ...job.config.parse,
+        search_and_replace_text: "#a==b\nignored\n==empty\na==b\n #==c",
+      },
+    },
+  });
+  render(<App />);
+  const label = await screen.findByText("Replacement rules");
+  expect(label.nextElementSibling).toHaveTextContent(/^2$/);
 });

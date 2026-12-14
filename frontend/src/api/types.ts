@@ -146,9 +146,22 @@ export const statuses = [
   "succeeded",
 ] as const;
 export type Status = (typeof statuses)[number];
-export interface Job {
+export interface BookSummary extends Book {
+  size_bytes: number;
+  created_at: number;
+}
+export interface Job extends Book {
+  output_subdir: string;
+  tts_id: string;
+  voice_name: string | null;
+  model_name: string | null;
+  output_format: string | null;
+  output_m4b: boolean;
+  total_chapters: number;
+  completed_chapters: number;
+  skipped_chapters: number;
+  failed_chapters: number;
   job_id: string;
-  book_id: string;
   output_id: string;
   parent_job_id: string | null;
   status: Status;
@@ -169,13 +182,24 @@ export interface Artifact {
   mime: string;
   chapter_idx: number | null;
 }
+export interface JobConfigSnapshot extends InspectRequest {
+  output: OutputOptions;
+  worker_count: number;
+  chapter_indices: number[];
+}
+export interface LogEntry {
+  seq: number;
+  chapter_idx: number | null;
+  message: string;
+}
 export interface Detail extends Job {
   chapters: { idx: number; title: string; status: string }[];
   artifacts: Artifact[];
   phase: string;
   counts: Record<string, number>;
   allowed_actions: string[];
-  output_subdir: string;
+  config: JobConfigSnapshot;
+  logs: LogEntry[];
   quote: Quote;
 }
 export type JobEvent = { job_id: string; seq: number } & (

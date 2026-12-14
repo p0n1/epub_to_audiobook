@@ -1,3 +1,4 @@
+import { initialOutput, initialParse } from "./Settings";
 import type { OptionField, Provider, Quote, Detail } from "./api/types";
 
 export function field(
@@ -56,6 +57,40 @@ export const quote: Quote = {
   cost_estimate: { kind: "unknown", amount: null, note: "Prices vary" },
 };
 export const job: Detail = {
+  book_title: "The Waves",
+  book_author: "Virginia Woolf",
+  cover_url: null,
+  tts_id: "synthetic",
+  voice_name: "River",
+  model_name: "Wave",
+  output_format: "mp3",
+  output_m4b: true,
+  total_chapters: 2,
+  completed_chapters: 1,
+  skipped_chapters: 0,
+  failed_chapters: 1,
+  config: {
+    parse: {
+      ...initialParse,
+      footnote_mode: "inline",
+      search_and_replace_text: "abc == def",
+    },
+    tts: {
+      id: "synthetic",
+      options: {
+        output_format: "mp3",
+        voice_name: "River",
+        model_name: "Wave",
+      },
+    },
+    output: { ...initialOutput, output_m4b: true },
+    worker_count: 3,
+    chapter_indices: [1, 2],
+  },
+  logs: [
+    { seq: 2, chapter_idx: null, message: "Preparing audio" },
+    { seq: 3, chapter_idx: 1, message: "Rendering first chapter" },
+  ],
   job_id: "a",
   book_id: "b",
   output_id: "o",

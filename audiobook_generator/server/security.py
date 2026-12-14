@@ -164,7 +164,13 @@ class AuthManager:
             raise Problem(401, "authentication_required")
         if path.startswith("/api/"):
             allowed = set()
-            if path == "/api/jobs":
+            if request.method == "GET" and path == "/api/books":
+                allowed = {"limit", "offset"}
+            elif request.method == "GET" and re.fullmatch(
+                r"/api/jobs/[^/]+/logs", path
+            ):
+                allowed = {"download"}
+            elif path == "/api/jobs":
                 allowed = (
                     {"status", "limit", "offset"} if request.method == "GET" else set()
                 )
@@ -225,10 +231,7 @@ class SecurityMiddleware:
 
         try:
             await run_in_threadpool(request.app.state.auth.authorize, request)
-            if (
-                request.method in ("POST", "PUT", "PATCH")
-                and path != "/api/books"
-            ):
+            if request.method in ("POST", "PUT", "PATCH") and path != "/api/books":
                 length = 0
 
                 async def bounded():

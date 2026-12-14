@@ -5,6 +5,7 @@ import type {
   Provider,
   Choices,
   Upload,
+  BookSummary,
   InspectRequest,
   Inspection,
   QuoteRequest,
@@ -28,7 +29,9 @@ export class ApiError extends Error {
   }
 }
 export function message(e: unknown) {
-  return e instanceof Error ? e.message : "Request failed";
+  return e instanceof ApiError
+    ? e.problem.code + (e.problem.field ? ":" + e.problem.field : "")
+    : "http_error";
 }
 async function request<T>(
   path: string,
@@ -84,8 +87,10 @@ function uuid() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   bytes[6] = (bytes[6] & 15) | 64;
   bytes[8] = (bytes[8] & 63) | 128;
-  return Array.from(bytes, (b, i) =>
-    ([4, 6, 8, 10].includes(i) ? "-" : "") + b.toString(16).padStart(2, "0"),
+  return Array.from(
+    bytes,
+    (b, i) =>
+      ([4, 6, 8, 10].includes(i) ? "-" : "") + b.toString(16).padStart(2, "0"),
   ).join("");
 }
 export function intent() {
@@ -130,6 +135,7 @@ export const api = {
       undefined,
       signal,
     ),
+  books: () => request<BookSummary[]>("/books"),
   upload: (file: File) => {
     const data = new FormData();
     data.append("file", file);
@@ -161,5 +167,6 @@ export const api = {
     "/artifacts/" +
     enc(aid) +
     (download ? "?download=1" : ""),
+  logs: (id: string) => "/api" + job(id) + "/logs?download=true",
   archive: (id: string) => "/api" + job(id) + "/archive.zip",
 };

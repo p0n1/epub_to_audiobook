@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { api, intent, message } from "./api/client";
-import type { Job, Quote } from "./api/types";
+import { intent, message } from "./api/client";
+import { BookOpen } from "lucide-react";
+import { useI18n } from "./i18n";
+import type { Book, Job, Quote } from "./api/types";
 
 export function navigate(path: string) {
   history.pushState(null, "", path);
@@ -69,6 +71,7 @@ export function useRequest<T>(
   delay = 0,
   interval = 0,
 ) {
+  const { error: describe } = useI18n();
   const [state, setState] = useState<{
     key: string;
     data?: T;
@@ -98,7 +101,7 @@ export function useRequest<T>(
   const current = state?.key === key ? state : undefined;
   return {
     data: current?.data,
-    error: current?.error,
+    error: current?.error && describe(current.error),
     reload: () => retry((n) => n + 1),
   };
 }
@@ -113,6 +116,7 @@ export function Confirm({
   label: string;
   send: (ack: boolean, key: string) => Promise<Job>;
 }) {
+  const { t, term, error: describe } = useI18n();
   const [ack, setAck] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -150,26 +154,38 @@ export function Confirm({
     <div className="stack">
       <div className="row">
         <strong className={"badge " + cost.kind}>
-          {cost.kind}
+          {term(cost.kind)}
           {cost.amount != null ? " · $" + cost.amount : ""}
         </strong>
-        {quote.selected_count} selected · {quote.skipped_count} skipped
+        {t(
+          `${quote.selected_count} selected · ${quote.skipped_count} skipped`,
+          `已选 ${quote.selected_count} 章 · 跳过 ${quote.skipped_count} 章`,
+        )}
       </div>
       <div>
-        {quote.billable_count} billable chapters ·{" "}
-        {quote.billable_chars.toLocaleString()} of{" "}
-        {quote.total_chars.toLocaleString()} characters billable
-        <small>{cost.note}</small>
+        {t(
+          `${quote.billable_count} billable chapters · ${quote.billable_chars.toLocaleString()} of ${quote.total_chars.toLocaleString()} characters billable`,
+          `计费 ${quote.billable_count} 章 · 共 ${quote.total_chars.toLocaleString()} 字，其中 ${quote.billable_chars.toLocaleString()} 字计费`,
+        )}
+        <small>
+          {cost.note &&
+            term(
+              cost.note,
+              cost.note.startsWith("No price available for ")
+                ? t(cost.note, "暂无该模型的价格信息。")
+                : cost.note,
+            )}
+        </small>
       </div>
       {required && (
         <Check
-          label="I accept the potential charges"
+          label={t("I accept the potential charges", "我接受可能产生的费用")}
           value={ack}
           onChange={setAck}
           disabled={busy}
         />
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{describe(error)}</p>}
       <button
         className="primary"
         disabled={busy || (required && !ack)}
@@ -178,11 +194,21 @@ export function Confirm({
         }}
         type="button"
       >
-        {busy ? "Submitting…" : label}
+        {busy ? t("Submitting…", "提交中…") : label}
       </button>
     </div>
   );
 }
-export function useHealth() {
-  return useRequest("health", api.health, 0, 10000);
+export function Cover({ book }: { book: Book }) {
+  const [broken, set] = useState<string>();
+  const url = book.cover_url;
+  return (
+    <span className="cover">
+      {url && broken !== url ? (
+        <img src={url} alt="" loading="lazy" onError={() => set(url)} />
+      ) : (
+        <BookOpen size={22} />
+      )}
+    </span>
+  );
 }

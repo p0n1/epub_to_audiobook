@@ -1,3 +1,4 @@
+import { useI18n } from "./i18n";
 import { useState } from "react";
 import type { ParseOptions, OutputOptions } from "./api/types";
 import { Check } from "./shared";
@@ -20,6 +21,12 @@ export const initialOutput: OutputOptions = {
   force_reencode_merge: false,
 };
 
+export const modes = {
+  title_mode: ["auto", "tag_text", "first_few"],
+  newline_mode: ["single", "double", "none"],
+  footnote_mode: ["keep", "remove", "inline"],
+  zh_convert: ["none", "t2s", "s2t"],
+} as const;
 export function Parsing({
   value: v,
   set,
@@ -30,12 +37,13 @@ export function Parsing({
   opencc?: boolean;
 }) {
   const [error, setError] = useState("");
-  const menus = {
-    title_mode: ["Chapter titles", ["auto", "tag_text", "first_few"]],
-    newline_mode: ["Line breaks", ["single", "double", "none"]],
-    footnote_mode: ["Footnotes", ["keep", "remove", "inline"]],
-    zh_convert: ["Chinese conversion", ["none", "t2s", "s2t"]],
-  } as const;
+  const { t, term } = useI18n();
+  const labels = {
+    title_mode: t("Chapter titles", "章节标题"),
+    newline_mode: t("Line breaks", "换行方式"),
+    footnote_mode: t("Footnotes", "脚注"),
+    zh_convert: t("Chinese conversion", "中文转换"),
+  };
   async function load(file: File) {
     try {
       const text = await file.text();
@@ -43,37 +51,38 @@ export function Parsing({
       set({ ...v, search_and_replace_text: text });
       setError("");
     } catch {
-      setError("Use a UTF-8 text file up to 32,768 characters.");
+      setError("invalid");
     }
   }
   return (
     <details className="panel">
-      <summary>Text & pronunciation</summary>
+      <summary>{t("Text & pronunciation", "文本解析与发音")}</summary>
       <div className="fields mt-4">
-        {(Object.keys(menus) as (keyof typeof menus)[]).map((k) => (
+        {(Object.keys(modes) as (keyof typeof modes)[]).map((k) => (
           <label key={k}>
-            {menus[k][0]}
+            {labels[k]}
             <select
               value={v[k]}
               onChange={(e) => set({ ...v, [k]: e.target.value })}
             >
-              {menus[k][1].map((item) => (
+              {modes[k].map((item) => (
                 <option key={item} value={item}>
-                  {item.replaceAll("_", " ")}
+                  {term(item)}
                 </option>
               ))}
             </select>
+            {k === "zh_convert" && (
+              <small className={"badge " + (opencc ? "free" : "unknown")}>
+                OpenCC ·{" "}
+                {opencc === false
+                  ? t("Unavailable", "不可用")
+                  : opencc
+                    ? t("Available", "可用")
+                    : t("Checking…", "检测中…")}
+              </small>
+            )}
           </label>
         ))}
-        <small className="wide">
-          OpenCC{" "}
-          {opencc === false
-            ? "unavailable"
-            : opencc
-              ? "available"
-              : "status pending"}{" "}
-          · t2s simplifies traditional Chinese, s2t reverses it.
-        </small>
         {(
           [
             "remove_endnotes",
@@ -83,17 +92,20 @@ export function Parsing({
         ).map((k) => (
           <Check
             key={k}
-            label={k.replaceAll("_", " ")}
+            label={term(k)}
             value={v[k]}
             onChange={(b) => set({ ...v, [k]: b })}
           />
         ))}
         <label className="wide">
-          Search and replace
+          {t("Search and replace", "查找和替换")}
           <textarea
             rows={4}
             maxLength={32768}
-            placeholder="One regex == replacement per line"
+            placeholder={t(
+              "One regex == replacement per line",
+              "每行一条，格式为正则表达式 == 替换文本",
+            )}
             value={v.search_and_replace_text}
             onChange={(e) =>
               set({ ...v, search_and_replace_text: e.target.value })
@@ -101,7 +113,7 @@ export function Parsing({
           />
         </label>
         <label className="wide">
-          Load rules from .txt
+          {t("Load rules from .txt", "从 .txt 文件导入规则")}
           <input
             type="file"
             accept=".txt"
@@ -112,7 +124,14 @@ export function Parsing({
             }}
           />
         </label>
-        {error && <p role="alert">{error}</p>}
+        {error && (
+          <p role="alert">
+            {t(
+              "Use a UTF-8 text file up to 32,768 characters.",
+              "请使用不超过 32,768 个字符的 UTF-8 文本文件。",
+            )}
+          </p>
+        )}
       </div>
     </details>
   );
@@ -134,20 +153,28 @@ export function Output({
   folder: string;
   setFolder: (s: string) => void;
 }) {
+  const { t } = useI18n();
   return (
     <details className="panel">
-      <summary>Output settings</summary>
+      <summary>{t("Output settings", "输出设置")}</summary>
       <div className="fields mt-4">
         <Check
-          label="Create M4B"
+          label={t("Create M4B", "生成 M4B")}
           disabled={!eligible}
           value={v.output_m4b}
           onChange={(b) => set({ ...v, output_m4b: b })}
         />
-        {!eligible && <small>Choose an M4B-compatible format first.</small>}
+        {!eligible && (
+          <small>
+            {t(
+              "Choose an M4B-compatible format first.",
+              "请先选择兼容 M4B 的音频格式。",
+            )}
+          </small>
+        )}
         {v.output_m4b && (
           <label>
-            M4B bitrate (kbps)
+            {t("M4B bitrate (kbps)", "M4B 比特率（kbps）")}
             <input
               required
               type="number"
@@ -159,17 +186,17 @@ export function Output({
           </label>
         )}
         <Check
-          label="Save text"
+          label={t("Save text", "保存文本")}
           value={v.output_text}
           onChange={(b) => set({ ...v, output_text: b })}
         />
         <Check
-          label="Force re-encode on merge"
+          label={t("Force re-encode on merge", "合并时强制重新编码")}
           value={v.force_reencode_merge}
           onChange={(b) => set({ ...v, force_reencode_merge: b })}
         />
         <label>
-          Workers
+          {t("Workers", "并发数")}
           <input
             required
             type="number"
@@ -179,7 +206,7 @@ export function Output({
           />
         </label>
         <label className="wide">
-          Filename template
+          {t("Filename template", "文件名模板")}
           <input
             maxLength={200}
             placeholder="{idx:03d} - {title}"
@@ -190,10 +217,10 @@ export function Output({
           />
         </label>
         <label className="wide">
-          Output subdirectory
+          {t("Output subdirectory", "输出子目录")}
           <input
             maxLength={100}
-            placeholder="Automatic"
+            placeholder={t("Automatic", "自动")}
             value={folder}
             onChange={(e) => setFolder(e.target.value)}
           />

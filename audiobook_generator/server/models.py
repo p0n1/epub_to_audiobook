@@ -204,6 +204,15 @@ class BookUploadResponse(Model):
     cover_url: str | None
 
 
+class BookSummary(Model):
+    book_id: str
+    book_title: str
+    book_author: str
+    size_bytes: int
+    cover_url: str | None
+    created_at: float
+
+
 class Cost(Model):
     kind: Literal["free", "estimated", "unknown"]
     amount: float | None
@@ -278,6 +287,33 @@ class JobSummary(Model):
     error_code: str | None
     detail_url: str
     events_url: str
+    book_title: str
+    book_author: str
+    cover_url: str | None
+    output_subdir: str
+    tts_id: str
+    voice_name: str | None
+    model_name: str | None
+    output_format: str | None
+    output_m4b: bool
+    total_chapters: int
+    completed_chapters: int
+    skipped_chapters: int
+    failed_chapters: int
+
+
+class JobConfigSnapshot(Model):
+    parse: ParseOptions
+    tts: TTS
+    output: OutputOptions
+    worker_count: int
+    chapter_indices: list[int]
+
+
+class LogEntry(Model):
+    seq: int
+    chapter_idx: int | None = None
+    message: str
 
 
 class JobDetail(JobSummary):
@@ -286,5 +322,6 @@ class JobDetail(JobSummary):
     phase: str
     counts: dict[str, int]
     allowed_actions: list[str]
-    output_subdir: str
+    config: JobConfigSnapshot
+    logs: list[LogEntry]
     quote: QuoteResponse

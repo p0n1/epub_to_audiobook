@@ -1,77 +1,44 @@
 import { useEffect, useState } from "react";
-import { AudioLines, Moon, Sun } from "lucide-react";
-import { api, ApiError, message } from "./api/client";
+import { AudioLines, Moon, Sun, TriangleAlert, LogOut } from "lucide-react";
+import { api, message } from "./api/client";
 import type { Auth } from "./api/types";
-import { Link, useHealth } from "./shared";
+import { Link, useRequest } from "./shared";
 import { Studio } from "./Studio";
 import { Jobs, JobDetail } from "./Jobs";
+import { I18nProvider, read, save, useI18n } from "./i18n";
 
-function Workspace({ logout }: { logout?: () => void }) {
-  const [path, setPath] = useState(location.pathname);
-  const health = useHealth();
-  useEffect(() => {
-    const update = () => setPath(location.pathname);
-    window.addEventListener("popstate", update);
-    return () => window.removeEventListener("popstate", update);
-  }, []);
-  const [, page, id] = path.split("/");
-  const h = health.data;
-  useEffect(() => {
-    // Health remains public, but only authenticated responses include readiness.
-    if (h && h.ready === undefined)
-      window.dispatchEvent(new Event("session-expired"));
-  }, [h]);
+export function App() {
   return (
-    <>
-      <nav>
-        <Link to="/">Studio</Link>
-        <Link to="/jobs">
-          Jobs{" "}
-          <span className="badge">{(h?.active ?? 0) + (h?.queued ?? 0)}</span>
-        </Link>
-        {logout && <button onClick={logout}>Log out</button>}
-      </nav>
-      <div className="row health">
-        {health.error || h?.ready === false
-          ? "Server unavailable"
-          : h &&
-            (["ffmpeg", "ffprobe", "opencc"] as const).map((k) => (
-              <span className={h[k] ? "" : "warning"} key={k}>
-                {h[k] ? "✓" : "⚠"} {k}
-                {h[k] ? "" : " missing"}
-              </span>
-            ))}
-      </div>
-      {page === "jobs" ? (
-        id ? (
-          <JobDetail key={id} id={id} />
-        ) : (
-          <Jobs />
-        )
-      ) : (
-        <Studio id={id} opencc={h?.opencc} />
-      )}
-    </>
+    <I18nProvider>
+      <Workspace />
+    </I18nProvider>
   );
 }
-export function App() {
+function Workspace() {
+  const { lang, toggle, t, error } = useI18n();
+  const [path, setPath] = useState(location.pathname);
+  const [, page, id] = path.split("/");
   const [auth, setAuth] = useState<Auth>();
-  const [error, setError] = useState("");
+  const [issue, warn] = useState("");
   const [busy, setBusy] = useState(false);
-  const [dark, toggle] = useState(
-    () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false,
-  );
+  const [dark, setDark] = useState(() => {
+    const pref = read("eta_theme");
+    return (
+      pref === "dark" ||
+      (pref !== "light" &&
+        !!window.matchMedia?.("(prefers-color-scheme: dark)").matches)
+    );
+  });
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+  }, [dark]);
   async function authenticate(action: () => Promise<Auth>) {
     setBusy(true);
-    setError("");
+    warn("");
     try {
       setAuth(await action());
     } catch (e) {
-      setError(
-        e instanceof ApiError && e.status === 429
-          ? "Too many attempts. Wait a minute and try again."
-          : message(e),
-      );
+      warn(message(e));
     } finally {
       setBusy(false);
     }
@@ -81,30 +48,101 @@ export function App() {
       setAuth(undefined);
       void authenticate(api.status);
     }
+    function update() {
+      setPath(location.pathname);
+    }
     bootstrap();
     window.addEventListener("session-expired", bootstrap);
-    return () => window.removeEventListener("session-expired", bootstrap);
+    window.addEventListener("popstate", update);
+    return () => {
+      window.removeEventListener("session-expired", bootstrap);
+      window.removeEventListener("popstate", update);
+    };
   }, []);
+  const signed = auth && (!auth.auth_required || auth.authenticated);
+  const health = useRequest(signed ? "health" : "", api.health, 0, 10000);
+  const h = health.data;
+  useEffect(() => {
+    if (h && h.ready === undefined)
+      window.dispatchEvent(new Event("session-expired"));
+  }, [h]);
+  const missing = (["ffmpeg", "ffprobe"] as const).filter(
+    (k) => h?.[k] === false,
+  );
+  const warning =
+    health.error || h?.ready === false
+      ? t("Server unavailable", "服务器不可用")
+      : missing.length
+        ? t("Missing ", "缺少 ") + missing.join(", ")
+        : "";
   return (
     <div className={dark ? "app dark" : "app"}>
-      <main>
-        <header>
-          <strong className="row">
-            <AudioLines size={28} />
-            Folio
+      <header>
+        <div className="bar">
+          <strong className="brand">
+            <AudioLines size={24} />
+            <span className="hidden sm:inline">EPUB to Audiobook</span>
+            <span className="sm:hidden">EtA</span>
           </strong>
-          <button aria-label="Toggle theme" onClick={() => toggle(!dark)}>
-            {dark ? <Sun /> : <Moon />}
-          </button>
-        </header>
-        {error && <p role="alert">{error}</p>}
+          {signed && (
+            <nav className={page === "jobs" ? "jobs-tab" : "studio-tab"}>
+              <Link to="/">{t("Studio", "工作室")}</Link>
+              <Link to="/jobs">
+                {t("Jobs", "任务")}{" "}
+                <span className="badge">
+                  {(h?.active ?? 0) + (h?.queued ?? 0)}
+                </span>
+              </Link>
+            </nav>
+          )}
+          <div className="tools">
+            {warning && (
+              <span
+                className="badge partial row"
+                title={warning}
+                aria-label={warning}
+              >
+                <TriangleAlert size={15} />
+                <span className="hidden lg:inline">{warning}</span>
+              </span>
+            )}
+            <button onClick={toggle}>{lang === "en" ? "中文" : "EN"}</button>
+            <button
+              aria-label={t("Toggle theme", "切换主题")}
+              title={dark ? t("Light", "浅色") : t("Dark", "深色")}
+              onClick={() => {
+                save("eta_theme", dark ? "light" : "dark");
+                setDark(!dark);
+              }}
+            >
+              {dark ? <Sun size={18} /> : <Moon size={18} />}
+            </button>
+            {signed && auth.auth_required && (
+              <button
+                disabled={busy}
+                aria-label={t("Log out", "退出登录")}
+                onClick={() => authenticate(api.logout)}
+              >
+                <LogOut size={16} />
+                <span className="hidden md:inline">
+                  {t("Log out", "退出登录")}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+      <main>
+        {issue && <p role="alert">{error(issue)}</p>}
         {!auth ? (
           busy ? (
-            <p>Connecting…</p>
+            <p>{t("Connecting…", "连接中…")}</p>
           ) : (
-            <button onClick={() => authenticate(api.status)}>Reconnect</button>
+            <button onClick={() => authenticate(api.status)}>
+              {t("Reconnect", "重新连接")}
+            </button>
           )
-        ) : auth.auth_required && !auth.authenticated ? (
+        ) : !signed ? (
           <form
             className="panel stack max-w-md mx-auto mt-16"
             onSubmit={(e) => {
@@ -114,9 +152,9 @@ export function App() {
               void authenticate(() => api.login(token));
             }}
           >
-            <h1>Sign in</h1>
+            <h1>{t("Sign in", "登录")}</h1>
             <label>
-              Access token
+              {t("Access token", "访问令牌")}
               <input
                 type="password"
                 name="token"
@@ -126,15 +164,17 @@ export function App() {
               />
             </label>
             <button className="primary" disabled={busy}>
-              Sign in
+              {t("Sign in", "登录")}
             </button>
           </form>
+        ) : page === "jobs" ? (
+          id ? (
+            <JobDetail key={id} id={id} />
+          ) : (
+            <Jobs />
+          )
         ) : (
-          <Workspace
-            logout={
-              auth.auth_required ? () => authenticate(api.logout) : undefined
-            }
-          />
+          <Studio id={id} opencc={h?.opencc} />
         )}
       </main>
     </div>

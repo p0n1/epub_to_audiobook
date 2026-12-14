@@ -74,3 +74,13 @@ it("falls back to rate-limited polling and stops timers on unmount", async () =>
   await vi.advanceTimersByTimeAsync(10000);
   expect(load).toHaveBeenCalledTimes(2);
 });
+
+it("leaves persisted terminal logs intact without opening a stream", () => {
+  const source = vi.fn();
+  vi.stubGlobal("EventSource", source);
+  const load = vi.spyOn(api, "detail");
+  const stop = subscribe(job, vi.fn(), vi.fn(), vi.fn());
+  expect(source).not.toHaveBeenCalled();
+  expect(load).not.toHaveBeenCalled();
+  stop();
+});

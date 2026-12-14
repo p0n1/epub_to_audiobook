@@ -13,13 +13,13 @@ from fastapi import FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
-from starlette.responses import FileResponse, HTMLResponse
+from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse
 from starlette.staticfiles import StaticFiles
 
 from . import models as m
 from . import providers, streaming
 from .config import ServerConfig
-from .job_manager import JobManager, book, summary
+from .job_manager import JobManager, book
 from .security import AuthManager, SecurityMiddleware, error_response
 from .storage import open_verified_file, receive_upload
 
@@ -134,6 +134,13 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     def voices(request: Request, provider_id: str) -> m.ChoicesResponse:
         return choices(request, provider_id, "voices")
 
+    @app.get("/api/books")
+    def books(
+        limit: int = Query(30, ge=1, le=100),
+        offset: int = Query(0, ge=0, le=1000000),
+    ) -> list[m.BookSummary]:
+        return manager().recent_books(limit, offset)
+
     @app.post(
         "/api/books",
         status_code=201,
@@ -213,15 +220,15 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         limit: int = Query(50, ge=1, le=100),
         offset: int = Query(0, ge=0, le=1000000),
     ) -> list[m.JobSummary]:
-        with manager().db.read() as conn:
-            return [
-                summary(row)
-                for row in conn.execute(
-                    """SELECT jobs.*,book_id FROM jobs JOIN outputs USING(output_id)
-                WHERE jobs.deleted=0 AND (? IS NULL OR status=?) ORDER BY created_at DESC,job_id DESC LIMIT ? OFFSET ?""",
-                    (status, status, limit, offset),
-                )
-            ]
+        return manager().list_jobs(status, limit, offset)
+
+    @app.get("/api/jobs/{job_id}/logs")
+    def logs(job_id: str, download: bool = False):
+        content = manager().log_text(job_id)
+        headers = {"Cache-Control": "no-store"}
+        if download:
+            headers["Content-Disposition"] = f'attachment; filename="{job_id}.log"'
+        return PlainTextResponse(content, headers=headers)
 
     @app.get("/api/jobs/{job_id}")
     def detail(job_id: str) -> m.JobDetail:

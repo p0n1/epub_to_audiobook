@@ -1,3 +1,4 @@
+import { useI18n } from "./i18n";
 import { useState } from "react";
 import type { Inspection } from "./api/types";
 import { Check } from "./shared";
@@ -11,6 +12,7 @@ export function Chapters({
   selected: number[];
   set: (indices: number[]) => void;
 }) {
+  const { t } = useI18n();
   const [search, filter] = useState("");
   const [range, input] = useState("");
   const [error, warn] = useState(false);
@@ -34,37 +36,44 @@ export function Chapters({
   return (
     <section className="panel stack">
       <div className="row justify-between">
-        <h2>Chapters</h2>
+        <h2>{t("Chapters", "章节")}</h2>
         <span className="badge">
-          {selected.length} / {all.length} selected
+          {selected.length} / {all.length} {t("selected", "已选")}
         </span>
       </div>
       <input
         type="search"
-        aria-label="Search chapters"
-        placeholder="Search chapters"
+        aria-label={t("Search chapters", "搜索章节")}
+        placeholder={t("Search chapters", "搜索章节")}
         value={search}
         onChange={(e) => filter(e.target.value)}
       />
       <div className="row">
         <button type="button" onClick={() => set(all)}>
-          Select all
+          {t("Select all", "全选")}
         </button>
         <button type="button" onClick={() => set([])}>
-          Clear
+          {t("Clear", "清空")}
         </button>
         <input
           className="flex-1 min-w-24"
-          aria-label="Chapter range"
+          aria-label={t("Chapter range", "章节范围")}
           placeholder="1-5, 8"
           value={range}
           onChange={(e) => input(e.target.value)}
         />
         <button type="button" onClick={apply}>
-          Apply range
+          {t("Apply range", "应用范围")}
         </button>
       </div>
-      {error && <p role="alert">Enter valid chapter numbers or ranges.</p>}
+      {error && (
+        <p role="alert">
+          {t(
+            "Enter valid chapter numbers or ranges.",
+            "请输入有效的章节编号或范围。",
+          )}
+        </p>
+      )}
       <div className="scroll">
         {chapters
           .filter((c) =>
@@ -86,10 +95,12 @@ export function Chapters({
                 }
               />
               <details>
-                <summary>{c.title || "Untitled"}</summary>
+                <summary>{c.title || t("Untitled", "无标题")}</summary>
                 <p className="preview">{c.text_preview}</p>
               </details>
-              <small>{c.char_count.toLocaleString()} chars</small>
+              <small>
+                {c.char_count.toLocaleString()} {t("chars", "字")}
+              </small>
             </div>
           ))}
       </div>

@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import tempfile
 import time
@@ -6,10 +7,12 @@ import unittest
 import wave
 import zipfile
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from ebooklib import epub
 from fastapi.testclient import TestClient
 
+from audiobook_generator.server import db, worker
 from audiobook_generator.server.app import create_app
 from audiobook_generator.server.config import ServerConfig
 from audiobook_generator.tts_providers.base_tts_provider import CostEstimate
@@ -146,6 +149,170 @@ class Base(unittest.TestCase):
         self.fail(result)
 
 
+@unittest.skipUnless(os.name == "posix", "Requires process groups")
+class WorkerCleanupTests(unittest.TestCase):
+    @patch("os.killpg", side_effect=[PermissionError(), ProcessLookupError()])
+    def test_exiting_inspector_preserves_success(self, killpg):
+        def send_result():
+            sender = factory.call_args.kwargs["args"][-1]
+            sender.send_bytes(b'[200, {"ok": true}]')
+
+        with patch.object(worker.SPAWN, "Process") as factory:
+            process = factory.return_value
+            process.is_alive.return_value = False
+            process.start.side_effect = send_result
+            result = worker.supervised_inspection(Mock(inspect_timeout_seconds=1), {})
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(killpg.call_count, 2)
+        process.join.assert_any_call(0.2)
+        process.kill.assert_not_called()
+        process.close.assert_called_once()
+
+    @patch("os.killpg", side_effect=PermissionError)
+    def test_persistent_permission_failure_is_reported(self, killpg):
+        process = Mock()
+        process.is_alive.return_value = True
+        with self.assertRaises(PermissionError):
+            worker.stop_process(process)
+        self.assertEqual(killpg.call_count, 2)
+        process.kill.assert_called_once()
+        process.close.assert_called_once()
+
+
+class ApiEnrichmentTests(Base):
+    def test_recent_books(self):
+        for bid, created in [("a", 2), ("b", 2), ("c", 1), ("missing", 3)]:
+            folder = self.root / "books" / bid
+            if bid != "missing":
+                folder.mkdir()
+                (folder / "source.epub").touch()
+            metadata = dict(book_title=bid, book_author="Author", cover_url=None)
+            if bid == "b":
+                metadata["cover_url"] = "/api/books/b/cover"
+                (folder / "cover.jpg").touch()
+            self.app.state.manager.db.execute(
+                "INSERT INTO books VALUES(?,?,?,?,?)",
+                (bid, "digest", 123, json.dumps(metadata), created),
+            )
+        books = self.client.get("/api/books").json()
+        self.assertEqual([b["book_id"] for b in books], ["b", "a", "c"])
+        self.assertEqual(
+            books[0],
+            dict(
+                book_id="b",
+                book_title="b",
+                book_author="Author",
+                cover_url="/api/books/b/cover",
+                size_bytes=123,
+                created_at=2,
+            ),
+        )
+        self.assertEqual(
+            self.client.get("/api/books?limit=1&offset=1").json(), books[1:2]
+        )
+        for query in (
+            "limit=0",
+            "limit=101",
+            "offset=-1",
+            "offset=1000001",
+            "limit=1&limit=2",
+            "status=x",
+        ):
+            self.assertEqual(self.client.get("/api/books?" + query).status_code, 422)
+        self.assertEqual(self.client.post("/api/books?limit=1").status_code, 422)
+
+    @patch.dict(os.environ, OPENAI_API_KEY="sk-CANARY")
+    def test_summary_and_snapshot(self):
+        book = self.upload()
+        tts = dict(
+            id="openai",
+            options=dict(model_name="tts-1", voice_name="alloy", output_format="mp3"),
+        )
+        parse = dict(remove_urls=True)
+        info = self.client.post(
+            self.book + "/inspect", json=dict(parse=parse, tts=tts)
+        ).json()
+        job = self.submit(
+            dict(
+                book_id=self.bid,
+                output_subdir="sample",
+                parse=parse,
+                tts=tts,
+                output=dict(output_text=True),
+                worker_count=2,
+                inspection_id=info["inspection_id"],
+                chapter_indices=[1, 3],
+            )
+        )
+        detail = self.wait(job["detail_url"])
+        (listed,) = self.client.get("/api/jobs").json()
+        expected = dict(
+            book_title=book["book_title"],
+            book_author=book["book_author"],
+            cover_url=book["cover_url"],
+            output_subdir="sample",
+            tts_id="openai",
+            **tts["options"],
+            output_m4b=False,
+            total_chapters=2,
+            failed_chapters=0,
+            skipped_chapters=0,
+        )
+        for response in (job, listed, detail):
+            self.assertEqual({k: response[k] for k in expected}, expected)
+        self.assertEqual(listed["completed_chapters"], 2)
+        snapshot = detail["config"]
+        self.assertEqual(
+            set(snapshot), {"parse", "tts", "output", "worker_count", "chapter_indices"}
+        )
+        self.assertEqual(snapshot["tts"], tts)
+        self.assertTrue(snapshot["parse"]["remove_urls"])
+        self.assertTrue(snapshot["output"]["output_text"])
+        self.assertEqual(snapshot["worker_count"], 2)
+        self.assertEqual(snapshot["chapter_indices"], [1, 3])
+        self.assertNotIn("CANARY", str(detail))
+
+    def test_log_history_and_download(self):
+        self.upload()
+        job = self.submit(dict(book_id=self.bid))
+        url = job["detail_url"]
+        logs = self.wait(url)["logs"]
+        self.assertTrue(logs)
+        self.assertEqual(self.client.get(url).json()["logs"], logs)
+
+        def append_logs(conn):
+            for i in range(501):
+                db.append(
+                    conn, job["job_id"], "log", message=f"测试 {i}", chapter_idx=2
+                )
+
+        self.app.state.manager.db.write(append_logs)
+        preview = self.client.get(url).json()["logs"]
+        self.assertEqual(
+            [e["message"] for e in preview], [f"测试 {i}" for i in range(1, 501)]
+        )
+        self.assertEqual(preview[-1]["chapter_idx"], 2)
+        plain = self.client.get(url + "/logs")
+        self.assertEqual(plain.headers["content-type"], "text/plain; charset=utf-8")
+        self.assertEqual(plain.headers["cache-control"], "no-store")
+        self.assertNotIn("content-disposition", plain.headers)
+        self.assertIn(logs[0]["message"], plain.text)
+        self.assertIn("测试 0", plain.text)
+        self.assertTrue(plain.text.endswith("测试 500\n"))
+        self.assertEqual(len(plain.text.splitlines()), len(logs) + 501)
+        download = self.client.get(url + "/logs?download=true")
+        self.assertEqual(download.content, plain.content)
+        self.assertEqual(
+            download.headers["content-disposition"],
+            f'attachment; filename="{job["job_id"]}.log"',
+        )
+        for query in ("limit=1", "download=true&download=false", "download=invalid"):
+            self.assertEqual(self.client.get(url + "/logs?" + query).status_code, 422)
+        self.assertEqual(self.client.get("/api/jobs/missing/logs").status_code, 404)
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assertEqual(self.client.get(url + "/logs?download=true").status_code, 410)
+
+
 class JobTests(Base):
     def test_inspect_and_convert(self):
         self.upload()
@@ -186,6 +353,11 @@ class JobTests(Base):
         retry = self.submit({}, url=parent["detail_url"] + "/retry")
         result = self.wait(retry["detail_url"])
         self.assertEqual(result["counts"], {"completed": 1, "skipped": 2})
+        latest, original = self.client.get("/api/jobs").json()
+        self.assertTrue(original["output_m4b"])
+        self.assertEqual(original["failed_chapters"], 1)
+        self.assertEqual(latest["skipped_chapters"], 2)
+        self.assertEqual(latest["completed_chapters"], 1)
         self.assertTrue(result["book_ready"])
         self.assertEqual(
             (self.root / "calls").read_text().split(), ["1", "2", "3", "2"]

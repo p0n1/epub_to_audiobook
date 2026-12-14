@@ -63,15 +63,22 @@ def isolate(seconds):
 
 
 def stop_process(process):
-    if os.name == "posix":
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    if process.is_alive():
-        process.kill()
-    process.join()
-    process.close()
+    try:
+        if os.name == "posix":
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except PermissionError:
+                # macOS can report EPERM while the group leader is exiting.
+                # Reap it and retry so surviving descendants are still stopped.
+                process.join(0.2)
+                os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    finally:
+        if process.is_alive():
+            process.kill()
+        process.join()
+        process.close()
 
 
 def parser_for(config, general):

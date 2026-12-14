@@ -1,47 +1,42 @@
-import { useState } from "react";
+import { useI18n } from "./i18n";
+import { remember, restore, reuse } from "./preferences";
+import { useEffect, useState } from "react";
 import { BookOpen, UploadCloud, AudioLines } from "lucide-react";
 import { api, message } from "./api/client";
-import type { Provider, Upload, Book } from "./api/types";
+import type { Provider, Upload, Book, BookSummary } from "./api/types";
 import { SchemaForm, defaults, submitted } from "./SchemaForm";
-import { Parsing, Output, initialParse, initialOutput } from "./Settings";
+import { Parsing, Output, initialOutput } from "./Settings";
 import { Chapters } from "./Chapters";
-import { Confirm, Link, navigate, size, useRequest } from "./shared";
+import { Cover, Confirm, Link, navigate, size, useRequest } from "./shared";
 
 function BookCard({ book, bytes }: { book: Book; bytes?: number }) {
-  const [broken, setBroken] = useState(false);
+  const { t } = useI18n();
   return (
     <div className="row panel">
-      {book.cover_url && !broken ? (
-        <img
-          alt=""
-          className="w-16 rounded"
-          src={api.cover(book.book_id)}
-          onError={() => setBroken(true)}
-        />
-      ) : (
-        <BookOpen size={34} />
-      )}
+      <Cover book={book} />
       <div className="flex-1">
-        <h2>{book.book_title}</h2>
+        <h2>{book.book_title || t("Untitled", "无标题")}</h2>
         <small>
-          {book.book_author}
+          {book.book_author || t("Unknown author", "未知作者")}
           {bytes ? " · " + size(bytes) : ""}
         </small>
       </div>
-      <Link to="/">Change book</Link>
+      <Link to="/">{t("Change book", "更换书籍")}</Link>
     </div>
   );
 }
 export function Studio({ id, opencc }: { id?: string; opencc?: boolean }) {
+  const { t, error: describe } = useI18n();
+  const recent = useRequest(!id ? "books" : "", api.books);
   const catalog = useRequest("providers", api.providers);
-  const [upload, setUpload] = useState<Upload>();
+  const [upload, setUpload] = useState<Upload | BookSummary>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [drag, setDrag] = useState(false);
   async function accept(file?: File) {
     setDrag(false);
     if (!file || busy) return;
-    if (!/\.epub$/i.test(file.name)) return setError("Choose an EPUB file.");
+    if (!/\.epub$/i.test(file.name)) return setError("invalid_epub");
     setBusy(true);
     setError("");
     try {
@@ -58,8 +53,7 @@ export function Studio({ id, opencc }: { id?: string; opencc?: boolean }) {
   return (
     <div className="stack">
       <div>
-        <small className="eyebrow">EPUB TO AUDIOBOOK</small>
-        <h1>Conversion studio</h1>
+        <h1>{t("Conversion studio", "转换工作室")}</h1>
       </div>
       {!id && (
         <label
@@ -75,8 +69,12 @@ export function Studio({ id, opencc }: { id?: string; opencc?: boolean }) {
           }}
         >
           <UploadCloud size={38} />
-          <strong>{busy ? "Uploading…" : "Drop an EPUB here"}</strong>
-          <span className="primary">Choose file</span>
+          <strong>
+            {busy
+              ? t("Uploading…", "上传中…")
+              : t("Drop an EPUB here", "将 EPUB 拖放到这里")}
+          </strong>
+          <span className="primary">{t("Choose file", "选择文件")}</span>
           <input
             className="sr-only"
             type="file"
@@ -89,14 +87,55 @@ export function Studio({ id, opencc }: { id?: string; opencc?: boolean }) {
           />
         </label>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{describe(error)}</p>}
+      {recent.error && (
+        <p role="alert">
+          {recent.error}{" "}
+          <button onClick={recent.reload}>
+            {t("Reload books", "重新加载书籍")}
+          </button>
+        </p>
+      )}
+      {!!recent.data?.length && (
+        <section className="stack">
+          <h2>{t("Recent books", "最近上传")}</h2>
+          <div className="recent">
+            {recent.data.map((item) => (
+              <button
+                key={item.book_id}
+                disabled={busy}
+                onClick={() => {
+                  setUpload(item);
+                  navigate("/books/" + item.book_id);
+                }}
+              >
+                <Cover book={item} />
+                <span>
+                  <strong>{item.book_title || t("Untitled", "无标题")}</strong>
+                  <small>
+                    {item.book_author || t("Unknown author", "未知作者")} ·{" "}
+                    {size(item.size_bytes)}
+                  </small>
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
       {catalog.error && (
         <p role="alert">
           {catalog.error}{" "}
-          <button onClick={catalog.reload}>Reload providers</button>
+          <button onClick={catalog.reload}>
+            {t("Reload providers", "重新加载语音服务")}
+          </button>
         </p>
       )}
-      {catalog.data && (
+      {catalog.data?.providers.length === 0 && (
+        <p role="alert">
+          {t("No providers configured.", "尚未配置语音服务。")}
+        </p>
+      )}
+      {!!catalog.data?.providers.length && (
         <Editor
           providers={catalog.data.providers}
           id={id}
@@ -115,16 +154,35 @@ function Editor({
 }: {
   providers: Provider[];
   id?: string;
-  upload?: Upload;
+  upload?: Upload | BookSummary;
   opencc?: boolean;
 }) {
-  const [provider, choose] = useState(
-    () => providers.find((p) => p.available) ?? providers[0],
-  );
-  const [values, setValues] = useState(() => defaults(provider));
-  const [parse, setParse] = useState(initialParse);
-  const [output, setOutput] = useState(initialOutput);
-  const [workers, setWorkers] = useState(1);
+  const { t } = useI18n();
+  const [initial] = useState(() => restore(providers));
+  const [banner, show] = useState(initial.reused);
+  const [provider, choose] = useState(initial.provider);
+  const [values, setValues] = useState(initial.values);
+  const [parse, setParse] = useState(initial.parse);
+  const [output, setOutput] = useState(initial.output);
+  const [workers, setWorkers] = useState(initial.workers);
+  const [revision, remount] = useState(0);
+  useEffect(() => {
+    reuse();
+  }, []);
+  useEffect(() => {
+    if (provider.available) remember(provider, values, parse, output, workers);
+  }, [provider, values, parse, output, workers]);
+  function reset() {
+    const fresh = restore(providers, true);
+    choose(fresh.provider);
+    setValues(fresh.values);
+    setParse(fresh.parse);
+    setOutput(fresh.output);
+    setWorkers(1);
+    setFolder("");
+    show(false);
+    remount((n) => n + 1);
+  }
   const [submitting, setSubmitting] = useState(false);
   const [folder, setFolder] = useState("");
   const [selection, select] = useState<{ id: string; indices: number[] }>();
@@ -167,33 +225,66 @@ function Editor({
   };
   const book = upload ?? info;
   return (
-    <form onSubmit={(e) => e.preventDefault()}>
+    <form className="stack" onSubmit={(e) => e.preventDefault()}>
+      {banner && (
+        <div role="status" className="row notice justify-between">
+          {initial.matched
+            ? t(
+                "Settings reused from your job. Review before creating a new audiobook.",
+                "已沿用任务设置，请在创建有声书前核对。",
+              )
+            : t(
+                "Parsing and output settings reused. The original provider is unavailable.",
+                "已沿用解析和输出设置，原语音服务不可用。",
+              )}
+          <button type="button" onClick={() => show(false)}>
+            {t("Dismiss", "关闭")}
+          </button>
+        </div>
+      )}
       <fieldset disabled={submitting} className="studio">
         <div className="stack">
           <section className="panel stack">
-            <h2 className="row">
-              <AudioLines />
-              Narration
-            </h2>
-            <label>
-              Voice provider
-              <select
-                value={provider.id}
-                onChange={(e) => {
-                  const next = providers.find((p) => p.id === e.target.value)!;
-                  choose(next);
-                  setValues(defaults(next));
-                }}
-              >
-                {providers.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.display_name}
-                    {p.available ? "" : " · unavailable"}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="row justify-between">
+              <h2 className="row">
+                <AudioLines size={19} />
+                {t("Narration", "朗读设置")}
+              </h2>
+              <button className="quiet" type="button" onClick={reset}>
+                {t("Reset defaults", "恢复默认值")}
+              </button>
+            </div>
+            <div
+              className="providers"
+              role="group"
+              aria-label={t("Voice provider", "语音服务")}
+            >
+              {providers.map((p) => (
+                <button
+                  type="button"
+                  key={p.id}
+                  aria-pressed={provider.id === p.id}
+                  onClick={() => {
+                    if (provider !== p) {
+                      choose(p);
+                      setValues(defaults(p));
+                    }
+                  }}
+                >
+                  <span
+                    className={p.available ? "dot ready" : "dot"}
+                    title={
+                      p.available
+                        ? t("Available", "可用")
+                        : t("Unavailable", "不可用")
+                    }
+                  />
+                  {p.display_name}
+                </button>
+              ))}
+            </div>
             <SchemaForm
+              key={revision}
               provider={provider}
               values={values}
               setValues={setValues}
@@ -214,10 +305,12 @@ function Editor({
           {!id ? (
             <section className="panel stack">
               <BookOpen />
-              <h2>Chapter preview</h2>
+              <h2>{t("Chapter preview", "章节预览")}</h2>
               <p>
-                Choose a book to preview the text, select chapters and review
-                the cost before converting.
+                {t(
+                  "Choose a book to preview the text, select chapters and review the cost before converting.",
+                  "选择书籍后即可预览文本、选择章节并确认费用。",
+                )}
               </p>
             </section>
           ) : (
@@ -229,14 +322,14 @@ function Editor({
                 <p role="alert">
                   {inspection.error}{" "}
                   <button type="button" onClick={inspection.reload}>
-                    Inspect again
+                    {t("Inspect again", "重新解析")}
                   </button>
                 </p>
               ) : (
                 !info &&
                 provider.available && (
                   <p role="status">
-                    Updating inspection · previous results are stale…
+                    {t("Updating inspection…", "正在重新解析…")}
                   </p>
                 )
               )}
@@ -249,28 +342,33 @@ function Editor({
               )}
               {info && (
                 <section className="panel stack">
-                  <h2>Review conversion</h2>
+                  <h2>{t("Review conversion", "确认转换")}</h2>
                   {!indices.length ? (
-                    <p>Select chapters to continue.</p>
+                    <p>
+                      {t(
+                        "Select chapters to continue.",
+                        "请选择要转换的章节。",
+                      )}
+                    </p>
                   ) : quote.error ? (
                     <p role="alert">
                       {quote.error}{" "}
                       <button type="button" onClick={inspection.reload}>
-                        Inspect again
+                        {t("Inspect again", "重新解析")}
                       </button>
                     </p>
                   ) : quote.data ? (
                     <Confirm
                       onBusy={setSubmitting}
                       key={JSON.stringify(job)}
-                      label="Create audiobook"
+                      label={t("Create audiobook", "创建有声书")}
                       quote={quote.data}
                       send={(ack, key) =>
                         api.create({ ...job, acknowledge_cost: ack }, key)
                       }
                     />
                   ) : (
-                    <p role="status">Updating quote…</p>
+                    <p role="status">{t("Updating quote…", "正在估算费用…")}</p>
                   )}
                 </section>
               )}

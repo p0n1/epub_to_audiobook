@@ -379,6 +379,9 @@ class HttpPolicyTests(unittest.TestCase):
         for path in (
             "providers",
             "jobs",
+            "books",
+            "jobs/x/logs",
+            "jobs/x/logs?download=true",
             "jobs/x/events",
             "jobs/x/archive.zip",
             "jobs/x/artifacts/a",

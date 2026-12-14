@@ -42,7 +42,17 @@ def book(conn, bid):
     return dict(row)
 
 
-def summary(row):
+def job_summary(conn, jid):
+    row = db.job(conn, jid)
+    return summary(row, db.chapter_counts(conn, [jid])[jid])
+
+
+def summary(row, counts, config=None):
+    metadata = json.loads(row["metadata"])
+    if config is None:
+        config = json.loads(row["config"])
+    tts = config["tts"]
+    options = tts["options"]
     url = "/api/jobs/" + row["job_id"]
     return dict(
         job_id=row["job_id"],
@@ -57,6 +67,19 @@ def summary(row):
         book_ready=bool(row["book_ready"]),
         detail_url=url,
         events_url=url + "/events",
+        book_title=metadata["book_title"],
+        book_author=metadata["book_author"],
+        cover_url=metadata["cover_url"],
+        output_subdir=row["folder"],
+        tts_id=tts["id"],
+        voice_name=options.get("voice_name"),
+        model_name=options.get("model_name"),
+        output_format=options.get("output_format"),
+        output_m4b=config["output"]["output_m4b"],
+        total_chapters=sum(counts.values()),
+        completed_chapters=counts["completed"],
+        skipped_chapters=counts["skipped"],
+        failed_chapters=counts["failed"],
     )
 
 
@@ -332,7 +355,7 @@ class JobManager:
                 if replay:
                     if replay[0] != digest:
                         raise Problem(409, "idempotency_conflict")
-                    return summary(db.job(conn, replay[1]))
+                    return job_summary(conn, replay[1])
                 if (
                     conn.execute(
                         "SELECT count(*) FROM jobs WHERE status='queued'"
@@ -419,7 +442,7 @@ class JobManager:
                         (scope, key, digest, jid),
                     )
                     db.append(conn, jid, "job_status", status="queued")
-                    return summary(db.job(conn, jid))
+                    return job_summary(conn, jid)
 
                 with self.lock:
                     if parent and self.readers[oid]:
@@ -666,13 +689,66 @@ class JobManager:
                     db.transition(conn, jid, "cancelled")
                 elif status == "running":
                     db.transition(conn, jid, "cancelling")
-                return summary(db.job(conn, jid))
+                return job_summary(conn, jid)
 
             response = self.db.write(cancel)
             if jid in self.running and response["status"] == "cancelling":
                 self.running[jid][1].set()
         self.hub.notify(jid)
         return response
+
+    def recent_books(self, limit, offset):
+        result = []
+        with self.db.read() as conn:
+            for row in conn.execute(
+                """SELECT book_id,size_bytes,created_at,metadata FROM books
+                ORDER BY created_at DESC,book_id DESC"""
+            ):
+                source = self.root / "books" / row["book_id"] / "source.epub"
+                if not source.is_file():
+                    continue
+                if offset:
+                    offset -= 1
+                    continue
+                result.append(
+                    dict(
+                        book_id=row["book_id"],
+                        size_bytes=row["size_bytes"],
+                        created_at=row["created_at"],
+                        **json.loads(row["metadata"]),
+                    )
+                )
+                if len(result) == limit:
+                    break
+        return result
+
+    def list_jobs(self, status, limit, offset):
+        with self.db.read() as conn:
+            rows = conn.execute(
+                """SELECT jobs.job_id,jobs.output_id,parent_job_id,status,jobs.created_at,
+                updated_at,last_seq,book_ready,error_code,config,book_id,folder,books.metadata
+                FROM jobs JOIN outputs USING(output_id) JOIN books USING(book_id)
+                WHERE jobs.deleted=0 AND (? IS NULL OR status=?)
+                ORDER BY jobs.created_at DESC,job_id DESC LIMIT ? OFFSET ?""",
+                (status, status, limit, offset),
+            ).fetchall()
+            counts = db.chapter_counts(conn, (row["job_id"] for row in rows))
+            return [summary(row, counts[row["job_id"]]) for row in rows]
+
+    def log_text(self, jid):
+        with self.db.read() as conn:
+            db.job(conn, jid)
+            return "".join(
+                f"[{entry['seq']}] "
+                + (
+                    f"Chapter {entry['chapter_idx']}: "
+                    if entry["chapter_idx"] is not None
+                    else ""
+                )
+                + entry["message"]
+                + "\n"
+                for entry in db.job_logs(conn, jid)
+            )
 
     def detail(self, jid):
         with self.db.read() as conn:
@@ -685,13 +761,13 @@ class JobManager:
                 )
             ]
             status = row["status"]
+            config = json.loads(row["config"])
+            counts = Counter(c["status"] for c in chapters)
             phase = status
             if status == "running":
                 if all(c["status"] in ("completed", "skipped") for c in chapters):
                     phase = (
-                        "packaging"
-                        if json.loads(row["config"])["output"]["output_m4b"]
-                        else "publishing"
+                        "packaging" if config["output"]["output_m4b"] else "publishing"
                     )
                 else:
                     phase = (
@@ -700,12 +776,21 @@ class JobManager:
                         else "parsing"
                     )
             return dict(
-                **summary(row),
+                **summary(row, counts, config),
                 chapters=chapters,
                 artifacts=artifacts(conn, jid),
-                counts=dict(Counter(c["status"] for c in chapters)),
+                counts=dict(counts),
                 phase=phase,
-                output_subdir=row["folder"],
+                # Only admitted request options are stored here. Provider credentials
+                # are resolved separately in the worker.
+                config=dict(
+                    parse=config["parse"],
+                    tts=config["tts"],
+                    output=config["output"],
+                    worker_count=row["workers"],
+                    chapter_indices=json.loads(row["selection"]),
+                ),
+                logs=list(db.job_logs(conn, jid, limit=500)),
                 quote=json.loads(row["plan"])["quote"],
                 allowed_actions=["cancel"] if status in ACTIVE else ["retry", "delete"],
             )
