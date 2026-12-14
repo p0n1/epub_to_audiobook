@@ -130,6 +130,16 @@ class TestProcessUIForm(unittest.TestCase):
         form.update(overrides)
         web_ui.process_ui_form(**form)
 
+    def test_plugin_and_endpoint_selection_are_not_form_options(self):
+        with patch.dict(os.environ, {"ETA_ALLOWED_PLUGINS": "custom"}):
+            with self.assertRaisesRegex(ValueError, "Unsupported TTS provider"):
+                self.submit(selected_tts="custom")
+            self.launch.assert_not_called()
+            self.submit(selected_tts="OpenAI")
+            config, = self.launch.call_args.args
+            self.assertIsNone(config.openai_base_url)
+            self.assertIsNone(config.openai_preset)
+
     def test_piper_deployment_uses_server_settings(self):
         for deployment, expected_path, expected_image in (
             ("Local", "/opt/piper/bin/piper", None),

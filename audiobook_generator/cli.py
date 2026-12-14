@@ -1,24 +1,26 @@
 import argparse
+import sys
 from pathlib import Path
 
 from audiobook_generator.config.general_config import GeneralConfig, normalize_m4b_bitrate
 from audiobook_generator.core.audiobook_generator import AudiobookGenerator
-from audiobook_generator.tts_providers.base_tts_provider import (
-    get_supported_tts_providers,
-)
+from audiobook_generator.tts_providers.registry import get_provider_spec, get_supported_tts_providers
 from audiobook_generator.utils.log_handler import setup_logging, generate_unique_log_path
 
 
 def handle_args():
     parser = argparse.ArgumentParser(description="Convert text book to audiobook")
-    parser.add_argument("input_file", help="Path to the EPUB file")
-    parser.add_argument("output_folder", help="Path to the output folder")
+    parser.add_argument("input_file", nargs="?", help="Path to the EPUB file")
+    parser.add_argument("output_folder", nargs="?", help="Path to the output folder")
     parser.add_argument(
         "--tts",
         choices=get_supported_tts_providers(),
-        default=get_supported_tts_providers()[0],
-        help="Choose TTS provider (default: azure). azure: Azure Cognitive Services, openai: OpenAI TTS API. When using azure, environment variables MS_TTS_KEY and MS_TTS_REGION must be set. When using openai, environment variable OPENAI_API_KEY must be set.",
+        default="azure",
+        help="Choose TTS provider (default: azure).",
     )
+    parser.add_argument("--list_voices", action="store_true", help="List provider voices and exit.")
+    parser.add_argument("--openai_base_url", help="OpenAI-compatible API root including the path prefix.")
+    parser.add_argument("--openai_preset", choices=("kokoro", "localai", "chatterbox"))
     parser.add_argument(
         "--log",
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
@@ -167,9 +169,9 @@ def handle_args():
         help="The speed of the generated audio. Select a value from 0.25 to 4.0. 1.0 is the default.",
     )
 
-    openai_tts_group.add_argument(
+    parser.add_argument(
         "--instructions",
-        help="Instructions for the TTS model. Only supported for 'gpt-4o-mini-tts' model.",
+        help="Speaking style for Gemini or a supported OpenAI model.",
     )
 
     azure_edge_tts_group = parser.add_argument_group(title="azure/edge specific")
@@ -240,12 +242,28 @@ def handle_args():
     )
 
     args = parser.parse_args()
+    if not args.list_voices and not (args.input_file and args.output_folder):
+        parser.error("input_file and output_folder are required unless --list_voices is set")
     return GeneralConfig(args)
 
 
 def main(config=None, log_file=None) -> int:
     if not config:  # config passed from UI, or uses args if CLI
         config = handle_args()
+
+    if getattr(config, "list_voices", False):
+        try:
+            discover = get_provider_spec(config.tts).list_voices
+            if discover is None:
+                raise ValueError(f"{config.tts} does not support voice discovery")
+            for voice in discover(config):
+                name = voice.get("name")
+                identifier = voice["id"]
+                print(f"{identifier}  {name}" if name and name != identifier else identifier)
+            return 0
+        except Exception as exc:
+            print(f"Cannot list voices: {exc}", file=sys.stderr)
+            return 1
 
     if log_file:
         # If log_file is provided (e.g., from UI), use it directly as a Path object.

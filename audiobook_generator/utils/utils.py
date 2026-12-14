@@ -83,7 +83,8 @@ def _add_id3_text_tags(tags: ID3, audio_tags: AudioTags) -> None:
 
 
 def set_audio_tags(output_file, audio_tags: AudioTags) -> None:
-    if os.path.splitext(output_file)[1].lower() != ".mp3":
+    # Raw ADTS AAC accepts leading ID3 tags but has no Mutagen easy-tag writer.
+    if os.path.splitext(output_file)[1].lower() not in (".mp3", ".aac"):
         _set_non_mp3_tags(output_file, audio_tags)
         return
 

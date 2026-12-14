@@ -9,7 +9,6 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass
-from itertools import islice
 from typing import Callable, Optional, Sequence
 
 from audiobook_generator.book_parsers.base_book_parser import BaseBookParser, ParsedChapter, get_book_parser
@@ -18,7 +17,7 @@ from audiobook_generator.core.audio_io import FORMATS, RAW_FORMATS
 from audiobook_generator.core.audio_packager import package_m4b
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.cover_image import CoverImage
-from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider, get_tts_provider
+from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider, CostEstimate, get_tts_provider
 from audiobook_generator.utils.filename_sanitizer import ChapterPaths, make_safe_filename, plan_chapter_paths
 
 
@@ -60,8 +59,9 @@ class BookInspection:
     cover: Optional[CoverImage]
     chapters: list[ChapterInfo]
     total_chars: int
-    estimated_cost: float
+    estimated_cost: Optional[float]
     is_free: bool
+    cost_estimate: Optional[CostEstimate] = None
 
 
 @dataclass
@@ -127,7 +127,7 @@ def _plan_outputs(config, provider, chapters, book_title, author):
 
 
 def _process_chapter(
-    config: GeneralConfig, provider: BaseTTSProvider, tags: AudioTags, text: str,
+    config: GeneralConfig, provider: Optional[BaseTTSProvider], tags: AudioTags, text: str,
     cancel_event: Optional[threading.Event] = None, *, paths: Optional[ChapterPaths] = None,
 ) -> tuple[str, Optional[str]]:
     if paths is None:
@@ -177,6 +177,13 @@ def _select_indices(config: GeneralConfig, chapter_indices: Optional[Sequence[in
     return list(range(start, end + 1))
 
 
+def _close_provider(provider):
+    # Older duck-typed providers may not implement the lifecycle hook.
+    close = getattr(provider, "close", None)
+    if close is not None:
+        close()
+
+
 class ConversionService:
     """Coordinate conversion independently of the CLI.
 
@@ -195,18 +202,20 @@ class ConversionService:
         self._tts_provider_factory = tts_provider_factory
         self._on_inspection = on_inspection
 
-    def _read_book(
-        self, config: GeneralConfig
-    ) -> tuple[BaseBookParser, BaseTTSProvider, list[ParsedChapter]]:
+    @contextmanager
+    def _read_book(self, config: GeneralConfig):
         parser = self._book_parser_factory(config)
         provider = self._tts_provider_factory(config)
-        break_string = provider.get_break_string()
-        parse = getattr(parser, "get_parsed_chapters", None)
-        chapters = parse(break_string) if parse else None
-        if not isinstance(chapters, list):
-            # Older duck-typed parsers only implement the tuple interface.
-            chapters = BaseBookParser.get_parsed_chapters(parser, break_string)
-        return parser, provider, chapters
+        try:
+            break_string = provider.get_break_string()
+            parse = getattr(parser, "get_parsed_chapters", None)
+            chapters = parse(break_string) if parse else None
+            if not isinstance(chapters, list):
+                # Older duck-typed parsers only implement the tuple interface.
+                chapters = BaseBookParser.get_parsed_chapters(parser, break_string)
+            yield parser, provider, chapters
+        finally:
+            _close_provider(provider)
 
     @staticmethod
     def _inspect(
@@ -221,20 +230,27 @@ class ConversionService:
             title, text = chapter.display_title, chapter.text
             chapter_info.append(ChapterInfo(idx, title, len(text), text[:200]))
         total_chars = sum(chapter.char_count for chapter in chapter_info)
+        estimate = getattr(provider, "get_cost_estimate", lambda _: None)(total_chars)
+        if isinstance(estimate, CostEstimate):
+            amount = estimate.amount
+        else:
+            amount = provider.estimate_cost(total_chars)
+            estimate = CostEstimate("free") if provider.is_free() else CostEstimate("estimated", amount)
         return BookInspection(
             book_title=parser.get_book_title(),
             book_author=parser.get_book_author(),
             cover=parser.get_book_cover(),
             chapters=chapter_info,
             total_chars=total_chars,
-            estimated_cost=provider.estimate_cost(total_chars),
-            is_free=provider.is_free(),
+            estimated_cost=amount,
+            is_free=estimate.kind == "free",
+            cost_estimate=estimate,
         )
 
     def inspect_book(self, config: GeneralConfig) -> BookInspection:
         """Inspect all non-empty chapters without exporting text or audio."""
-        parser, provider, chapters = self._read_book(copy(config))
-        return self._inspect(parser, provider, chapters, range(1, len(chapters) + 1))
+        with self._read_book(copy(config)) as (parser, provider, chapters):
+            return self._inspect(parser, provider, chapters, range(1, len(chapters) + 1))
 
     def convert(
         self,
@@ -249,12 +265,17 @@ class ConversionService:
         if cancel_event is None:
             cancel_event = threading.Event()
 
-        parser, provider, chapters = self._read_book(config)
-        indices = _select_indices(config, chapter_indices, len(chapters))
-        inspection = self._inspect(parser, provider, chapters, indices)
-        planned, m4b_filename = _plan_outputs(
-            config, provider, chapters, inspection.book_title, inspection.book_author,
-        )
+        with self._read_book(config) as (parser, provider, chapters):
+            indices = _select_indices(config, chapter_indices, len(chapters))
+            inspection = self._inspect(parser, provider, chapters, indices)
+            planned, m4b_filename = _plan_outputs(
+                config, provider, chapters, inspection.book_title, inspection.book_author,
+            )
+            worker_template = copy(config)
+            prepare = getattr(provider, "prepare_worker_config", None)
+            if prepare is not None and not config.preview:
+                prepare(worker_template)
+
         result = ConversionResult(
             output_folder=os.fspath(config.output_folder),
             book_title=inspection.book_title,
@@ -268,7 +289,7 @@ class ConversionService:
         )
         event_lock = threading.Lock()
         completed_count = 0
-        worker = threading.local()
+        remaining = iter(indices)
 
         def emit(event_type: str, **details) -> None:
             if on_event is not None:
@@ -279,7 +300,7 @@ class ConversionService:
                     **details,
                 ))
 
-        def process(idx: int) -> None:
+        def process(idx: int, get_worker_provider) -> None:
             nonlocal completed_count
             chapter = chapters[idx - 1]
             title, text = chapter.display_title, chapter.text
@@ -291,13 +312,7 @@ class ConversionService:
             tags = AudioTags(title, result.book_author, result.book_title, idx, inspection.cover)
             output_file = error = None
             try:
-                chapter_provider = provider
-                if not config.preview:
-                    if not hasattr(worker, "provider"):
-                        worker_config = copy(config)
-                        worker_config._cancel_event = cancel_event
-                        worker.provider = self._tts_provider_factory(worker_config)
-                    chapter_provider = worker.provider
+                chapter_provider = None if config.preview else get_worker_provider()
                 event_type, output_file = _process_chapter(
                     config, chapter_provider, tags, text, cancel_event, paths=planned[idx],
                 )
@@ -345,29 +360,46 @@ class ConversionService:
                 with open(staged_path, "wb") as cover_file:
                     cover_file.write(inspection.cover.data)
 
+        def run_worker():
+            worker_provider = None
+
+            def get_worker_provider():
+                nonlocal worker_provider
+                if worker_provider is None:
+                    worker_config = copy(worker_template)
+                    worker_config._cancel_event = cancel_event
+                    worker_provider = self._tts_provider_factory(worker_config)
+                return worker_provider
+
+            try:
+                while not cancel_event.is_set():
+                    with event_lock:
+                        idx = next(remaining, None)
+                    if idx is None:
+                        break
+                    process(idx, get_worker_provider)
+            except BaseException:
+                cancel_event.set()
+                raise
+            finally:
+                if worker_provider is not None:
+                    _close_provider(worker_provider)
+
         emit("started")
         if not cancel_event.is_set():
-            executor = ThreadPoolExecutor(max_workers=max_workers)
-            remaining = iter(indices)
-            pending = set()
-            try:
-                # Keep at most one outstanding chapter per worker.
-                pending.update(executor.submit(process, idx) for idx in islice(remaining, max_workers))
-                while pending and not cancel_event.is_set():
-                    done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
-                    for future in done:
-                        future.result()
-                    if not cancel_event.is_set():
-                        pending.update(executor.submit(process, idx) for idx in islice(remaining, len(done)))
-            except KeyboardInterrupt:
-                cancel_event.set()
-            finally:
-                executor.shutdown(wait=True, cancel_futures=True)
-
-            # Surface callback errors from chapters that finished during cancellation.
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                pending = set()
+                try:
+                    for _ in range(min(max_workers, len(indices))):
+                        pending.add(executor.submit(run_worker))
+                    while pending:
+                        done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                        for future in done:
+                            future.result()
+                except KeyboardInterrupt:
+                    cancel_event.set()
             for future in pending:
-                if not future.cancelled():
-                    future.result()
+                future.result()
 
         result.completed_chapters.sort()
         result.skipped_chapters.sort()

@@ -45,6 +45,9 @@ class GeneralConfig:
         self.model_name = getattr(args, 'model_name', None)
 
         # OpenAI specific arguments
+        self.list_voices = getattr(args, "list_voices", False)
+        self.openai_base_url = getattr(args, "openai_base_url", None)
+        self.openai_preset = getattr(args, "openai_preset", None)
         self.instructions = getattr(args, 'instructions', None)
         self.speed = getattr(args, 'speed', None)
 

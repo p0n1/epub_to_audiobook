@@ -10,6 +10,7 @@ from audiobook_generator.core.conversion_service import (
     ConversionService,
     _ext_for_mime as _ext_for_mime,
     _process_chapter,
+    _close_provider,
 )
 from audiobook_generator.tts_providers.base_tts_provider import get_tts_provider
 
@@ -62,8 +63,11 @@ class AudiobookGenerator:
         try:
             _log_chapter_event(ConversionEvent("chapter_started", idx, title))
             provider = get_tts_provider(self.config)
-            tags = AudioTags(title, self.book_author, self.book_title, idx, self.cover)
-            event_type, output_file = _process_chapter(self.config, provider, tags, text)
+            try:
+                tags = AudioTags(title, self.book_author, self.book_title, idx, self.cover)
+                event_type, output_file = _process_chapter(self.config, provider, tags, text)
+            finally:
+                _close_provider(provider)
             _log_chapter_event(ConversionEvent(event_type, idx, title, output_file=output_file))
             return True
         except Exception as e:
@@ -93,7 +97,11 @@ class AudiobookGenerator:
             logger.info("Chapters count: %s.", chapter_count)
             logger.info("Converting chapters from %s to %s.", self.config.chapter_start, self.config.chapter_end)
             logger.info("Total characters in selected book chapters: %s", inspection.total_chars)
-            logger.info("Estimate book voiceover would cost you roughly: $%.2f\n", inspection.estimated_cost)
+            estimate = inspection.cost_estimate
+            amount = estimate.amount if estimate else inspection.estimated_cost
+            price = "unknown" if amount is None else f"${amount:.2f}"
+            logger.info("Estimated voiceover cost: %s%s", price,
+                        f" ({estimate.note})" if estimate and estimate.note else "")
 
             if inspection.is_free:
                 logger.info("Skipping confirmation because the TTS provider is free.")

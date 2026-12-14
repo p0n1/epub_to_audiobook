@@ -368,6 +368,8 @@ def host_ui(config):
                 fn=terminate_audiobook_generator,
                 inputs=None,
                 outputs=None)
+            gr.Markdown("**Cost warning** — Starting OpenAI or Azure synthesis may incur charges. "
+                        "Custom endpoint pricing is unknown. Conversion starts without further confirmation.")
             gr.Button("Start", variant="primary").click(
                 fn=process_ui_form,
                 inputs=[

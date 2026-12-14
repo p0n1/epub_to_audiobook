@@ -1,24 +1,28 @@
 import io
+import json
 import logging
 import math
 import os
-from httpx import URL
+from dataclasses import dataclass, field
+from ipaddress import ip_address
 
-from openai import OpenAI
+import httpx
+from openai import OpenAI, OpenAIError
 
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.utils.pauses import punctuate_paragraphs
 from audiobook_generator.utils.utils import split_text, set_audio_tags
 from audiobook_generator.core.audio_io import merge_audio_segments
-from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
+from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider, CostEstimate
+from audiobook_generator.tts_providers.registry import BUILTINS
 
 
 logger = logging.getLogger(__name__)
 
 
 def get_openai_supported_output_formats():
-    return ["mp3", "aac", "flac", "opus", "wav"]
+    return list(BUILTINS["openai"].capabilities.output_formats)
 
 def get_openai_supported_voices():
     return ["alloy", "ash", "ballad", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer", "verse"]
@@ -35,13 +39,100 @@ Pronunciation: Clear, precise: Ensures clarity, especially with key details. Foc
 Pauses: Before and after the apology to give space for processing the apology."""
 
 
-def _is_custom_base_url() -> bool:
-    base_url = os.environ.get("OPENAI_BASE_URL", "").strip()
-    if not base_url:
-        return False
-    # Use the SDK transport's hostname normalization (including IDNA).
-    url = URL(base_url)
-    return url.scheme != "https" or url.raw_host.removesuffix(b".") != b"api.openai.com" or url.port not in (None, 443)
+@dataclass(frozen=True)
+class Preset:
+    url: str
+    model: str | None = None
+    voice: str | None = None
+
+
+PRESETS = {
+    "kokoro": Preset("http://localhost:8880/v1", "tts-1", "af_bella"),
+    "localai": Preset("http://localhost:8080/v1"),
+    "chatterbox": Preset("http://localhost:8004/v1"),
+}
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    url: str
+    official: bool
+    local_preset: bool
+    key: str | None = field(repr=False)
+    discovery_key: str | None = field(repr=False)
+
+
+def resolve_endpoint(config: GeneralConfig) -> Endpoint:
+    if resolved := getattr(config, "_openai_endpoint", None):
+        return resolved
+    preset = PRESETS.get(config.openai_preset)
+    if config.openai_preset and not preset:
+        raise ValueError("Unknown OpenAI preset")
+    override = config.openai_base_url
+    env_url = os.getenv("OPENAI_BASE_URL", "").strip()
+    raw = override if override is not None else env_url or (preset.url if preset else "https://api.openai.com/v1")
+    try:
+        url = httpx.URL(raw.strip())
+    except (httpx.InvalidURL, ValueError):
+        raise ValueError("Invalid OpenAI base URL") from None
+    if url.userinfo or "@" in raw.partition("://")[2].split("/")[0]:
+        raise ValueError("Credentials in the OpenAI base URL are not allowed")
+    if url.scheme not in ("http", "https") or not url.host or url.query or url.fragment:
+        raise ValueError("Expected an HTTP(S) OpenAI base URL without query or fragment")
+    host = url.raw_host.decode("ascii").removesuffix(".")
+    official = url.scheme == "https" and host == "api.openai.com" and url.port in (None, 443)
+    try:
+        local = ip_address(host).is_loopback
+    except ValueError:
+        local = host in ("localhost", config.openai_preset)
+    local_preset = bool(preset and local)
+    compatible = os.getenv("OPENAI_COMPATIBLE_API_KEY") or None
+    if official and override is None and not preset:
+        key = os.getenv("OPENAI_API_KEY")
+    elif compatible:
+        key = compatible
+    elif local_preset:
+        key = "not-needed"
+    elif override is None and env_url and not preset:
+        # Keep the pre-preset environment pair for synthesis only.
+        key = os.getenv("OPENAI_API_KEY")
+    else:
+        key = None
+    return Endpoint(str(url).rstrip("/"), official, local_preset, key, compatible)
+
+
+def list_openai_compatible_voices(config: GeneralConfig) -> list[dict]:
+    endpoint = resolve_endpoint(config)
+    suggestions = get_openai_supported_voices()
+    if not endpoint.official:
+        headers = {}
+        if endpoint.discovery_key:
+            headers["Authorization"] = f"Bearer {endpoint.discovery_key}"
+        try:
+            with httpx.stream("GET", endpoint.url + "/audio/voices", headers=headers,
+                              timeout=10, follow_redirects=False) as response:
+                response.raise_for_status()
+                body = bytearray()
+                for block in response.iter_bytes(65536):
+                    if len(body) + len(block) > 2 * 1024 * 1024:
+                        raise ValueError("Voice response exceeds 2 MiB")
+                    body.extend(block)
+            items = json.loads(body)["voices"]
+            if not isinstance(items, list) or not items:
+                raise ValueError("Expected a non-empty voices list")
+            voices = []
+            for item in items:
+                if isinstance(item, str):
+                    item = {"id": item, "name": item}
+                if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+                    raise ValueError("Invalid voice identifier")
+                voices.append(item)
+            return voices
+        except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+            logger.warning("Voice discovery failed (%s). Showing suggestions. Use --voice_name to override.", exc)
+            if config.openai_preset == "kokoro":
+                suggestions = ["af_bella"]
+    return [{"id": name, "name": name} for name in suggestions]
 
 
 def _is_mini_tts_model(model: str) -> bool:
@@ -65,20 +156,43 @@ def get_price(model):
 
 class OpenAITTSProvider(BaseTTSProvider):
     def __init__(self, config: GeneralConfig):
-        config.model_name = config.model_name or "gpt-4o-mini-tts" # default to this model as it's the cheapest
-        config.voice_name = config.voice_name or "alloy"
-        config.speed = config.speed or 1.0
-        config.instructions = config.instructions or None
+        self.endpoint = resolve_endpoint(config)
+        preset = PRESETS.get(config.openai_preset)
+        config.model_name = config.model_name or (preset.model if preset else "gpt-4o-mini-tts")
+        config.voice_name = config.voice_name or (preset.voice if preset else "alloy")
+        config.speed = 1.0 if config.speed is None else config.speed
         config.output_format = config.output_format or "mp3"
-
-        self._custom_base_url = _is_custom_base_url()
-        self.price = 0.0 if self.is_free() else get_price(config.model_name)
+        self._client = None
         super().__init__(config)
+        if (self.endpoint.official and not self.endpoint.key
+                and config.openai_base_url is None and not preset):
+            raise OpenAIError("Set OPENAI_API_KEY for OpenAI synthesis")
 
-        self.client = OpenAI(max_retries=4)  # User should set OPENAI_API_KEY environment variable
+    def prepare_worker_config(self, config):
+        # Pin the inspected authority and credentials even if the environment changes.
+        config._openai_endpoint = self.endpoint
 
-    def __str__(self) -> str:
-        return super().__str__()
+    @property
+    def client(self):
+        if self._client is None:
+            if not self.endpoint.key:
+                raise ValueError("Set OPENAI_COMPATIBLE_API_KEY for this endpoint")
+            options = {} if self.endpoint.official else {"organization": "", "project": ""}
+            transport = httpx.Client(follow_redirects=False)
+            try:
+                self._client = OpenAI(
+                    base_url=self.endpoint.url, api_key=self.endpoint.key, max_retries=4,
+                    http_client=transport, **options,
+                )
+            except BaseException:
+                transport.close()
+                raise
+        return self._client
+
+    def close(self):
+        if self._client is not None:
+            self._client.close()
+            self._client = None
 
     def text_to_speech(self, text: str, output_file: str, audio_tags: AudioTags):
         # Reason: The max num of input tokens is 2000 for gpt-4o-mini-tts https://platform.openai.com/docs/models/gpt-4o-mini-tts. One token is ~4 chars in English but ~1 word/char in Chinese.
@@ -140,21 +254,35 @@ class OpenAITTSProvider(BaseTTSProvider):
         return self.config.output_format
 
     def validate_config(self):
+        if not self.config.model_name:
+            raise ValueError(f"{self.config.openai_preset} requires --model_name")
+        if not self.config.voice_name:
+            raise ValueError(f"{self.config.openai_preset} requires --voice_name")
         if self.config.output_format not in get_openai_supported_output_formats():
             raise ValueError(f"OpenAI: Unsupported output format: {self.config.output_format}")
         if self.config.speed < 0.25 or self.config.speed > 4.0:
             raise ValueError(f"OpenAI: Unsupported speed: {self.config.speed}")
         if (
             self.config.instructions
-            and not self.is_free()
+            and (self.endpoint.official or self.config.openai_preset)
             and not _is_mini_tts_model(self.config.model_name)
         ):
             raise ValueError("OpenAI: Instructions are only supported for 'gpt-4o-mini-tts' models")
 
     def is_free(self) -> bool:
-        return self._custom_base_url
+        return self.endpoint.local_preset
+
+    def get_cost_estimate(self, total_chars):
+        if self.is_free():
+            return CostEstimate("free", 0.0, "Local OpenAI-compatible preset")
+        if not self.endpoint.official:
+            return CostEstimate("unknown", note="Check pricing with the configured endpoint operator.")
+        model = self.config.model_name
+        price = get_price(model)
+        if not price:
+            return CostEstimate("unknown", note=f"No price available for {model}.")
+        note = "Rough estimate. Actual cost depends on audio tokens." if _is_mini_tts_model(model) else ""
+        return CostEstimate("estimated", math.ceil(total_chars / 1000) * price, note)
 
     def estimate_cost(self, total_chars):
-        if self.is_free():
-            return 0.0
-        return math.ceil(total_chars / 1000) * self.price
+        return self.get_cost_estimate(total_chars).amount

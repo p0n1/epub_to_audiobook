@@ -1,9 +1,36 @@
 import unittest
 from unittest.mock import patch
-from main import handle_args
+from main import handle_args, main
 
 
 class TestHandleArgs(unittest.TestCase):
+
+    def test_voice_listing_skips_conversion_and_logging(self):
+        with (
+            patch("sys.argv", ["program", "--tts", "gemini", "--list_voices"]),
+            patch("audiobook_generator.cli.generate_unique_log_path") as log,
+            patch("audiobook_generator.cli.setup_logging") as setup,
+            patch("audiobook_generator.cli.AudiobookGenerator") as generator,
+            patch("builtins.print") as output,
+        ):
+            self.assertEqual(main(), 0)
+            output.assert_any_call("Kore")
+            log.assert_not_called()
+            setup.assert_not_called()
+            generator.assert_not_called()
+
+    def test_compatible_listing(self):
+        with patch("sys.argv", ["program", "--tts", "openai", "--openai_preset", "kokoro",
+                                "--openai_base_url", "http://localhost/v1", "--list_voices"]):
+            config = handle_args()
+        self.assertTrue(config.list_voices)
+        self.assertIsNone(config.input_file)
+        self.assertIsNone(config.output_folder)
+        self.assertEqual(config.openai_preset, "kokoro")
+        self.assertEqual(config.openai_base_url, "http://localhost/v1")
+        config.openai_base_url = "https://user@host"
+        with patch("sys.stderr"):
+            self.assertEqual(main(config), 1)
 
     # Test azure arguments
     @patch('sys.argv', ['program', 'input_file.epub', 'output_folder', '--tts', 'azure'])
