@@ -101,7 +101,9 @@ class TestAudiobookGeneratorCoverSaving(unittest.TestCase):
     """Verify that AudiobookGenerator saves the cover image to the output folder."""
 
     def _make_config(self, output_folder):
-        config = MagicMock()
+        from audiobook_generator.config.general_config import GeneralConfig
+
+        config = GeneralConfig(None)
         config.output_folder = output_folder
         config.chapter_start = 1
         config.chapter_end = -1

@@ -9,14 +9,16 @@ from ipaddress import ip_address
 import httpx
 from openai import OpenAI, OpenAIError
 
-from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.config.general_config import GeneralConfig
-from audiobook_generator.utils.pauses import punctuate_paragraphs
-from audiobook_generator.utils.utils import split_text, set_audio_tags
 from audiobook_generator.core.audio_io import merge_audio_segments
-from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider, CostEstimate
+from audiobook_generator.core.audio_tags import AudioTags
+from audiobook_generator.tts_providers.base_tts_provider import (
+    BaseTTSProvider,
+    CostEstimate,
+)
 from audiobook_generator.tts_providers.registry import BUILTINS
-
+from audiobook_generator.utils.pauses import punctuate_paragraphs
+from audiobook_generator.utils.utils import set_audio_tags, split_text
 
 logger = logging.getLogger(__name__)
 

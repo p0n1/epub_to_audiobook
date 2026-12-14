@@ -8,7 +8,6 @@ import httpx
 from openai import APIStatusError, OpenAIError
 
 from audiobook_generator.config.general_config import GeneralConfig
-
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.tts_providers import openai_tts_provider as openai_tts
 from audiobook_generator.tts_providers.base_tts_provider import get_tts_provider
@@ -180,7 +179,7 @@ class TestOpenAiTtsProvider(unittest.TestCase):
                 if initially_cancelled:
                     cancel.set()
 
-                def cancel_during_request(**kwargs):
+                def cancel_during_request(cancel=cancel, **kwargs):
                     cancel.set()
                     return Mock(content=b"audio")
 

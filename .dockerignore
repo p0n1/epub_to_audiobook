@@ -24,7 +24,6 @@ __pycache__
 .pytest_cache
 .hypothesis
 .github
-README.md
 .vscode
 .agent/
 run.sh

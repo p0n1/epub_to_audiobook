@@ -231,3 +231,18 @@ class TestProcessUIForm(unittest.TestCase):
             self.assertEqual(handler.outputs, [ui.blocks[state["id"]]])
         form_handler, = (fn for fn in ui.fns.values() if fn.fn is web_ui.process_ui_form)
         self.assertIn(ui.blocks[state["id"]], form_handler.inputs)
+
+
+class TestCooperativeShutdown(unittest.TestCase):
+    def test_gives_worker_time_to_commit_cancellation(self):
+        from unittest.mock import Mock
+
+        process, event = Mock(), Mock()
+        process.is_alive.side_effect = [True, False]
+        with patch.object(web_ui, "running_process", process), patch.object(web_ui, "running_cancel", event):
+            web_ui.terminate_audiobook_generator()
+            event.set.assert_called_once()
+            process.join.assert_any_call(timeout=5)
+            process.terminate.assert_not_called()
+            process.close.assert_called_once()
+            self.assertIsNone(web_ui.running_process)

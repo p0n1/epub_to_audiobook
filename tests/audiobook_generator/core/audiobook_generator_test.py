@@ -24,6 +24,15 @@ class TestAudiobookGenerator(unittest.TestCase):
         ))
         self.generator = generator.AudiobookGenerator(self.config)
 
+    def assert_failed_manifest_only(self):
+        import json
+
+        folder = Path(self.output_folder)
+        self.assertEqual({p.name for p in folder.iterdir()}, {".eta.lock", ".eta_manifest.json"})
+        manifest = json.loads((folder / ".eta_manifest.json").read_bytes())
+        self.assertEqual(manifest["status"], "failed")
+        self.assertFalse(manifest["book_ready"])
+
     def test_skip_existing_only_skips_chapters_with_audio_files(self):
         chapter = (1, "Chapter", "Chapter text.")
         filename = make_safe_filename("Chapter", 1, self.output_folder, ".mp3", collision_check=False)
@@ -48,7 +57,7 @@ class TestAudiobookGenerator(unittest.TestCase):
             provider.text_to_speech.side_effect = failed_export
             with self.assertLogs(generator.__name__, level="ERROR"):
                 self.assertFalse(self.generator.process_chapter(*chapter))
-            self.assertEqual(list(Path(self.output_folder).iterdir()), [])
+            self.assert_failed_manifest_only()
 
             output_file.touch()
             provider.text_to_speech.side_effect = lambda text, path, tags: Path(path).write_bytes(b"complete")
@@ -145,7 +154,7 @@ class TestAudiobookGenerator(unittest.TestCase):
         provider.text_to_speech.side_effect = OSError("export failed")
         with self.assertLogs(generator.__name__, level="ERROR"):
             self.assertEqual(self.generator.run(), 1)
-        self.assertEqual(list(Path(self.output_folder).iterdir()), [])
+        self.assert_failed_manifest_only()
 
     def test_partial_failure_returns_two(self):
         provider = self.mock_conversion_dependencies().return_value

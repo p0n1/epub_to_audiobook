@@ -24,10 +24,74 @@ jobs:
       - name: Validate pyproject.toml
         run: python -c "import tomllib; tomllib.load(open('pyproject.toml', 'rb'))"
       - name: Install dependencies
-        run: python -m pip install -r requirements.txt ruff
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install ruff
       - name: Ensure FFmpeg is available
         run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - name: Run unit tests
         run: python -m unittest discover -s tests -p "*test*.py" -t .
-      - name: Check for Python errors
-        run: ruff check --select E9,F63,F7,F82 audiobook_generator tests main.py main_ui.py
+      - name: Run Ruff
+        run: ruff check audiobook_generator tests main.py main_ui.py
+
+  packaging:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.21"
+      - name: Check locked dependencies and requirements export
+        run: |
+          uv lock --check
+          uv export --locked --extra ui --no-dev --no-emit-project -o /tmp/req.txt
+          # uv includes the destination in its generated command header.
+          sed -i 's|^#    \(uv export .*\)/tmp/req.txt$|#    \1requirements.txt|' /tmp/req.txt
+          diff -u requirements.txt /tmp/req.txt
+      - name: Build wheel
+        run: python -m pip wheel --no-deps . -w /tmp/wheels
+      - name: Smoke test isolated wheel installs outside the checkout
+        working-directory: /tmp
+        env:
+          GRADIO_ANALYTICS_ENABLED: "False"
+        run: |
+          wheel=$(realpath wheels/*.whl)
+          python -m venv base
+          base/bin/python -m pip install "$wheel"
+          base/bin/epub-to-audiobook --help
+          base/bin/python -c "import sys, audiobook_generator.cli; assert 'pydub' not in sys.modules"
+          python -m venv zh
+          zh/bin/python -m pip install "$wheel[zh]"
+          zh/bin/python -c "from opencc import OpenCC; assert OpenCC('t2s').convert('書') == '书'; assert OpenCC('s2t').convert('书') == '書'"
+          python -m venv ui
+          ui/bin/python -m pip install "$wheel[ui]"
+          ui/bin/epub-to-audiobook-ui --help
+          ui/bin/python -c "import audiobook_generator.ui.web_ui"
+
+  container:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check non-root writes and atomic replacement
+        run: |
+          docker build -t eta-smoke .
+          docker run --rm eta-smoke epub-to-audiobook --help
+          for user in 1000:1000 99:100; do
+            data=$(mktemp -d)
+            sudo chown "$user" "$data"
+            docker run --rm --user "$user" -v "$data:/app" eta-smoke python -c '
+          from pathlib import Path
+          from tempfile import gettempdir
+          for folder in (Path("/app/logs"), Path("/app/output"), Path.home() / ".cache", Path(gettempdir())):
+              folder.mkdir(exist_ok=True)
+              target = folder / "eta-test"
+              target.write_bytes(b"old")
+              staged = folder / "staging"
+              staged.write_bytes(b"new")
+              staged.replace(target)
+              assert target.read_bytes() == b"new"
+          '
+          done

@@ -2,12 +2,13 @@
 
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from importlib import import_module, metadata
-from typing import Callable, Optional
 
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_io import FORMATS
+
 from .base_tts_provider import BaseTTSProvider
 
 PLUGIN_GROUP = "epub_to_audiobook.tts_providers"
@@ -28,7 +29,7 @@ class ProviderSpec:
     factory: Callable[[GeneralConfig], BaseTTSProvider]
     capabilities: ProviderCapabilities
     options_schema: dict
-    list_voices: Optional[Callable[[GeneralConfig], list[dict]]] = None
+    list_voices: Callable[[GeneralConfig], list[dict]] | None = None
     is_builtin: bool = True
 
 

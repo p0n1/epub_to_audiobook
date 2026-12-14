@@ -88,7 +88,7 @@ class TestAudioIO(unittest.TestCase):
     def test_invalid_decoded_pcm_preserves_destination(self):
         self.output.write_bytes(b"previous")
         for payload, error in ((b"", RuntimeError), (b"ab", ValueError)):
-            def decode(command, cancel_event):
+            def decode(command, cancel_event, payload=payload):
                 Path(command[-1]).write_bytes(payload)
 
             with patch.object(audio_io, "run_ffmpeg", decode), self.assertRaises(error):

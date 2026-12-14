@@ -6,10 +6,9 @@ import shutil
 import tempfile
 from bisect import bisect_right
 from pathlib import Path
-from typing import List
 
 import mutagen
-from mutagen.id3 import APIC, ID3, ID3NoHeaderError, TALB, TIT2, TPE1, TRCK
+from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1, TRCK, ID3NoHeaderError
 from mutagen.wave import WAVE
 from sentencex import segment
 
@@ -20,7 +19,7 @@ from audiobook_generator.utils.pauses import BREAK_MARKER
 logger = logging.getLogger(__name__)
 
 
-def split_text(text: str, max_chars: int, language: str | None) -> List[str]:
+def split_text(text: str, max_chars: int, language: str | None) -> list[str]:
     """Slice the original text so sentence segmentation cannot alter prose."""
     if max_chars <= 0:
         raise ValueError("max_chars must be positive")
@@ -70,7 +69,7 @@ def split_text(text: str, max_chars: int, language: str | None) -> List[str]:
     return chunks
 
 
-def split_long_sentence(sentence: str, max_chars: int) -> List[str]:
+def split_long_sentence(sentence: str, max_chars: int) -> list[str]:
     """Compatibility wrapper for callers splitting a single long sentence."""
     return split_text(sentence, max_chars, None)
 
@@ -173,8 +172,8 @@ def save_segment_tmp(segment: io.BytesIO, output_format: str, prefix: str = None
     return tmp_file.name
 
 
-def merge_audio_segments(audio_segments: List[io.BytesIO], output_file: str, output_format: str,
-                         chunk_ids: List[str], use_pydub_merge: bool) -> None:
+def merge_audio_segments(audio_segments: list[io.BytesIO], output_file: str, output_format: str,
+                         chunk_ids: list[str], use_pydub_merge: bool) -> None:
     """Keep the legacy merge flag as an alias for forced FFmpeg decoding."""
     audio_io.merge_audio_segments(audio_segments, output_file, output_format, chunk_ids,
                                   force_decode_merge=use_pydub_merge)

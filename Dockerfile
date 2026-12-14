@@ -24,15 +24,15 @@ COPY requirements.txt ./
 # Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Add the rest of the application code
-COPY . .
-
-# Set the working directory to /app
-WORKDIR /app
-
-# Copy and configure the entrypoint script
+COPY pyproject.toml LICENSE README.md main.py main_ui.py ./
+COPY audiobook_generator/ ./audiobook_generator/
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN pip install --no-cache-dir --no-deps . && \
+    useradd --create-home --uid 1000 appuser && \
+    install -d -o appuser -g appuser /app /app/logs /home/appuser/.cache && \
+    chmod -R a+rX /app_src && chmod 755 /entrypoint.sh
 
-# Set the entrypoint script as the default command
+ENV HOME=/home/appuser
+WORKDIR /app
+USER appuser
 ENTRYPOINT ["/entrypoint.sh"]

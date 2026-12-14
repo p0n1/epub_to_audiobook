@@ -6,13 +6,13 @@ import logging
 import os
 import shutil
 import subprocess
+from collections.abc import Sequence
 from contextlib import contextmanager, suppress
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Event
 from time import monotonic
-from typing import Optional, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -71,13 +71,13 @@ def _run(command, cancel_event, timeout, stdout=None):
                     process.wait()
 
 
-def run_ffmpeg(command: Sequence[str], cancel_event: Optional[Event] = None,
-               timeout: Optional[float] = None) -> bool:
+def run_ffmpeg(command: Sequence[str], cancel_event: Event | None = None,
+               timeout: float | None = None) -> bool:
     """Capture diagnostics on disk so waiting never blocks on a full pipe."""
     return _run(command, cancel_event, FFMPEG_TIMEOUT if timeout is None else timeout)
 
 
-def probe_audio_stream(file_path: str, cancel_event: Optional[Event] = None, timeout: float = 60.0) -> dict:
+def probe_audio_stream(file_path: str, cancel_event: Event | None = None, timeout: float = 60.0) -> dict:
     """Read stream compatibility fields and container duration (which may include padding)."""
     command = [
         "ffprobe", "-v", "error", "-select_streams", "a:0", "-read_intervals", "%+#1",
@@ -136,14 +136,14 @@ def _decode_command(source, destination, rate, channels, fmt="s16le", stream=Non
 
 
 def decode_audio_to_pcm_file(src_path: str, dst_pcm_path: str, sample_rate: int = 24000,
-                             channels: int = 1, cancel_event: Optional[Event] = None) -> int:
+                             channels: int = 1, cancel_event: Event | None = None) -> int:
     with stage_atomic_output(dst_pcm_path) as staged:
         run_ffmpeg(_decode_command(src_path, staged, sample_rate, channels), cancel_event)
         return _pcm_size(staged, channels)
 
 
 async def async_decode_audio_to_pcm_file(src_path: str, dst_pcm_path: str, sample_rate: int = 24000,
-                                         channels: int = 1, cancel_event: Optional[Event] = None,
+                                         channels: int = 1, cancel_event: Event | None = None,
                                          timeout: float = FFMPEG_TIMEOUT) -> int:
     check_cancelled(cancel_event)
     with stage_atomic_output(dst_pcm_path) as staged, TemporaryFile() as errors:
@@ -167,7 +167,7 @@ async def async_decode_audio_to_pcm_file(src_path: str, dst_pcm_path: str, sampl
                     process.terminate()
                 try:
                     await asyncio.wait_for(process.wait(), 1)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     with suppress(ProcessLookupError):
                         process.kill()
                     await process.wait()
@@ -189,8 +189,8 @@ def pcm_input(path, rate, channels, fmt="s16le"):
 
 
 def export_pcm_file_to_audio(pcm_path: str, output_path: str, output_format: str, sample_rate: int = 24000,
-                             sample_width: int = 2, channels: int = 1, bitrate: Optional[str] = None,
-                             cancel_event: Optional[Event] = None) -> None:
+                             sample_width: int = 2, channels: int = 1, bitrate: str | None = None,
+                             cancel_event: Event | None = None) -> None:
     if sample_width != 2:
         raise ValueError("Only 16-bit PCM (sample width 2) is supported")
     _pcm_size(pcm_path, channels)
@@ -198,7 +198,7 @@ def export_pcm_file_to_audio(pcm_path: str, output_path: str, output_format: str
 
 
 def transcode_audio_file(src_path: str, output_path: str, output_format: str,
-                         bitrate: Optional[str] = None, cancel_event: Optional[Event] = None) -> None:
+                         bitrate: str | None = None, cancel_event: Event | None = None) -> None:
     _encode(["-i", str(Path(src_path).absolute())], output_path, output_format, bitrate, cancel_event)
 
 
@@ -262,7 +262,7 @@ def _merge_containers(files, staged, output_format, force_decode_merge, cancel_e
     bits = max(int(s.get("bits_per_raw_sample") or s.get("bits_per_sample") or 0) for s in streams)
     width = 4 if bits > 16 else 2
     pcm = staged.parent / "combined.pcm"
-    decode_chapters(zip(files, streams), pcm, rate, channels, cancel_event, width)
+    decode_chapters(zip(files, streams, strict=True), pcm, rate, channels, cancel_event, width)
     codec = None
     if output_format == "wav" and bits > 16:
         codec = "pcm_s24le" if bits <= 24 else "pcm_s32le"

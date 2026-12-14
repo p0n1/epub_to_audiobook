@@ -220,6 +220,7 @@ class GeminiExportTests(unittest.TestCase):
     @patch.object(requests.Session, "post")
     def test_real_encoding_and_aac_tags(self, post):
         from mutagen.id3 import ID3
+
         from audiobook_generator.core.audio_tags import AudioTags
 
         wav = wav_tone(12000, 440, 24000).getvalue()

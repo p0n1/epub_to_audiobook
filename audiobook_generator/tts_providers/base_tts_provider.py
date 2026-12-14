@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import List, Literal, Optional
+from typing import Literal
 
 from audiobook_generator.config.general_config import GeneralConfig
 
@@ -13,7 +13,7 @@ TTS_GEMINI = "gemini"
 @dataclass(frozen=True)
 class CostEstimate:
     kind: Literal["free", "estimated", "unknown"]
-    amount: Optional[float] = None
+    amount: float | None = None
     note: str = ""
 
     def __post_init__(self):
@@ -67,7 +67,7 @@ class BaseTTSProvider:  # Base interface for TTS providers
 
 
 # Common support methods for all TTS providers
-def get_supported_tts_providers() -> List[str]:
+def get_supported_tts_providers() -> list[str]:
     from .registry import get_supported_tts_providers as supported
     return supported()
 

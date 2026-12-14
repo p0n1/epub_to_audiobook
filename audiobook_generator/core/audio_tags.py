@@ -1,5 +1,4 @@
 import dataclasses
-from typing import Optional
 
 from audiobook_generator.core.cover_image import CoverImage
 
@@ -10,4 +9,4 @@ class AudioTags:
     author: str      # for TPE1
     book_title: str  # for TALB
     idx: int         # for TRCK
-    cover: Optional[CoverImage] = None  # for APIC
+    cover: CoverImage | None = None  # for APIC

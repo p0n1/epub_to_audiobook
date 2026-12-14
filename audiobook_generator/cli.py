@@ -2,10 +2,19 @@ import argparse
 import sys
 from pathlib import Path
 
-from audiobook_generator.config.general_config import GeneralConfig, normalize_m4b_bitrate
+from audiobook_generator.config.general_config import (
+    GeneralConfig,
+    normalize_m4b_bitrate,
+)
 from audiobook_generator.core.audiobook_generator import AudiobookGenerator
-from audiobook_generator.tts_providers.registry import get_provider_spec, get_supported_tts_providers
-from audiobook_generator.utils.log_handler import setup_logging, generate_unique_log_path
+from audiobook_generator.tts_providers.registry import (
+    get_provider_spec,
+    get_supported_tts_providers,
+)
+from audiobook_generator.utils.log_handler import (
+    generate_unique_log_path,
+    setup_logging,
+)
 
 
 def handle_args():
@@ -40,7 +49,7 @@ def handle_args():
     parser.add_argument(
         "--skip_existing",
         action="store_true",
-        help="Skip audio generation for chapters that already have an output audio file.",
+        help="Reuse matching audio after manifest validation. Legacy files are unverified.",
     )
     parser.add_argument(
         "--language",
@@ -192,6 +201,7 @@ def handle_args():
 
     azure_edge_tts_group.add_argument(
         "--break_duration",
+        type=int,
         default="1250",
         help="Break duration in milliseconds for the different paragraphs or sections (default: 1250, means 1.25 s). Valid values range from 0 to 5000 milliseconds for Azure TTS.",
     )
@@ -215,6 +225,7 @@ def handle_args():
     )
     piper_tts_group.add_argument(
         "--piper_speaker",
+        type=int,
         default=0,
         help="Piper speaker id, used for multi-speaker models",
     )
@@ -232,11 +243,13 @@ def handle_args():
     )
     piper_tts_group.add_argument(
         "--piper_sentence_silence",
+        type=float,
         default=0.2,
         help="Seconds of silence after each sentence",
     )
     piper_tts_group.add_argument(
         "--piper_length_scale",
+        type=float,
         default=1.0,
         help="Phoneme length, a.k.a. speaking rate",
     )
@@ -247,7 +260,7 @@ def handle_args():
     return GeneralConfig(args)
 
 
-def main(config=None, log_file=None) -> int:
+def main(config=None, log_file=None, cancel_event=None) -> int:
     if not config:  # config passed from UI, or uses args if CLI
         config = handle_args()
 
@@ -279,4 +292,5 @@ def main(config=None, log_file=None) -> int:
 
     setup_logging(config.log, str(effective_log_file))
 
-    return AudiobookGenerator(config).run()
+    generator = AudiobookGenerator(config)
+    return generator.run() if cancel_event is None else generator.run(cancel_event)

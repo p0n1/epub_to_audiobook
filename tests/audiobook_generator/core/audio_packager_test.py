@@ -198,7 +198,7 @@ class TestAudioPackagerRoundTrip(unittest.TestCase):
         chapters = info["chapters"]
         self.assertEqual(len(chapters), len(self.chapters))
         start_ms = 0
-        for chapter, (_, expected_title, source) in zip(chapters, self.chapters):
+        for chapter, (_, expected_title, _) in zip(chapters, self.chapters, strict=True):
             duration_ms = 300 if start_ms == 0 else 500
             time_base = Fraction(chapter["time_base"])
             self.assertEqual(chapter["tags"]["title"], expected_title)

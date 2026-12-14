@@ -8,7 +8,11 @@ from unittest.mock import Mock, patch
 from audiobook_generator.book_parsers.base_book_parser import BaseBookParser
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_tags import AudioTags
-from audiobook_generator.core.conversion_service import ChapterInfo, ConversionEvent, ConversionService
+from audiobook_generator.core.conversion_service import (
+    ChapterInfo,
+    ConversionEvent,
+    ConversionService,
+)
 from audiobook_generator.core.cover_image import CoverImage
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.utils.filename_sanitizer import make_safe_filename
@@ -269,7 +273,7 @@ class TestConversionService(unittest.TestCase):
         cancel = threading.Event()
         self.output.mkdir()
         self.chapter_path(2).write_bytes(b"existing audio")
-        expected_path = str(self.output / "The_Book.m4b")
+        expected_path = str(self.output / "The_Book_chapters_1-2_49a64717.m4b")
         self.config.m4b_bitrate = "96k"
         package.return_value = expected_path
 
@@ -330,7 +334,8 @@ class TestConversionService(unittest.TestCase):
         events = []
 
         def create_worker_provider(worker_config):
-            if worker_config is self.config:
+            self.assertIsNot(worker_config, self.config)
+            if not hasattr(worker_config, "_cancel_event"):
                 return self.metadata_provider
             self.assertIs(worker_config._cancel_event, cancel)
             return self.worker_provider
@@ -512,6 +517,7 @@ class TestConversionService(unittest.TestCase):
     @patch("audiobook_generator.core.conversion_service.package_m4b")
     def test_display_title_flows_to_metadata_and_legacy_name_to_both_outputs(self, package):
         from ebooklib import epub
+
         from audiobook_generator.book_parsers.epub_book_parser import EpubBookParser
 
         title = "Chapter 1: The Beginning"
@@ -574,3 +580,20 @@ class TestConversionService(unittest.TestCase):
         self.assertEqual(result.completed_chapters, [1])
         self.assertEqual(old.read_bytes(), b"unrelated")
         self.assertEqual(self.chapter_path(1).read_text(), self.chapters[0][1])
+
+    def test_provider_defaults_and_runtime_state_are_private(self):
+        def factory(config):
+            self.assertIsNot(config, self.config)
+            if hasattr(config, "_cancel_event"):
+                self.assertEqual(config.voice_name, "resolved")
+                return self.worker_provider
+            config.voice_name = "resolved"
+            config.client = object()
+            return self.metadata_provider
+
+        before = vars(self.config).copy()
+        self.provider_factory.side_effect = factory
+        result = self.service.convert(self.config)
+        self.assertEqual(vars(self.config), before)
+        self.assertFalse(result.book_ready)
+        self.assertTrue(Path(result.manifest_path).is_file())

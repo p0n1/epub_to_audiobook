@@ -4,17 +4,17 @@ import logging
 import math
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from time import sleep
 
 import requests
 
-from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.config.general_config import GeneralConfig
-from audiobook_generator.utils.pauses import synthesis_text
-from audiobook_generator.utils.utils import split_text, set_audio_tags
 from audiobook_generator.core.audio_io import RAW_FORMATS, merge_audio_segments
+from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
+from audiobook_generator.utils.pauses import synthesis_text
+from audiobook_generator.utils.utils import set_audio_tags, split_text
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +72,7 @@ class AzureTTSProvider(BaseTTSProvider):
         self.price = 0.016
         # access token and expiry time
         self.access_token = None
-        self.token_expiry_time = datetime.now(timezone.utc)
+        self.token_expiry_time = datetime.now(UTC)
         super().__init__(config)
 
         subscription_key = os.environ.get("MS_TTS_KEY")
@@ -96,15 +96,15 @@ class AzureTTSProvider(BaseTTSProvider):
         )
 
     def is_access_token_expired(self) -> bool:
-        return self.access_token is None or datetime.now(timezone.utc) >= self.token_expiry_time
+        return self.access_token is None or datetime.now(UTC) >= self.token_expiry_time
 
     def auto_renew_access_token(self) -> str:
         if self.access_token is None or self.is_access_token_expired():
             logger.info(
-                f"azure tts access_token doesn't exist or is expired, getting new one"
+                "azure tts access_token doesn't exist or is expired, getting new one"
             )
             self.access_token = self.get_access_token()
-            self.token_expiry_time = datetime.now(timezone.utc) + timedelta(minutes=9, seconds=1)
+            self.token_expiry_time = datetime.now(UTC) + timedelta(minutes=9, seconds=1)
         return self.access_token
 
     def get_access_token(self) -> str:
@@ -228,7 +228,7 @@ class AzureTTSProvider(BaseTTSProvider):
                     if (e.response is not None and e.response.status_code == 401
                             and cached_token is not None and token == cached_token):
                         if self.access_token == token:
-                            self.token_expiry_time = datetime.now(timezone.utc)
+                            self.token_expiry_time = datetime.now(UTC)
                         cached_token = None
                         if retry < MAX_RETRIES - 1:
                             continue

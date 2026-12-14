@@ -389,7 +389,7 @@ class TestPiperTtsProvider(unittest.TestCase):
             ):
                 cancel = self.config._cancel_event = Event()
 
-                async def stall():
+                async def stall(cancel=cancel, cancel_read=cancel_read):
                     if cancel_read:
                         cancel.set()
                     await asyncio.sleep(3600)

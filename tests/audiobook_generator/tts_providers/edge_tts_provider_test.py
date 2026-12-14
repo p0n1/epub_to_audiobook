@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from itertools import pairwise
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -227,7 +228,7 @@ class TestEdgeTtsProvider(unittest.TestCase):
             (b"invalid", 0, "decoded empty audio"),
         ):
             with self.subTest(message=message):
-                async def stream():
+                async def stream(payload=payload):
                     yield {"type": "audio", "data": payload}
 
                 with (
@@ -288,7 +289,7 @@ class TestEdgeTtsProvider(unittest.TestCase):
             samples = memoryview(pcm.read_bytes()).cast("h")
             self.assertLess(max(map(abs, samples[4100:5500])), 20)
             for part, frequency in ((samples[:3600], 440), (samples[6000:], 880)):
-                cycles = sum(a < 0 <= b for a, b in zip(part, part[1:]))
+                cycles = sum(a < 0 <= b for a, b in pairwise(part))
                 self.assertAlmostEqual(cycles, len(part) * frequency / 24000, delta=2)
 
     def test_cancelling_decode_reaps_child_and_discards_partial_output(self):

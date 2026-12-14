@@ -13,12 +13,12 @@ from edge_tts import list_voices
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core import audio_io
 from audiobook_generator.core.audio_tags import AudioTags
+from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.utils.pauses import synthesis_text
 from audiobook_generator.utils.utils import (
     set_audio_tags,
     split_text,
 )
-from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 
 logger = logging.getLogger(__name__)
 

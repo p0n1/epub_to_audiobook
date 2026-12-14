@@ -8,7 +8,6 @@ from types import ModuleType
 from unittest.mock import MagicMock, Mock, patch
 
 import ebooklib
-
 from ebooklib import epub
 
 from audiobook_generator.book_parsers.base_book_parser import get_book_parser
@@ -434,7 +433,7 @@ class TestEpubParserRegressions(unittest.TestCase):
                 self.config.zh_convert = mode
                 converter = module.OpenCC.return_value
                 converter.reset_mock()
-                converter.convert.side_effect = lambda text: text.replace(source, expected)
+                converter.convert.side_effect = lambda text, source=source, expected=expected: text.replace(source, expected)
                 with patch.dict("sys.modules", {"opencc": module}):
                     self.assertEqual(
                         self.parser.get_chapters(" "),
@@ -473,7 +472,7 @@ class TestEpubParserRegressions(unittest.TestCase):
             replacements = Path(directory) / "replacements.txt"
             replacements.write_bytes(
                 "# comentário==ignored\r\n==ignored\r\nOlá==你好==世界\r\nremove ==\r\nfim==terminou"
-                .encode("utf-8")
+                .encode()
             )
             self.config.search_and_replace_file = replacements
             _, text = self.parser.get_chapters(" ")[0]

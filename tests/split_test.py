@@ -1,5 +1,6 @@
-import unittest
 import logging
+import unittest
+
 from audiobook_generator.utils.utils import split_text
 
 # Configure logging to display logs during test execution
@@ -13,7 +14,7 @@ class TestSplitText(unittest.TestCase):
     def test_input_file(self):
         """Test input file."""
         input_file = "tests/long_text.txt"
-        with open(input_file, "r") as f:
+        with open(input_file) as f:
             text = f.read()
         
         max_chars = 400

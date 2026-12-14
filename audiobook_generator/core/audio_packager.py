@@ -2,10 +2,10 @@
 
 import logging
 import subprocess
+from collections.abc import Sequence
 from fractions import Fraction
 from pathlib import Path
 from threading import Event
-from typing import Optional, Sequence
 
 from audiobook_generator.config.general_config import normalize_m4b_bitrate
 from audiobook_generator.core import audio_io
@@ -85,10 +85,10 @@ def package_m4b(
     output_path: str,
     book_title: str,
     book_author: str,
-    cover_path: Optional[str] = None,
-    cancel_event: Optional[Event] = None,
+    cover_path: str | None = None,
+    cancel_event: Event | None = None,
     bitrate: str = "64k",
-) -> Optional[str]:
+) -> str | None:
     """Package chapters in index order and publish atomically, or return None if cancelled."""
     try:
         audio_io.check_cancelled(cancel_event)
@@ -124,7 +124,7 @@ def _encode_book(chapters, staged, book_title, book_author, cover_path, cancel_e
     rate, channels = parameters.pop() if len(parameters) == 1 else (44100, 2)
     pcm = staged.parent / "book.pcm"
     frames = audio_io.decode_chapters(sources, pcm, rate, channels, cancel_event)
-    durations = [(name, Fraction(count * 1000, rate)) for name, count in zip(names, frames)]
+    durations = [(name, Fraction(count * 1000, rate)) for name, count in zip(names, frames, strict=True)]
     metadata_options = []
 
     def metadata_value(value: str, *keys: str, specifier: str = "") -> str:

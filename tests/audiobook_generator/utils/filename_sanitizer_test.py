@@ -2,7 +2,11 @@ import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from audiobook_generator.utils.filename_sanitizer import make_safe_filename, plan_chapter_paths, render_filename_template
+from audiobook_generator.utils.filename_sanitizer import (
+    make_safe_filename,
+    plan_chapter_paths,
+    render_filename_template,
+)
 
 
 class TestFilenameSanitizer(unittest.TestCase):
@@ -53,6 +57,7 @@ class TestFilenameTemplates(unittest.TestCase):
 
     def test_template_truncates_on_utf8_boundary_for_both_paths(self):
         from pathlib import Path
+
         from audiobook_generator.book_parsers.base_book_parser import ParsedChapter
         chapter = ParsedChapter(1, "章" * 100, "old", "Text")
         with patch("audiobook_generator.utils.filename_sanitizer._detect_name_max", return_value=64):

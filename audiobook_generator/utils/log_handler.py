@@ -1,7 +1,8 @@
-import logging
 import datetime
+import logging
 from pathlib import Path
 from uuid import uuid4
+
 
 def get_formatter(is_worker):
     if is_worker:

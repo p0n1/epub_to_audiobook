@@ -12,7 +12,10 @@ from audiobook_generator.core.audiobook_generator import AudiobookGenerator
 from audiobook_generator.core.conversion_service import ConversionService
 from audiobook_generator.tts_providers import registry
 from audiobook_generator.tts_providers.base_tts_provider import (
-    BaseTTSProvider, CostEstimate, get_supported_tts_providers, get_tts_provider,
+    BaseTTSProvider,
+    CostEstimate,
+    get_supported_tts_providers,
+    get_tts_provider,
 )
 
 
@@ -132,7 +135,7 @@ class LifecycleTests(unittest.TestCase):
             cancel = threading.Event()
             barrier = threading.Barrier(2, timeout=5)
 
-            def factory(config):
+            def factory(config, barrier=barrier, mode=mode, cancel=cancel):
                 provider = self.provider(config)
 
                 def speak(text, path, tags):

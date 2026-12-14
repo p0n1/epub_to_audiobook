@@ -1,17 +1,26 @@
 import logging
 import threading
+from copy import copy
 
-from audiobook_generator.book_parsers.base_book_parser import get_book_parser
+from audiobook_generator.book_parsers.base_book_parser import (
+    ParsedChapter,
+    get_book_parser,
+)
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.conversion_service import (
     BookInspection,
     ConversionEvent,
+    ConversionResult,
     ConversionService,
-    _ext_for_mime as _ext_for_mime,
-    _process_chapter,
     _close_provider,
+    _plan_outputs,
+    _process_chapter,
 )
+from audiobook_generator.core.conversion_service import (
+    _ext_for_mime as _ext_for_mime,
+)
+from audiobook_generator.core.job_manifest import JobManifest, input_hashes
 from audiobook_generator.tts_providers.base_tts_provider import get_tts_provider
 
 logger = logging.getLogger(__name__)
@@ -27,7 +36,7 @@ def confirm_conversion():
 
 def get_total_chars(chapters):
     total_characters = 0
-    for title, text in chapters:
+    for _title, text in chapters:
         total_characters += len(text)
     return total_characters
 
@@ -62,10 +71,27 @@ class AudiobookGenerator:
         """Process a single chapter: write text (if needed) and convert to audio."""
         try:
             _log_chapter_event(ConversionEvent("chapter_started", idx, title))
-            provider = get_tts_provider(self.config)
+            config = copy(self.config)
+            provider = get_tts_provider(config)
             try:
                 tags = AudioTags(title, self.book_author, self.book_title, idx, self.cover)
-                event_type, output_file = _process_chapter(self.config, provider, tags, text)
+                chapter = ParsedChapter(idx, title, title, text)
+                paths, _ = _plan_outputs(config, provider, [chapter], self.book_title, self.book_author)
+                prepare = getattr(provider, "prepare_worker_config", None)
+                if prepare:
+                    prepare(config)
+                job = JobManifest(config, input_hashes(config), [chapter], paths, [idx], standalone=True)
+                result = ConversionResult(config.output_folder, self.book_title, self.book_author,
+                                          1, [], [], [], False, [])
+                with job.publication(result):
+                    try:
+                        event_type, output_file = _process_chapter(
+                            config, provider, tags, text, paths=paths[idx], skip=idx in job.skips,
+                        )
+                    except Exception:
+                        job.record(idx, "chapter_failed")
+                        raise
+                    job.record(idx, event_type)
             finally:
                 _close_provider(provider)
             _log_chapter_event(ConversionEvent(event_type, idx, title, output_file=output_file))
@@ -79,8 +105,9 @@ class AudiobookGenerator:
         idx, title, text = args
         return idx, self.process_chapter(idx, title, text)
 
-    def run(self) -> int:
-        cancel_event = threading.Event()
+    def run(self, cancel_event=None) -> int:
+        if cancel_event is None:
+            cancel_event = threading.Event()
         chapter_titles = {}
         declined = False
 

@@ -8,7 +8,7 @@ version = "0.10.1"
 description = "Convert EPUB ebooks to audiobooks, optimized for Audiobookshelf"
 readme = "README.md"
 license = { file = "LICENSE" }
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "beautifulsoup4>=4.13.4",
     "EbookLib>=0.19",
@@ -27,6 +27,7 @@ ui = [
     "gradio==5.50.0",
     "gradio_log==0.0.8",
     'numpy<2.0; python_version < "3.13" and platform_machine == "x86_64"',
+    'numpy>=2.0,<3.0; python_version >= "3.13"',
 ]
 zh = ["opencc-python-reimplemented>=0.1.7"]
 dev = ["ruff>=0.15.0", "pytest>=8.0.0"]
@@ -39,10 +40,10 @@ epub-to-audiobook-ui = "audiobook_generator.ui.cli:main"
 include = ["audiobook_generator*"]
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E9", "F63", "F7", "F82"]
+select = ["E9", "F", "B", "I", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

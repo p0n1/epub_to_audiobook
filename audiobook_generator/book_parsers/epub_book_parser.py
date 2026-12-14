@@ -4,7 +4,6 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import chain, groupby, pairwise
-from typing import List, Optional, Tuple
 from urllib.parse import quote, unquote, urlsplit
 
 import ebooklib
@@ -12,7 +11,10 @@ from bs4 import BeautifulSoup
 from bs4.element import CData, Comment, NavigableString, Tag
 from ebooklib import epub
 
-from audiobook_generator.book_parsers.base_book_parser import BaseBookParser, ParsedChapter
+from audiobook_generator.book_parsers.base_book_parser import (
+    BaseBookParser,
+    ParsedChapter,
+)
 from audiobook_generator.book_parsers.epub_reader import read_book
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.cover_image import CoverImage
@@ -153,7 +155,7 @@ class EpubBookParser(BaseBookParser):
     def get_book_author(self) -> str:
         return self._convert(self._metadata("creator", "Unknown"))
 
-    def get_book_cover(self) -> Optional[CoverImage]:
+    def get_book_cover(self) -> CoverImage | None:
         """Return a CoverImage, or None if no cover is found."""
         # 1. Items explicitly typed as cover
         for item in self.book.get_items_of_type(ebooklib.ITEM_COVER):
@@ -188,7 +190,7 @@ class EpubBookParser(BaseBookParser):
         logger.warning("No cover image found in EPUB")
         return None
 
-    def get_chapters(self, break_string) -> List[Tuple[str, str]]:
+    def get_chapters(self, break_string) -> list[tuple[str, str]]:
         # Historical callers also see empty spine entries and sanitized titles.
         return [(chapter.legacy_filename_title, chapter.text) for chapter in self._chapters(break_string)]
 

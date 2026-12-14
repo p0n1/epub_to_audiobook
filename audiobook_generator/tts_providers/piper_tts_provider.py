@@ -20,8 +20,13 @@ from audiobook_generator.core import audio_io
 from audiobook_generator.core.audio_io import check_cancelled
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
-from audiobook_generator.utils.docker_helper import get_container, get_docker_client, is_env_var_equal, \
-    remove_container, wait_until_initialised
+from audiobook_generator.utils.docker_helper import (
+    get_container,
+    get_docker_client,
+    is_env_var_equal,
+    remove_container,
+    wait_until_initialised,
+)
 from audiobook_generator.utils.pauses import punctuate_paragraphs
 from audiobook_generator.utils.utils import set_audio_tags
 
@@ -130,7 +135,7 @@ class PiperTTSProvider(BaseTTSProvider):
             while True:
                 try:
                     response_event = await asyncio.wait_for(client.read_event(), WYOMING_READ_TIMEOUT)
-                except asyncio.TimeoutError as exc:
+                except TimeoutError as exc:
                     raise TimeoutError("Timed out waiting for Piper Wyoming audio") from exc
                 if response_event is None:
                     raise RuntimeError("Piper Wyoming connection closed before audio-stop")

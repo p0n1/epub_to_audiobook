@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -102,9 +102,9 @@ class TestAzureSpeechRequest(unittest.TestCase):
         self.assertEqual(speech_request.args, (provider.TTS_URL,))
         self.assertEqual(speech_request.kwargs["timeout"], 60)
         self.assertIn(b"<prosody rate='+20%'>Tea &amp; cake.</prosody>", speech_request.kwargs["data"])
-        self.assertIs(provider.token_expiry_time.tzinfo, timezone.utc)
+        self.assertIs(provider.token_expiry_time.tzinfo, UTC)
         self.assertFalse(provider.is_access_token_expired())
-        provider.token_expiry_time = datetime.now(timezone.utc) - timedelta(seconds=1)
+        provider.token_expiry_time = datetime.now(UTC) - timedelta(seconds=1)
         self.assertTrue(provider.is_access_token_expired())
 
     def test_cancellation_stops_token_and_speech_retries(self):
@@ -115,9 +115,9 @@ class TestAzureSpeechRequest(unittest.TestCase):
                 provider = AzureTTSProvider(config)
                 if request == "speech":
                     provider.access_token = "fake_token"
-                    provider.token_expiry_time = datetime.now(timezone.utc) + timedelta(minutes=5)
+                    provider.token_expiry_time = datetime.now(UTC) + timedelta(minutes=5)
 
-                def cancel_backoff(timeout):
+                def cancel_backoff(timeout, cancel=cancel):
                     cancel.set()
                     return True
 
@@ -156,7 +156,7 @@ class TestAzureSpeechRequest(unittest.TestCase):
         for final_status in (200, 401):
             provider = AzureTTSProvider(get_azure_config())
             provider.access_token = "old"
-            provider.token_expiry_time = datetime.now(timezone.utc) + timedelta(minutes=2)
+            provider.token_expiry_time = datetime.now(UTC) + timedelta(minutes=2)
             final_response = Mock(content=b"audio") if final_status == 200 else self._http_response(401)
             with (
                 self.subTest(status=final_status),

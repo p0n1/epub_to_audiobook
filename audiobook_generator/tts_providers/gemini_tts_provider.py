@@ -24,6 +24,7 @@ import requests
 from audiobook_generator.core import audio_io
 from audiobook_generator.utils.pauses import punctuate_paragraphs
 from audiobook_generator.utils.utils import set_audio_tags, split_text
+
 from .base_tts_provider import BaseTTSProvider, CostEstimate
 from .registry import BUILTINS
 

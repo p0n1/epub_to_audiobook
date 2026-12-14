@@ -102,10 +102,10 @@ def make_safe_filename(
         truncated_base = "chapter"
 
     h = hashlib.sha1(base_bytes).hexdigest()[:8]
-    candidate = "%s%s_%s%s" % (prefix, truncated_base, h, ext)
+    candidate = f"{prefix}{truncated_base}_{h}{ext}"
 
     if len(candidate.encode("utf-8")) > effective_name_max:
-        minimal = "%s%s%s" % (prefix, h, ext)
+        minimal = f"{prefix}{h}{ext}"
         if len(minimal.encode("utf-8")) > effective_name_max:
             raise RuntimeError(
                 "Cannot construct safe filename: even minimal hashed name exceeds "
@@ -117,8 +117,8 @@ def make_safe_filename(
         full_path = os.path.join(output_dir, candidate)
         if os.path.exists(full_path):
             raise RuntimeError(
-                "Filename collision detected for '%s'. Adjust make_safe_filename "
-                "strategy." % full_path
+                f"Filename collision detected for '{full_path}'. Adjust make_safe_filename "
+                "strategy."
             )
 
     return candidate

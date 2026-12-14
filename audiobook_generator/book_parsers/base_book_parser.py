@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
 
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.cover_image import CoverImage
@@ -13,8 +12,8 @@ class ParsedChapter:
     display_title: str
     legacy_filename_title: str
     text: str
-    source_href: Optional[str] = None
-    spine_index: Optional[int] = None
+    source_href: str | None = None
+    spine_index: int | None = None
 
 
 class BaseBookParser:  # Base interface for books parsers
@@ -38,11 +37,11 @@ class BaseBookParser:  # Base interface for books parsers
     def get_book_author(self) -> str:
         raise NotImplementedError
 
-    def get_book_cover(self) -> Optional[CoverImage]:
+    def get_book_cover(self) -> CoverImage | None:
         """Return a CoverImage, or None if no cover is found."""
         raise NotImplementedError
 
-    def get_chapters(self, break_string) -> List[Tuple[str, str]]:
+    def get_chapters(self, break_string) -> list[tuple[str, str]]:
         raise NotImplementedError
 
     def get_parsed_chapters(self, break_string: str) -> list[ParsedChapter]:
@@ -53,7 +52,7 @@ class BaseBookParser:  # Base interface for books parsers
 
 # Common support methods for all book parsers
 
-def get_supported_book_parsers() -> List[str]:
+def get_supported_book_parsers() -> list[str]:
     return [EPUB]
 
 

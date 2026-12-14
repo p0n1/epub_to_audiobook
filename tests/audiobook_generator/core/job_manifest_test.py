@@ -1,0 +1,360 @@
+import hashlib
+import json
+import threading
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+from audiobook_generator.book_parsers.base_book_parser import BaseBookParser
+from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core.conversion_service import ConversionService
+from audiobook_generator.core.cover_image import CoverImage
+from audiobook_generator.core.job_manifest import directory_lock
+from audiobook_generator.tts_providers.base_tts_provider import (
+    BaseTTSProvider,
+    CostEstimate,
+)
+
+
+class ManifestTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.source = self.root / "book.epub"
+        self.source.write_bytes(b"book")
+        self.folder = self.root / "out"
+        self.path = self.folder / ".eta_manifest.json"
+        self.config = GeneralConfig(input_file=str(self.source), output_folder=str(self.folder),
+                                    chapter_start=1, chapter_end=-1, output_text=True, tts="edge",
+                                    voice_name="original", instructions="secret", proxy="secret")
+        self.parser = Mock(spec=BaseBookParser)
+        self.parser.get_book_title.return_value = "Test Book"
+        self.parser.get_book_author.return_value = "Author"
+        self.parser.get_book_cover.return_value = CoverImage(b"cover", "image/png")
+        self.parser.get_chapters.return_value = [("A", "one"), ("B", "second"), ("C", "third"), ("D", " ")]
+        self.provider = Mock(spec=BaseTTSProvider)
+        self.provider.get_break_string.return_value = " "
+        self.provider.get_cost_estimate.side_effect = lambda n: CostEstimate("estimated", n / 100)
+        self.provider.get_output_file_extension.return_value = "mp3"
+        self.speak = self.provider.text_to_speech
+        self.speak.side_effect = lambda text, path, tags: Path(path).write_bytes(text.encode())
+        self.service = ConversionService(lambda _: self.parser, lambda _: self.provider)
+
+    def convert(self, **kwargs):
+        return self.service.convert(self.config, **kwargs)
+
+    def manifest(self):
+        return json.loads(self.path.read_bytes())
+
+    def snapshot(self):
+        return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.folder.iterdir()}
+
+    def test_running_chapter_and_final_commits_precede_events(self):
+        events = []
+
+        def capture(event):
+            data = self.manifest()
+            events.append(event.event_type)
+            if event.event_type == "started":
+                self.assertEqual(data["status"], "running")
+                self.assertIsNone(data["completed_at"])
+                self.assertFalse(data["book_ready"])
+                self.assertEqual(data["selected_chapters"], [1, 2, 3])
+            if event.event_type == "chapter_completed":
+                record = data["chapters"][str(event.chapter_idx)]
+                self.assertTrue(record["verified"])
+                self.assertEqual(record["status"], "completed")
+                audio = (self.folder / record["filename"]).read_bytes()
+                self.assertEqual(record["audio_sha256"], hashlib.sha256(audio).hexdigest())
+            if event.event_type == "completed":
+                self.assertTrue(data["book_ready"])
+                self.assertEqual(data["status"], "succeeded")
+                self.assertTrue(data["completed_at"])
+
+        result = self.convert(on_event=capture)
+        self.assertEqual(events[-1], "completed")
+        self.assertTrue(result.book_ready)
+        self.assertEqual(result.manifest_path, str(self.path))
+        self.assertNotIn("secret", self.path.read_text())
+        self.assertEqual(self.manifest()["source_fingerprint"], hashlib.sha256(b"book").hexdigest())
+
+    def test_resume_only_bills_and_repairs_missing_or_corrupt_audio(self):
+        self.convert()
+        self.config.skip_existing = True
+        self.config.worker_count = 3
+        self.config.log_file = "changed"
+        self.config.proxy = "new proxy"
+        self.speak.reset_mock()
+        self.assertEqual(self.convert().skipped_chapters, [1, 2, 3])
+        self.provider.get_cost_estimate.assert_called_with(0)
+        self.speak.assert_not_called()
+        (self.folder / "0001_A.mp3").write_bytes(b"bad")
+        (self.folder / "0003_C.mp3").unlink()
+        result = self.convert()
+        self.assertEqual(result.completed_chapters, [1, 3])
+        self.assertTrue(result.book_ready)
+        self.assertEqual(self.speak.call_count, 2)
+        self.provider.get_cost_estimate.assert_called_with(8)
+
+    def test_text_change_and_interrupted_record_recovery(self):
+        self.convert()
+        data = self.manifest()
+        data.update(status="running", book_ready=False, completed_at=None)
+        del data["chapters"]["2"]
+        self.path.write_text(json.dumps(data))
+        self.parser.get_chapters.return_value[0] = ("A", "different")
+        self.config.skip_existing = True
+        result = self.convert()
+        self.assertEqual(result.completed_chapters, [1, 2])
+        self.assertEqual(result.skipped_chapters, [3])
+
+    def test_conflicts_leave_all_outputs_untouched(self):
+        self.convert()
+        self.speak.reset_mock()
+        self.parser.get_book_cover.return_value = CoverImage(b"changed", "image/png")
+        self.parser.get_chapters.return_value[0] = ("A", "changed")
+        before = self.snapshot()
+        self.config.skip_existing = True
+        for key in ("voice_name", "model_name", "instructions", "newline_mode", "language"):
+            with self.subTest(key=key), patch.object(self.config, key, "sensitive"):
+                with self.assertRaisesRegex(ValueError, "new output directory") as error:
+                    self.convert()
+                self.assertNotIn("sensitive", str(error.exception))
+                self.assertEqual(self.snapshot(), before)
+        self.source.write_bytes(b"different book")
+        for skip in (True, False):
+            self.config.skip_existing = skip
+            with self.assertRaisesRegex(ValueError, "source book"):
+                self.convert()
+            self.assertEqual(self.snapshot(), before)
+        self.speak.assert_not_called()
+
+    def test_rules_are_compared_by_content(self):
+        rules = self.root / "rules"
+        rules.write_text("a==b")
+        self.config.search_and_replace_file = str(rules)
+        self.convert()
+        self.config.skip_existing = True
+        rules.write_text("a==c")
+        with self.assertRaisesRegex(ValueError, "rules_sha256"):
+            self.convert()
+
+    def test_corrupt_schema_and_path_traversal(self):
+        self.convert()
+        self.config.skip_existing = True
+        data = self.manifest()
+        data["chapters"]["1"]["filename"] = "../other.mp3"
+        for invalid in ("{", "[]", '{"schema_version": 9}', json.dumps(data)):
+            self.path.write_text(invalid)
+            before = self.snapshot()
+            with self.assertRaisesRegex(ValueError, "Manifest conflict"):
+                self.convert()
+            self.assertEqual(self.snapshot(), before)
+
+    def test_legacy_audio_is_never_certified(self):
+        self.folder.mkdir()
+        (self.folder / "0001_A.mp3").write_bytes(b"old")
+        (self.folder / "0002_B.mp3").touch()
+        self.config.skip_existing = True
+        with self.assertLogs("audiobook_generator.core.job_manifest", "WARNING") as logs:
+            result = self.convert()
+        self.assertIn("unverified", str(logs.output))
+        self.assertEqual(result.skipped_chapters, [1])
+        self.assertFalse(result.book_ready)
+        record = self.manifest()["chapters"]["1"]
+        self.assertFalse(record["verified"])
+        self.assertEqual(record["origin"], "legacy_unverified")
+        self.assertEqual(self.convert().completed_chapters, [1])
+
+    def test_symlink_is_rejected_before_any_write(self):
+        self.folder.mkdir()
+        link = self.folder / "0001_A.mp3"
+        link.symlink_to(self.source)
+        self.config.skip_existing = True
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            self.convert()
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.source.read_bytes(), b"book")
+
+    def test_unverified_source_cannot_resume(self):
+        self.source.unlink()
+        self.convert()
+        self.config.skip_existing = True
+        self.assertEqual(self.manifest()["source_fingerprint"], "unverified")
+        result = self.convert()
+        self.assertEqual(result.skipped_chapters, [])
+        self.assertFalse(result.book_ready)
+
+    def test_partial_selections_accumulate_only_under_same_synthesis(self):
+        self.assertFalse(self.convert(chapter_indices=[1, 3]).book_ready)
+        self.assertTrue(self.convert(chapter_indices=[2]).book_ready)
+        self.assertEqual(set(self.manifest()["chapters"]), {"1", "2", "3"})
+        self.config.voice_name = "new"
+        self.assertFalse(self.convert(chapter_indices=[2]).book_ready)
+        self.assertEqual(set(self.manifest()["chapters"]), {"2"})
+
+    @patch("audiobook_generator.core.conversion_service.package_m4b")
+    def test_subset_identity_and_bitrate_only_repackaging(self, package):
+        def package_audio(files, path, **kwargs):
+            Path(path).write_text(kwargs["bitrate"])
+            return path
+
+        package.side_effect = package_audio
+        self.config.output_m4b = True
+        full = self.convert()
+        self.assertTrue(full.book_ready)
+        self.assertEqual(Path(full.m4b_path).name, "Test_Book.m4b")
+        old = self.manifest()["packaging_fingerprint"]
+        self.config.skip_existing = True
+        self.config.m4b_bitrate = "96k"
+        self.speak.reset_mock()
+        self.assertTrue(self.convert().book_ready)
+        self.assertNotEqual(old, self.manifest()["packaging_fingerprint"])
+        subset = self.convert(chapter_indices=[3, 1])
+        self.assertRegex(subset.m4b_path, r"_chapters_1-3_[0-9a-f]+\.m4b$")
+        self.assertFalse(subset.book_ready)
+        self.assertEqual(subset.status, "succeeded")
+        self.assertEqual(self.convert(chapter_indices=[1, 3]).m4b_path, subset.m4b_path)
+        self.assertEqual(Path(full.m4b_path).read_text(), "96k")
+        self.speak.assert_not_called()
+
+    @patch("audiobook_generator.core.conversion_service.package_m4b", side_effect=OSError("failed"))
+    def test_packaging_failure_committed_before_event(self, package):
+        self.config.output_m4b = True
+        observed = []
+        with self.assertRaises(OSError):
+            self.convert(on_event=lambda e: observed.append((e.event_type, self.manifest()["status"])))
+        self.assertEqual(observed[-1], ("failed", "failed"))
+        self.assertFalse(self.manifest()["book_ready"])
+
+    def test_read_only_paths(self):
+        self.service.inspect_book(self.config)
+        self.convert(confirm_callback=lambda _: False)
+        cancel = threading.Event()
+        cancel.set()
+        self.convert(cancel_event=cancel)
+        with self.assertRaises(ValueError):
+            self.convert(chapter_indices=[9])
+        self.assertFalse(self.folder.exists())
+        self.config.preview = True
+        self.convert()
+        self.assertFalse(self.path.exists())
+        self.assertTrue((self.folder / "0001_A.txt").is_file())
+
+    def test_plan_rechecked_after_confirmation(self):
+        self.convert()
+        self.config.skip_existing = True
+        (self.folder / "0002_B.mp3").unlink()
+        original = self.path.read_bytes()
+
+        def confirm(inspection):
+            self.assertEqual(inspection.estimated_cost, 0.06)
+            (self.folder / "0001_A.mp3").unlink()
+            return True
+
+        with self.assertRaisesRegex(ValueError, "plan changed"):
+            self.convert(confirm_callback=confirm)
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_directory_lock_contention_and_release(self):
+        self.folder.mkdir()
+        with directory_lock(self.folder), self.assertRaisesRegex(ValueError, "locked"):
+            self.convert()
+        self.assertFalse(self.path.exists())
+        self.assertTrue(self.convert().book_ready)
+
+    def test_resolved_endpoint_changes_but_credentials_do_not(self):
+        from types import SimpleNamespace
+
+        self.config.tts = "openai"
+        endpoint = SimpleNamespace(url="https://example.invalid/v1", key="sensitive")
+        self.provider.prepare_worker_config.side_effect = lambda c: setattr(c, "_openai_endpoint", endpoint)
+        self.convert()
+        self.config.skip_existing = True
+        endpoint.key = "rotated"
+        self.assertEqual(self.convert().skipped_chapters, [1, 2, 3])
+        self.assertNotIn("rotated", self.path.read_text())
+        self.assertNotIn("example.invalid", self.path.read_text())
+        endpoint.url = "https://example.invalid/v2"
+        with self.assertRaisesRegex(ValueError, "endpoint"):
+            self.convert()
+
+    def test_piper_model_and_acoustic_changes(self):
+        self.config.tts = "piper"
+        model = self.root / "voice.onnx"
+        model.write_bytes(b"model")
+        self.config.model_name = str(model)
+        self.config.piper_path = "piper"
+        self.convert()
+        self.config.skip_existing = True
+        with patch.object(self.config, "piper_length_scale", 1.2), self.assertRaisesRegex(ValueError, "length_scale"):
+            self.convert()
+        model.write_bytes(b"updated")
+        with self.assertRaisesRegex(ValueError, "model_sha256"):
+            self.convert()
+
+    def test_piper_uppercase_model_and_sidecar_are_fingerprinted(self):
+        self.config.tts = "piper"
+        self.config.piper_path = "piper"
+        model = self.root / "voice.ONNX"
+        metadata = self.root / "voice.ONNX.json"
+        model.write_bytes(b"voice")
+        metadata.write_bytes(b'{"num_speakers": 1}')
+        self.config.model_name = str(model)
+        self.convert()
+        self.config.skip_existing = True
+        before = self.snapshot()
+        model.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "model_sha256"):
+            self.convert()
+        model.write_bytes(b"voice")
+        metadata.write_bytes(b'{"num_speakers": 2}')
+        with self.assertRaisesRegex(ValueError, "metadata_sha256"):
+            self.convert()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_no_success_event_if_final_commit_fails(self):
+        import os
+
+        replace = os.replace
+        events = []
+
+        def fail_final(source, target):
+            if Path(target) == self.path and json.loads(Path(source).read_bytes())["status"] == "succeeded":
+                raise OSError("disk full")
+            replace(source, target)
+
+        with patch("os.replace", side_effect=fail_final), self.assertRaisesRegex(OSError, "disk full"):
+            self.convert(on_event=lambda event: events.append(event.event_type))
+        self.assertEqual(events[-1], "failed")
+        self.assertNotIn("completed", events)
+        self.assertFalse(self.manifest()["book_ready"])
+        self.config.skip_existing = True
+        self.assertTrue(self.convert().book_ready)
+
+    def test_partial_failure_and_cancellation_reset_readiness(self):
+        self.convert()
+
+        def fail_first(text, path, tags):
+            if tags.idx == 1:
+                raise OSError("failure")
+            Path(path).write_bytes(b"ok")
+
+        self.speak.side_effect = fail_first
+        self.assertEqual(self.convert().status, "partial")
+        data = self.manifest()
+        self.assertEqual(data["status"], "partial")
+        self.assertFalse(data["book_ready"])
+        self.assertEqual(data["chapters"]["1"]["status"], "failed")
+        cancel = threading.Event()
+
+        def stop(event):
+            if event.event_type == "started":
+                cancel.set()
+
+        self.convert(cancel_event=cancel, on_event=stop)
+        self.assertEqual(self.manifest()["status"], "cancelled")
+        self.assertFalse(self.manifest()["book_ready"])

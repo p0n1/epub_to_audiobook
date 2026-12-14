@@ -1,30 +1,45 @@
-from multiprocessing import Process
-from threading import Lock
-from typing import Optional
 import os
 import shutil
 from datetime import datetime
+from multiprocessing import Event, Process
 from pathlib import Path
+from threading import Lock
 from uuid import uuid4
 
 import gradio as gr
 from gradio_log import Log
+
 from audiobook_generator.cli import main
 from audiobook_generator.config.general_config import GeneralConfig
-from audiobook_generator.tts_providers.azure_tts_provider import get_azure_supported_languages, \
-    get_azure_supported_voices, get_azure_supported_output_formats
-from audiobook_generator.tts_providers.edge_tts_provider import get_edge_tts_supported_voices, \
-    get_edge_tts_supported_language, get_edge_tts_supported_output_formats
-from audiobook_generator.tts_providers.openai_tts_provider import get_openai_supported_models, \
-    get_openai_supported_voices, get_openai_instructions_example, get_openai_supported_output_formats
-from audiobook_generator.tts_providers.piper_tts_provider import get_piper_supported_languages, \
-    get_piper_supported_voices, get_piper_supported_qualities, get_piper_supported_speakers
+from audiobook_generator.tts_providers.azure_tts_provider import (
+    get_azure_supported_languages,
+    get_azure_supported_output_formats,
+    get_azure_supported_voices,
+)
+from audiobook_generator.tts_providers.edge_tts_provider import (
+    get_edge_tts_supported_language,
+    get_edge_tts_supported_output_formats,
+    get_edge_tts_supported_voices,
+)
+from audiobook_generator.tts_providers.openai_tts_provider import (
+    get_openai_instructions_example,
+    get_openai_supported_models,
+    get_openai_supported_output_formats,
+    get_openai_supported_voices,
+)
+from audiobook_generator.tts_providers.piper_tts_provider import (
+    get_piper_supported_languages,
+    get_piper_supported_qualities,
+    get_piper_supported_speakers,
+    get_piper_supported_voices,
+)
 from audiobook_generator.utils.log_handler import generate_unique_log_path
 
 DEFAULT_PIPER_PATH = "piper"
 DEFAULT_PIPER_DOCKER_IMAGE = "lscr.io/linuxserver/piper:latest"
 
-running_process: Optional[Process] = None
+running_process: Process | None = None
+running_cancel = None
 running_process_lock = Lock()
 webui_log_file = None
 
@@ -32,7 +47,7 @@ def on_tab_change(evt: gr.SelectData):
     return evt.value
 
 
-def resolve_safe_output_dir(user_output_dir: Optional[str], base_root: Optional[Path] = None) -> str:
+def resolve_safe_output_dir(user_output_dir: str | None, base_root: Path | None = None) -> str:
     """Resolve a Web UI output directory within the server's configured root."""
     if base_root is None:
         base_root = Path(os.environ.get("ETA_OUTPUT_ROOT", "audiobook_output"))
@@ -159,7 +174,7 @@ def process_ui_form(input_file, output_dir, worker_count, log_level, output_text
 
 
 def launch_audiobook_generator(config):
-    global running_process
+    global running_process, running_cancel
     with running_process_lock:
         if running_process is not None:
             try:
@@ -172,20 +187,24 @@ def launch_audiobook_generator(config):
                 pass  # The process has already been closed.
             running_process = None
 
-        process = Process(target=main, args=(config, str(webui_log_file.absolute())))
+        running_cancel = Event()
+        process = Process(target=main, args=(config, str(webui_log_file.absolute()), running_cancel))
         process.start()
         running_process = process
 
 
 def terminate_audiobook_generator():
-    global running_process
+    global running_process, running_cancel
     with running_process_lock:
         if running_process is None:
             return
         try:
             was_running = running_process.is_alive()
             if was_running:
-                running_process.terminate()
+                running_cancel.set()
+                running_process.join(timeout=5)
+                if running_process.is_alive():
+                    running_process.terminate()
             running_process.join()
             running_process.close()
             if was_running:
@@ -193,7 +212,7 @@ def terminate_audiobook_generator():
         except ValueError:
             pass  # The process has already been closed.
         finally:
-            running_process = None
+            running_process = running_cancel = None
 
 def host_ui(config):
     with gr.Blocks(analytics_enabled=False, title="Epub to Audiobook Converter") as ui:

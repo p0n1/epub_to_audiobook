@@ -5,21 +5,37 @@ import mimetypes
 import os
 import tempfile
 import threading
+from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import copy
 from dataclasses import dataclass
-from typing import Callable, Optional, Sequence
 
-from audiobook_generator.book_parsers.base_book_parser import BaseBookParser, ParsedChapter, get_book_parser
+from audiobook_generator.book_parsers.base_book_parser import (
+    BaseBookParser,
+    ParsedChapter,
+    get_book_parser,
+)
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_io import FORMATS, RAW_FORMATS
 from audiobook_generator.core.audio_packager import package_m4b
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.cover_image import CoverImage
-from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider, CostEstimate, get_tts_provider
-from audiobook_generator.utils.filename_sanitizer import ChapterPaths, make_safe_filename, plan_chapter_paths
-
+from audiobook_generator.core.job_manifest import (
+    JobManifest,
+    input_hashes,
+    subset_m4b_name,
+)
+from audiobook_generator.tts_providers.base_tts_provider import (
+    BaseTTSProvider,
+    CostEstimate,
+    get_tts_provider,
+)
+from audiobook_generator.utils.filename_sanitizer import (
+    ChapterPaths,
+    make_safe_filename,
+    plan_chapter_paths,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,12 +72,12 @@ class ChapterInfo:
 class BookInspection:
     book_title: str
     book_author: str
-    cover: Optional[CoverImage]
+    cover: CoverImage | None
     chapters: list[ChapterInfo]
     total_chars: int
-    estimated_cost: Optional[float]
+    estimated_cost: float | None
     is_free: bool
-    cost_estimate: Optional[CostEstimate] = None
+    cost_estimate: CostEstimate | None = None
 
 
 @dataclass
@@ -69,12 +85,12 @@ class ConversionEvent:
     """Progress counts include chapters that finished, were skipped, or failed."""
 
     event_type: str
-    chapter_idx: Optional[int] = None
-    chapter_title: Optional[str] = None
+    chapter_idx: int | None = None
+    chapter_title: str | None = None
     completed_chapters: int = 0
     total_chapters: int = 0
-    output_file: Optional[str] = None
-    error: Optional[str] = None
+    output_file: str | None = None
+    error: str | None = None
     message: str = ""
 
 
@@ -89,10 +105,12 @@ class ConversionResult:
     failed_chapters: list[tuple[int, str]]
     cancelled: bool
     output_files: list[tuple[int, str, str]]
-    cover_path: Optional[str] = None
-    m4b_path: Optional[str] = None
+    cover_path: str | None = None
+    m4b_path: str | None = None
     status: str = "succeeded"
-    error: Optional[str] = None
+    error: str | None = None
+    book_ready: bool = False
+    manifest_path: str | None = None
 
 
 @contextmanager
@@ -127,14 +145,9 @@ def _plan_outputs(config, provider, chapters, book_title, author):
 
 
 def _process_chapter(
-    config: GeneralConfig, provider: Optional[BaseTTSProvider], tags: AudioTags, text: str,
-    cancel_event: Optional[threading.Event] = None, *, paths: Optional[ChapterPaths] = None,
-) -> tuple[str, Optional[str]]:
-    if paths is None:
-        chapter = ParsedChapter(tags.idx, tags.title, tags.title, text)
-        planned, _ = _plan_outputs(config, provider, [chapter], tags.book_title, tags.author)
-        paths = planned[tags.idx]
-
+    config: GeneralConfig, provider: BaseTTSProvider | None, tags: AudioTags, text: str,
+    cancel_event: threading.Event | None = None, *, paths: ChapterPaths, skip: bool,
+) -> tuple[str, str | None]:
     if config.output_text:
         with _staged_output(paths.text) as staged_path:
             with open(staged_path, "w", encoding="utf-8") as text_file:
@@ -144,7 +157,7 @@ def _process_chapter(
 
     output_file = paths.audio
     audio_ext = os.path.splitext(output_file)[1]
-    if config.skip_existing and os.path.isfile(output_file) and os.path.getsize(output_file) > 0:
+    if skip:
         return "chapter_skipped", output_file
 
     with tempfile.TemporaryDirectory(dir=config.output_folder) as staging_dir:
@@ -152,11 +165,13 @@ def _process_chapter(
         provider.text_to_speech(text, staged_file, tags)
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("Conversion cancelled")
+        if os.path.islink(staged_file) or not os.path.isfile(staged_file) or not os.path.getsize(staged_file):
+            raise ValueError("Provider produced missing or empty audio")
         os.replace(staged_file, output_file)
     return "chapter_completed", output_file
 
 
-def _select_indices(config: GeneralConfig, chapter_indices: Optional[Sequence[int]], count: int) -> list[int]:
+def _select_indices(config: GeneralConfig, chapter_indices: Sequence[int] | None, count: int) -> list[int]:
     if chapter_indices is not None:
         if not chapter_indices:
             raise ValueError("chapter_indices must contain at least one chapter index.")
@@ -196,7 +211,7 @@ class ConversionService:
         book_parser_factory: Callable[[GeneralConfig], BaseBookParser] = get_book_parser,
         tts_provider_factory: Callable[[GeneralConfig], BaseTTSProvider] = get_tts_provider,
         *,
-        on_inspection: Optional[Callable[[BookInspection, int], None]] = None,
+        on_inspection: Callable[[BookInspection, int], None] | None = None,
     ):
         self._book_parser_factory = book_parser_factory
         self._tts_provider_factory = tts_provider_factory
@@ -219,10 +234,10 @@ class ConversionService:
 
     @staticmethod
     def _inspect(
-        parser: BaseBookParser,
+        book_title: str, book_author: str, cover: CoverImage | None,
         provider: BaseTTSProvider,
         chapters: list[ParsedChapter],
-        indices: Sequence[int],
+        indices: Sequence[int], skipped=(),
     ) -> BookInspection:
         chapter_info = []
         for idx in indices:
@@ -230,16 +245,19 @@ class ConversionService:
             title, text = chapter.display_title, chapter.text
             chapter_info.append(ChapterInfo(idx, title, len(text), text[:200]))
         total_chars = sum(chapter.char_count for chapter in chapter_info)
-        estimate = getattr(provider, "get_cost_estimate", lambda _: None)(total_chars)
+        billable = sum(ch.char_count for ch in chapter_info if ch.idx not in skipped)
+        estimate = getattr(provider, "get_cost_estimate", lambda _: None)(billable)
+        if not billable:
+            estimate = CostEstimate("free", note="No synthesis required")
         if isinstance(estimate, CostEstimate):
             amount = estimate.amount
         else:
-            amount = provider.estimate_cost(total_chars)
+            amount = provider.estimate_cost(billable)
             estimate = CostEstimate("free") if provider.is_free() else CostEstimate("estimated", amount)
         return BookInspection(
-            book_title=parser.get_book_title(),
-            book_author=parser.get_book_author(),
-            cover=parser.get_book_cover(),
+            book_title=book_title,
+            book_author=book_author,
+            cover=cover,
             chapters=chapter_info,
             total_chars=total_chars,
             estimated_cost=amount,
@@ -250,31 +268,39 @@ class ConversionService:
     def inspect_book(self, config: GeneralConfig) -> BookInspection:
         """Inspect all non-empty chapters without exporting text or audio."""
         with self._read_book(copy(config)) as (parser, provider, chapters):
-            return self._inspect(parser, provider, chapters, range(1, len(chapters) + 1))
+            return self._inspect(parser.get_book_title(), parser.get_book_author(), parser.get_book_cover(),
+                                 provider, chapters, range(1, len(chapters) + 1))
 
     def convert(
         self,
         config: GeneralConfig,
         *,
-        chapter_indices: Optional[Sequence[int]] = None,
-        on_event: Optional[Callable[[ConversionEvent], None]] = None,
-        cancel_event: Optional[threading.Event] = None,
-        confirm_callback: Optional[Callable[[BookInspection], bool]] = None,
+        chapter_indices: Sequence[int] | None = None,
+        on_event: Callable[[ConversionEvent], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        confirm_callback: Callable[[BookInspection], bool] | None = None,
     ) -> ConversionResult:
         """Convert selected chapters, delivering progress callbacks serially across threads."""
         if cancel_event is None:
             cancel_event = threading.Event()
 
+        config = copy(config) if isinstance(config, GeneralConfig) else GeneralConfig(config)
+        hashes = input_hashes(config)
         with self._read_book(config) as (parser, provider, chapters):
             indices = _select_indices(config, chapter_indices, len(chapters))
-            inspection = self._inspect(parser, provider, chapters, indices)
+            title, author = parser.get_book_title(), parser.get_book_author()
             planned, m4b_filename = _plan_outputs(
-                config, provider, chapters, inspection.book_title, inspection.book_author,
+                config, provider, chapters, title, author,
             )
+            if config.output_m4b and len(indices) != len(chapters):
+                m4b_filename = subset_m4b_name(title, config.output_folder, indices)
             worker_template = copy(config)
             prepare = getattr(provider, "prepare_worker_config", None)
-            if prepare is not None and not config.preview:
+            if prepare is not None:
                 prepare(worker_template)
+            job = JobManifest(worker_template, hashes, chapters, planned, indices)
+            inspection = self._inspect(title, author, parser.get_book_cover(), provider, chapters,
+                                       indices, job.skips)
 
         result = ConversionResult(
             output_folder=os.fspath(config.output_folder),
@@ -312,9 +338,10 @@ class ConversionService:
             tags = AudioTags(title, result.book_author, result.book_title, idx, inspection.cover)
             output_file = error = None
             try:
-                chapter_provider = None if config.preview else get_worker_provider()
+                skip = idx in job.skips
+                chapter_provider = None if config.preview or skip else get_worker_provider()
                 event_type, output_file = _process_chapter(
-                    config, chapter_provider, tags, text, cancel_event, paths=planned[idx],
+                    config, chapter_provider, tags, text, cancel_event, paths=planned[idx], skip=skip,
                 )
             except Exception as exc:
                 if cancel_event.is_set():
@@ -324,6 +351,7 @@ class ConversionService:
                 event_type = "chapter_failed"
 
             with event_lock:
+                job.record(idx, event_type)
                 if error is not None:
                     result.failed_chapters.append((idx, error))
                 elif event_type == "chapter_skipped":
@@ -351,14 +379,6 @@ class ConversionService:
             return result
 
         max_workers = max(1, int(config.worker_count or 1))
-        if not config.preview or config.output_text:
-            os.makedirs(result.output_folder, exist_ok=True)
-        if not config.preview and inspection.cover is not None:
-            ext = _ext_for_mime(inspection.cover.mime)
-            result.cover_path = os.path.join(result.output_folder, f"cover.{ext}")
-            with _staged_output(result.cover_path) as staged_path:
-                with open(staged_path, "wb") as cover_file:
-                    cover_file.write(inspection.cover.data)
 
         def run_worker():
             worker_provider = None
@@ -385,56 +405,66 @@ class ConversionService:
                 if worker_provider is not None:
                     _close_provider(worker_provider)
 
-        emit("started")
-        if not cancel_event.is_set():
-            with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                pending = set()
-                try:
-                    for _ in range(min(max_workers, len(indices))):
-                        pending.add(executor.submit(run_worker))
-                    while pending:
-                        done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
-                        for future in done:
-                            future.result()
-                except KeyboardInterrupt:
-                    cancel_event.set()
-            for future in pending:
-                future.result()
+        publication = nullcontext() if config.preview and not config.output_text else job.publication(result)
+        try:
+            with publication:
+                if not config.preview and inspection.cover is not None:
+                    ext = _ext_for_mime(inspection.cover.mime)
+                    result.cover_path = os.path.join(result.output_folder, f"cover.{ext}")
+                    with _staged_output(result.cover_path) as staged_path:
+                        with open(staged_path, "wb") as cover_file:
+                            cover_file.write(inspection.cover.data)
 
-        result.completed_chapters.sort()
-        result.skipped_chapters.sort()
-        result.failed_chapters.sort()
-        result.output_files.sort()
-        result.cancelled = cancel_event.is_set()
-        if config.output_m4b and not config.preview and not result.cancelled:
-            if result.failed_chapters:
-                logger.warning("M4B packaging skipped because one or more chapters failed.")
-            elif result.output_files:
-                try:
-                    m4b_path = package_m4b(
-                        result.output_files,
-                        os.path.join(config.output_folder, m4b_filename),
-                        book_title=result.book_title,
-                        book_author=result.book_author,
-                        cover_path=result.cover_path,
-                        cancel_event=cancel_event,
-                        bitrate=config.m4b_bitrate,
-                    )
-                except KeyboardInterrupt:
-                    cancel_event.set()
-                    m4b_path = None
-                except Exception as exc:
-                    result.status = "failed"
-                    result.error = str(exc) or type(exc).__name__
-                    emit("failed", error=result.error)
-                    raise
+                emit("started")
+                if not cancel_event.is_set():
+                    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                        pending = set()
+                        try:
+                            for _ in range(min(max_workers, len(indices))):
+                                pending.add(executor.submit(run_worker))
+                            while pending:
+                                done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                                for future in done:
+                                    future.result()
+                        except KeyboardInterrupt:
+                            cancel_event.set()
+                    for future in pending:
+                        future.result()
+
+                result.completed_chapters.sort()
+                result.skipped_chapters.sort()
+                result.failed_chapters.sort()
+                result.output_files.sort()
                 result.cancelled = cancel_event.is_set()
-                if not result.cancelled and m4b_path is not None:
-                    result.m4b_path = m4b_path
-                    logger.info("Created M4B audiobook at %s", m4b_path)
-        if result.cancelled:
-            result.status = "cancelled"
-        elif result.failed_chapters:
-            result.status = "partial" if result.completed_chapters or result.skipped_chapters else "failed"
+                if config.output_m4b and not config.preview and not result.cancelled:
+                    if result.failed_chapters:
+                        logger.warning("M4B packaging skipped because one or more chapters failed.")
+                    elif result.output_files:
+                        try:
+                            m4b_path = package_m4b(
+                                result.output_files,
+                                os.path.join(config.output_folder, m4b_filename),
+                                book_title=result.book_title,
+                                book_author=result.book_author,
+                                cover_path=result.cover_path,
+                                cancel_event=cancel_event,
+                                bitrate=config.m4b_bitrate,
+                            )
+                        except KeyboardInterrupt:
+                            cancel_event.set()
+                            m4b_path = None
+                        result.cancelled = cancel_event.is_set()
+                        if not result.cancelled and m4b_path is not None:
+                            result.m4b_path = m4b_path
+                            logger.info("Created M4B audiobook at %s", m4b_path)
+                if result.cancelled:
+                    result.status = "cancelled"
+                elif result.failed_chapters:
+                    result.status = "partial" if result.completed_chapters or result.skipped_chapters else "failed"
+        except Exception as exc:
+            result.status = "failed"
+            result.error = str(exc) or type(exc).__name__
+            emit("failed", error=result.error)
+            raise
         emit("completed" if result.status == "succeeded" else result.status)
         return result
