@@ -1,0 +1,302 @@
+"""Shared file-backed audio operations. No provider or packaging dependencies."""
+
+import asyncio
+import json
+import logging
+import os
+import shutil
+import subprocess
+from contextlib import contextmanager, suppress
+from fractions import Fraction
+from pathlib import Path
+from tempfile import TemporaryDirectory, TemporaryFile
+from threading import Event
+from time import monotonic
+from typing import Optional, Sequence
+
+logger = logging.getLogger(__name__)
+
+FFMPEG = ["ffmpeg", "-nostdin", "-y", "-xerror", "-v", "error"]
+FFMPEG_TIMEOUT = 3600
+RAW_FORMATS = {"pcm", "alaw", "mulaw", "g722", "amr", "silk"}
+# Extension -> (muxer, encoder). Azure Ogg streams carry Opus.
+FORMATS = {
+    "mp3": ("mp3", "libmp3lame"),
+    "wav": ("wav", "pcm_s16le"),
+    "flac": ("flac", "flac"),
+    "opus": ("opus", "libopus"),
+    "ogg": ("ogg", "libopus"),
+    "webm": ("webm", "libopus"),
+    "aac": ("adts", "aac"),
+    "m4a": ("ipod", "aac"),
+}
+
+
+def check_cancelled(cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("Conversion cancelled")
+
+
+def _check_exit(code, command, errors):
+    if code:
+        errors.seek(0)
+        stderr = errors.read().decode("utf-8", errors="replace")
+        raise subprocess.CalledProcessError(code, command, stderr=stderr)
+
+
+def _run(command, cancel_event, timeout, stdout=None):
+    check_cancelled(cancel_event)
+    deadline = monotonic() + timeout
+    with TemporaryFile() as errors, subprocess.Popen(command, stderr=errors, stdout=stdout) as process:
+        try:
+            while True:
+                check_cancelled(cancel_event)
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                try:
+                    code = process.wait(timeout=min(0.1, remaining))
+                except subprocess.TimeoutExpired:
+                    continue
+                check_cancelled(cancel_event)
+                _check_exit(code, command, errors)
+                return True
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+def run_ffmpeg(command: Sequence[str], cancel_event: Optional[Event] = None,
+               timeout: Optional[float] = None) -> bool:
+    """Capture diagnostics on disk so waiting never blocks on a full pipe."""
+    return _run(command, cancel_event, FFMPEG_TIMEOUT if timeout is None else timeout)
+
+
+def probe_audio_stream(file_path: str, cancel_event: Optional[Event] = None, timeout: float = 60.0) -> dict:
+    """Read stream compatibility fields and container duration (which may include padding)."""
+    command = [
+        "ffprobe", "-v", "error", "-select_streams", "a:0", "-read_intervals", "%+#1",
+        "-show_entries", "format=duration,format_name:stream=codec_name,sample_rate,channels,channel_layout,duration_ts,time_base,"
+        "bits_per_raw_sample,bits_per_sample,extradata_hash:packet_side_data=side_data_type",
+        "-show_data_hash", "sha256", "-of", "json", "-i", str(Path(file_path).absolute()),
+    ]
+    with TemporaryFile() as output:
+        _run(command, cancel_event, timeout, output)
+        output.seek(0)
+        info = json.load(output)
+    if not info.get("streams"):
+        raise ValueError(f"No audio stream in {file_path}")
+    stream = info["streams"][0]
+    stream["skip_samples"] = any(
+        side.get("side_data_type") == "Skip Samples"
+        for packet in info.get("packets", []) for side in packet.get("side_data_list", [])
+    )
+    container = info.get("format", {})
+    stream["container"] = container.get("format_name", "")
+    duration = container.get("duration")
+    stream["duration_ms"] = max(1, round(float(duration) * 1000)) if duration else None
+    return stream
+
+
+@contextmanager
+def stage_atomic_output(output_path: str):
+    destination = Path(output_path).absolute()
+    with TemporaryDirectory(dir=destination.parent) as directory:
+        staged = Path(directory) / ("output" + destination.suffix)
+        yield staged
+        os.replace(staged, destination)
+
+
+def _pcm_size(path, channels, width=2):
+    return _validate_pcm_size(Path(path).stat().st_size, channels, width)
+
+
+def _validate_pcm_size(size, channels, width):
+    if not size:
+        raise RuntimeError("Empty PCM audio")
+    if channels <= 0 or size % (width * channels):
+        raise ValueError("Incomplete PCM frame")
+    return size
+
+
+def _decode_command(source, destination, rate, channels, fmt="s16le", stream=None):
+    filters = []
+    # AAC decoders can emit a full final packet even when the MP4 edit list ends earlier.
+    if (stream and stream["codec_name"] == "aac" and "mp4" in stream["container"]
+            and stream.get("duration_ts") and stream.get("time_base")):
+        samples = round(stream["duration_ts"] * Fraction(stream["time_base"]) * int(stream["sample_rate"]))
+        filters = ["-af", f"atrim=end_sample={samples}"]
+    return FFMPEG + ["-i", str(Path(source).absolute()), "-map", "0:a:0", *filters, "-ar", str(rate),
+                     "-ac", str(channels), "-f", fmt, str(destination)]
+
+
+def decode_audio_to_pcm_file(src_path: str, dst_pcm_path: str, sample_rate: int = 24000,
+                             channels: int = 1, cancel_event: Optional[Event] = None) -> int:
+    with stage_atomic_output(dst_pcm_path) as staged:
+        run_ffmpeg(_decode_command(src_path, staged, sample_rate, channels), cancel_event)
+        return _pcm_size(staged, channels)
+
+
+async def async_decode_audio_to_pcm_file(src_path: str, dst_pcm_path: str, sample_rate: int = 24000,
+                                         channels: int = 1, cancel_event: Optional[Event] = None,
+                                         timeout: float = FFMPEG_TIMEOUT) -> int:
+    check_cancelled(cancel_event)
+    with stage_atomic_output(dst_pcm_path) as staged, TemporaryFile() as errors:
+        command = _decode_command(src_path, staged, sample_rate, channels)
+        process = await asyncio.create_subprocess_exec(*command, stderr=errors)
+        try:
+            deadline = monotonic() + timeout
+            while process.returncode is None:
+                check_cancelled(cancel_event)
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                with suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(process.wait(), min(0.1, remaining))
+            check_cancelled(cancel_event)
+            _check_exit(process.returncode, command, errors)
+            return _pcm_size(staged, channels)
+        finally:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), 1)
+                except asyncio.TimeoutError:
+                    with suppress(ProcessLookupError):
+                        process.kill()
+                    await process.wait()
+
+
+def _encode(inputs, output_path, output_format, bitrate, cancel_event, codec=None):
+    if output_format not in FORMATS:
+        raise ValueError(f"Unsupported audio format: {output_format}")
+    muxer, encoder = FORMATS[output_format]
+    options = ["-b:a", bitrate] if bitrate else []
+    with stage_atomic_output(output_path) as staged:
+        run_ffmpeg(FFMPEG + inputs + ["-map", "0:a:0", "-abort_on", "empty_output",
+                   "-c:a", codec or encoder, *options, "-f", muxer, str(staged)], cancel_event)
+        check_cancelled(cancel_event)
+
+
+def pcm_input(path, rate, channels, fmt="s16le"):
+    return ["-f", fmt, "-ar", str(rate), "-ac", str(channels), "-i", str(Path(path).absolute())]
+
+
+def export_pcm_file_to_audio(pcm_path: str, output_path: str, output_format: str, sample_rate: int = 24000,
+                             sample_width: int = 2, channels: int = 1, bitrate: Optional[str] = None,
+                             cancel_event: Optional[Event] = None) -> None:
+    if sample_width != 2:
+        raise ValueError("Only 16-bit PCM (sample width 2) is supported")
+    _pcm_size(pcm_path, channels)
+    _encode(pcm_input(pcm_path, sample_rate, channels), output_path, output_format, bitrate, cancel_event)
+
+
+def transcode_audio_file(src_path: str, output_path: str, output_format: str,
+                         bitrate: Optional[str] = None, cancel_event: Optional[Event] = None) -> None:
+    _encode(["-i", str(Path(src_path).absolute())], output_path, output_format, bitrate, cancel_event)
+
+
+def decode_chapters(sources, destination, rate, channels, cancel_event, width=2):
+    """Decode independently to trim encoder padding. Return exact frame counts in output order."""
+    frames = []
+    fmt = "s32le" if width == 4 else "s16le"
+    # Inherit the same file offset for each decoder, without an extra chapter-sized copy.
+    with Path(destination).open("wb", buffering=0) as combined:
+        for source, stream in sources:
+            start = combined.tell()
+            command = _decode_command(source, "pipe:1", rate, channels, fmt, stream)
+            _run(command, cancel_event, FFMPEG_TIMEOUT, combined)
+            size = _validate_pcm_size(combined.tell() - start, channels, width)
+            frames.append(size // (channels * width))
+    return frames
+
+
+def build_concat_list(file_paths: Sequence[str]) -> str:
+    """Quote absolute paths for FFmpeg's line-based concat demuxer."""
+    lines = []
+    for file_path in file_paths:
+        path = Path(file_path).absolute().as_posix()
+        if "\n" in path or "\r" in path:
+            raise ValueError(f"FFmpeg concat cannot use a path containing a line break: {path!r}")
+        escaped = path.replace("'", "'\\''")
+        lines.append(f"file '{escaped}'\n")
+    return "".join(lines)
+
+
+def _copy_compatible(streams):
+    first = streams[0]
+    if first["skip_samples"] or first["codec_name"] in {"flac", "opus", "vorbis"}:
+        return False
+
+    # Durations naturally differ even when the packet formats match.
+    def parameters(stream):
+        return {key: value for key, value in stream.items() if key not in {"duration_ms", "duration_ts"}}
+
+    expected = parameters(first)
+    return all(parameters(stream) == expected for stream in streams[1:])
+
+
+def _merge_containers(files, staged, output_format, force_decode_merge, cancel_event):
+    streams = [probe_audio_stream(path, cancel_event) for path in files]
+    if not force_decode_merge and _copy_compatible(streams):
+        concat = staged.parent / "concat.txt"
+        concat.write_text(build_concat_list(files), encoding="utf-8", newline="\n")
+        try:
+            run_ffmpeg(FFMPEG + ["-f", "concat", "-safe", "0", "-i", str(concat), "-map", "0:a:0",
+                       "-c:a", "copy", "-f", FORMATS[output_format][0], str(staged)], cancel_event)
+            return
+        except subprocess.CalledProcessError as exc:
+            check_cancelled(cancel_event)
+            if "No space left" in (exc.stderr or "") or "Disk quota" in (exc.stderr or ""):
+                raise
+            logger.debug("Stream copy failed, decoding separately: %s", exc.stderr)
+
+    rate = max(int(stream["sample_rate"]) for stream in streams)
+    channels = max(stream["channels"] for stream in streams)
+    bits = max(int(s.get("bits_per_raw_sample") or s.get("bits_per_sample") or 0) for s in streams)
+    width = 4 if bits > 16 else 2
+    pcm = staged.parent / "combined.pcm"
+    decode_chapters(zip(files, streams), pcm, rate, channels, cancel_event, width)
+    codec = None
+    if output_format == "wav" and bits > 16:
+        codec = "pcm_s24le" if bits <= 24 else "pcm_s32le"
+    inputs = pcm_input(pcm, rate, channels, "s32le" if width == 4 else "s16le")
+    _encode(inputs, staged, output_format, None, cancel_event, codec)
+
+
+def merge_audio_segments(audio_segments, output_file, output_format, chunk_ids,
+                         force_decode_merge=False, cancel_event=None):
+    """Preserve single responses and raw streams verbatim, including in forced decode mode."""
+    check_cancelled(cancel_event)
+    if not audio_segments:
+        logger.warning("No audio segments to write")
+        return
+    if output_format not in FORMATS and output_format not in RAW_FORMATS:
+        raise ValueError(f"Unsupported audio format: {output_format}")
+    logger.debug("Merging audio chunks %s", chunk_ids)
+    with stage_atomic_output(output_file) as staged:
+        direct = len(audio_segments) == 1 or output_format in RAW_FORMATS
+        files = []
+        for index, segment in enumerate(audio_segments):
+            check_cancelled(cancel_event)
+            path = staged if direct else staged.parent / f"chunk_{index}.{output_format}"
+            segment.seek(0)
+            with path.open("ab") as output:
+                start = output.tell()
+                shutil.copyfileobj(segment, output)
+                size = output.tell() - start
+            if not size or (output_format == "pcm" and size % 2):
+                raise ValueError(f"Empty or incomplete audio chunk {index}")
+            files.append(str(path))
+        if not direct:
+            try:
+                _merge_containers(files, staged, output_format, force_decode_merge, cancel_event)
+            except subprocess.CalledProcessError as exc:
+                raise RuntimeError(f"Could not merge {output_format} audio chunks. FFmpeg: {exc.stderr}") from exc
+        check_cancelled(cancel_event)

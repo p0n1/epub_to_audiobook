@@ -1,14 +1,17 @@
 import asyncio
+import errno
 import logging
 import math
-import io
+import shutil
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import sleep
 
 import edge_tts
 from edge_tts import list_voices
-from pydub import AudioSegment
 
 from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core import audio_io
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.utils.utils import (
     set_audio_tags,
@@ -64,7 +67,6 @@ class CommWithPauses:
         self.kwargs = kwargs
 
         self.parsed = self.parse_text()
-        self.file = io.BytesIO()
 
     def parse_text(self):
         logger.debug(
@@ -110,68 +112,46 @@ class CommWithPauses:
             return False
         return True
 
-    async def chunkify(self):
-        logger.debug("Chunkifying the text")
-        for idx, content in enumerate(self.parsed):
-            logger.debug(f"content from parsed: <{content}>")
-            audio_bytes = await self.generate_audio(content)
-            self.file.write(audio_bytes)
-            if idx < len(self.parsed) - 1 and self.break_duration > 0:
-                # only same break duration for all breaks is supported now
-                pause_bytes = self.generate_pause(self.break_duration)
-                self.file.write(pause_bytes)
-        logger.debug("Chunkifying done")
+    def write_pause(self, output):
+        remaining = 48 * self.break_duration
+        while remaining > 0:
+            length = min(remaining, 65536)
+            output.write(bytes(length))
+            remaining -= length
 
-    def generate_pause(self, time: int) -> bytes:
-        logger.debug("Generating pause")
-        # pause time should be provided in ms
-        silent: AudioSegment = AudioSegment.silent(time, 24000)
-        return silent.raw_data  # type: ignore
+    async def write_pcm(self, attempt: Path, cancel_event=None):
+        with attempt.open("wb") as output:
+            for idx, content in enumerate(self.parsed):
+                audio_io.check_cancelled(cancel_event)
+                decoded = attempt.with_suffix(".decoded")
+                await self.generate_audio(content, decoded, cancel_event)
+                with decoded.open("rb") as source:
+                    shutil.copyfileobj(source, output)
+                if idx < len(self.parsed) - 1:
+                    self.write_pause(output)
 
-    async def generate_audio(self, text: str) -> bytes:
-        logger.debug(f"Generating audio for: <{text}>")
-        # this genertes the real TTS using edge_tts for this part.
-        temp_chunk = io.BytesIO()
+    async def generate_audio(self, text, decoded, cancel_event):
+        # One stream may deliver many packets belonging to the same MP3.
+        source = decoded.with_suffix(".mp3")
         communicate = edge_tts.Communicate(text, self.voice_name, **self.kwargs)
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                temp_chunk.write(chunk["data"])
-
-        if temp_chunk.getbuffer().nbytes == 0:
-            raise RuntimeError("EdgeTTS received empty audio stream for text chunk")
-        temp_chunk.seek(0)
+        with source.open("wb") as stream:
+            async for chunk in communicate.stream():
+                audio_io.check_cancelled(cancel_event)
+                if chunk["type"] == "audio":
+                    stream.write(chunk["data"])
+            if not stream.tell():
+                raise RuntimeError("EdgeTTS received empty audio stream for text chunk")
         try:
-            logger.debug("Decoding the chunk")
-            decoded_chunk = AudioSegment.from_mp3(temp_chunk)
-        except (InterruptedError, asyncio.CancelledError):
+            size = await audio_io.async_decode_audio_to_pcm_file(source, decoded, cancel_event=cancel_event)
+        except (InterruptedError, FileNotFoundError, asyncio.CancelledError):
             raise
-        except Exception as e:
-            raise RuntimeError(f"Failed to decode EdgeTTS audio chunk: {e}") from e
-        if len(decoded_chunk.raw_data) == 0:
-            raise RuntimeError("EdgeTTS decoded empty audio for non-empty text chunk")
-        logger.debug("Returning the decoded chunk")
-        return decoded_chunk.raw_data  # type: ignore
-
-    async def get_audio_stream(self) -> io.BytesIO:
-        audio = await self.get_audio_segment()
-        if not audio.raw_data:
-            raise ValueError("EdgeTTS found no meaningful text to synthesize")
-
-        output_bytes = io.BytesIO()
-        audio.export(output_bytes, format=self.output_format_ext)
-        output_bytes.seek(0)
-        return output_bytes
-
-    async def get_audio_segment(self) -> AudioSegment:
-        """
-        Generate and return an AudioSegment (PCM) so callers can merge in-memory
-        and perform a single encode at the end to avoid quality loss.
-        """
-        if not self.parsed:
-            return AudioSegment.silent(0, frame_rate=24000)
-        await self.chunkify()
-        self.file.seek(0)
-        return AudioSegment.from_raw(self.file, sample_width=2, frame_rate=24000, channels=1)
+        except Exception as exc:
+            detail = getattr(exc, "stderr", None) or str(exc)
+            if getattr(exc, "errno", None) == errno.ENOSPC or "No space left" in detail:
+                raise OSError(errno.ENOSPC, detail) from exc
+            raise RuntimeError(f"Failed to decode EdgeTTS audio chunk: {detail}") from exc
+        if not size or size % 2:
+            raise RuntimeError("EdgeTTS decoded empty audio or incomplete PCM frame")
 
 
 class EdgeTTSProvider(BaseTTSProvider):
@@ -215,71 +195,74 @@ class EdgeTTSProvider(BaseTTSProvider):
         # just use the same value as azure-tts-provider now, change it if needed.
         max_chars = 1800 if self.config.language.startswith("zh") else 3000
 
-        text_chunks = split_text(text, max_chars, self.config.language)
         cancel_event = getattr(self.config, "_cancel_event", None)
-
-        # Build in-memory PCM segments for each chunk, then export once to MP3 at target bitrate
-        segments: list[AudioSegment] = []
-        for i, chunk in enumerate(text_chunks, 1):
-            if cancel_event is not None and cancel_event.is_set():
-                raise InterruptedError("Conversion cancelled")
-            chunk_id = f"chapter-{audio_tags.idx}_{audio_tags.title}_chunk_{i}_of_{len(text_chunks)}"
-            logger.info(f"Processing {chunk_id}, length={len(chunk)}")
-            logger.debug(f"Processing {chunk_id}, length={len(chunk)}, text=[{chunk}]")
-
-            for retry in range(MAX_RETRIES):
-                if cancel_event is not None and cancel_event.is_set():
-                    raise InterruptedError("Conversion cancelled")
-                try:
-                    communicate = CommWithPauses(
-                        text=chunk,
-                        voice_name=self.config.voice_name,
-                        break_string=self.get_break_string().strip(),
-                        break_duration=int(self.config.break_duration),
-                        output_format_ext=self.get_output_file_extension(),
-                        rate=self.config.voice_rate,
-                        volume=self.config.voice_volume,
-                        pitch=self.config.voice_pitch,
-                        proxy=self.config.proxy,
-                    )
-                    segment = asyncio.run(
-                        asyncio.wait_for(communicate.get_audio_segment(), CHUNK_TIMEOUT_SECONDS)
-                    )
-                    if segment.raw_data:
-                        segments.append(segment)
-                    break  # success
-                except (InterruptedError, ValueError):
-                    raise
-                except Exception as e:
-                    logger.warning(
-                        f"Error while converting text to speech for {chunk_id} (attempt {retry + 1}/{MAX_RETRIES}): {e}"
-                    )
-                    if retry < MAX_RETRIES - 1:
-                        sleep_time = min(60, 2**retry)
-                        logger.warning(
-                            f"Sleeping for {sleep_time} seconds before retrying, you can also stop the program manually and check error logs."
-                        )
-                        if cancel_event is None:
-                            sleep(sleep_time)
-                        elif cancel_event.wait(sleep_time):
-                            raise InterruptedError("Conversion cancelled") from e
-                    else:
-                        raise
-
-        if cancel_event is not None and cancel_event.is_set():
-            raise InterruptedError("Conversion cancelled")
-        if not segments:
+        audio_io.check_cancelled(cancel_event)
+        marker = self.get_break_string().strip()
+        chunks = list(self._split_chunks(text, marker, max_chars))
+        if not chunks:
             raise ValueError("EdgeTTS found no meaningful text to synthesize")
-        # Merge all PCM segments
-        combined = AudioSegment.empty()
-        for seg in segments:
-            combined += seg
 
-        # Export once to MP3 at the desired bitrate to avoid downsampling artifacts
-        target_bitrate = self._get_target_bitrate()
-        combined.export(output_file, format=self.get_output_file_extension(), bitrate=target_bitrate).close()
+        with TemporaryDirectory() as directory:
+            chapter = Path(directory) / "chapter.pcm"
+            attempt = Path(directory) / "attempt.pcm"
+            with chapter.open("wb") as output:
+                for i, (chunk, pause_before) in enumerate(chunks, 1):
+                    comm = CommWithPauses(
+                        chunk, self.config.voice_name, marker, int(self.config.break_duration),
+                        rate=self.config.voice_rate, volume=self.config.voice_volume,
+                        pitch=self.config.voice_pitch, proxy=self.config.proxy,
+                    )
+                    self._write_chunk(comm, attempt, cancel_event, f"chapter-{audio_tags.idx}_{i}_of_{len(chunks)}")
+                    # Commit only a complete attempt. write_pcm truncates partial attempts on retry.
+                    if pause_before:
+                        comm.write_pause(output)
+                    with attempt.open("rb") as source:
+                        shutil.copyfileobj(source, output)
 
-        set_audio_tags(output_file, audio_tags)
+            with audio_io.stage_atomic_output(output_file) as staged:
+                audio_io.export_pcm_file_to_audio(chapter, staged, self.get_output_file_extension(),
+                                                  bitrate=self._get_target_bitrate(), cancel_event=cancel_event)
+                set_audio_tags(staged, audio_tags)
+                audio_io.check_cancelled(cancel_event)
+
+    def _split_chunks(self, text, marker, max_chars):
+        """Keep pause markers intact and distinguish semantic breaks from length splits."""
+        pending = ""
+        pause_before = False
+        for part in text.split(marker):
+            first = True
+            for piece in split_text(part, max_chars, self.config.language):
+                if not any(char.isalnum() for char in piece):
+                    continue
+                if pending and first and len(pending) + len(marker) + len(piece) <= max_chars:
+                    pending += marker + piece
+                else:
+                    if pending:
+                        yield pending, pause_before
+                        pause_before = first
+                    pending = piece
+                first = False
+        if pending:
+            yield pending, pause_before
+
+    def _write_chunk(self, comm, attempt, cancel_event, chunk_id):
+        logger.info("Processing %s", chunk_id)
+        for retry in range(MAX_RETRIES):
+            audio_io.check_cancelled(cancel_event)
+            try:
+                asyncio.run(asyncio.wait_for(comm.write_pcm(attempt, cancel_event), CHUNK_TIMEOUT_SECONDS))
+                return
+            except (InterruptedError, FileNotFoundError, ValueError):
+                raise
+            except Exception as exc:
+                if getattr(exc, "errno", None) == errno.ENOSPC or retry == MAX_RETRIES - 1:
+                    raise
+                delay = min(60, 2**retry)
+                logger.warning("Failed %s (%s), retrying in %s seconds", chunk_id, exc, delay)
+                if cancel_event is None:
+                    sleep(delay)
+                elif cancel_event.wait(delay):
+                    raise InterruptedError("Conversion cancelled") from exc
 
     def estimate_cost(self, total_chars):
         return math.ceil(total_chars / 1000) * self.price

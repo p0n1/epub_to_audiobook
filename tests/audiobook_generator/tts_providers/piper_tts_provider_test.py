@@ -87,7 +87,7 @@ class TestPiperTtsProvider(unittest.TestCase):
         with (
             patch.object(self.provider, "download_voice_model", return_value=self.model_path),
             patch.object(piper.subprocess, "run", side_effect=failure) as run,
-            patch.object(piper.AudioSegment, "from_wav") as from_wav,
+            patch.object(piper.audio_io, "transcode_audio_file") as from_wav,
         ):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.provider.text_to_speech("Hello world.", "chapter.mp3", None)
@@ -202,7 +202,7 @@ class TestPiperTtsProvider(unittest.TestCase):
         with (
             patch.dict("os.environ", {"PATH": str(self.executable.parent)}),
             patch.object(piper.subprocess, "run", side_effect=child),
-            patch.object(piper.AudioSegment, "from_wav") as decode,
+            patch.object(piper.audio_io, "transcode_audio_file") as decode,
             self.assertRaisesRegex(RuntimeError, "non-empty WAV"),
         ):
             self.provider.text_to_speech("Hello.", "chapter.mp3", None)
@@ -249,7 +249,7 @@ class TestPiperTtsProvider(unittest.TestCase):
 
         with (
             patch.object(piper.subprocess, "Popen", side_effect=start_child),
-            patch.object(piper.AudioSegment, "export") as export,
+            patch.object(piper.audio_io, "transcode_audio_file") as export,
             self.assertRaisesRegex(InterruptedError, "Conversion cancelled"),
         ):
             self.provider.text_to_speech("Hello.", "chapter.mp3", None)
@@ -295,9 +295,10 @@ class TestPiperTtsProvider(unittest.TestCase):
         }.items():
             self.assertEqual(environment[key], value)
         export.assert_called_once()
-        self.assertEqual(export.call_args.args[1:], ("chapter.mp3", None))
+        self.assertEqual(export.call_args.args[1:], ("chapter.mp3", None, (22050, 2, 1)))
 
     def test_remote_wyoming_uses_host_and_port_without_docker(self):
+        self.config.output_format = "wav"
         for port, expected_port in (("12345", 12345), ("", 10200)):
             with (
                 self.subTest(port=port),
@@ -305,21 +306,52 @@ class TestPiperTtsProvider(unittest.TestCase):
                 patch.object(piper, "get_container") as docker,
                 patch.object(piper, "get_docker_client") as docker_client,
                 patch.object(piper, "AsyncTcpClient", autospec=True) as tcp_client,
-                patch.object(self.provider, "_export_audio") as export,
             ):
                 tcp_client.return_value.read_event.side_effect = [
                     SimpleNamespace(type="audio-start", data={"rate": 16000, "width": 16, "channels": 1}),
-                    SimpleNamespace(type="audio-chunk", payload=b"\0\0\1\0"),
+                    SimpleNamespace(type="audio-chunk", payload=b"\0\0"),
+                    SimpleNamespace(type="audio-chunk", payload=b"\1\0"),
                     SimpleNamespace(type="audio-stop"),
                 ]
-                self.provider.text_to_speech("Hello.", "chapter.mp3", None)
+                self.provider.text_to_speech("Hello.", str(self.wav_path), None)
             tcp_client.assert_called_once_with("piper.invalid", expected_port)
             docker.assert_not_called()
             docker_client.assert_not_called()
-            segment, filepath, _ = export.call_args.args
-            self.assertEqual(filepath, "chapter.mp3")
-            self.assertEqual(segment.raw_data, b"\0\0\1\0")
-            self.assertEqual((segment.frame_rate, segment.sample_width, segment.channels), (16000, 2, 1))
+            with wave.open(str(self.wav_path), "rb") as audio:
+                self.assertEqual(audio.readframes(2), b"\0\0\1\0")
+                self.assertEqual(audio.getparams()[:3], (1, 2, 16000))
+
+    def test_invalid_output_format_is_rejected(self):
+        for fmt in ("../mp3", "pcm", "bogus", "mp3/../../tmp"):
+            self.config.output_format = fmt
+            with self.subTest(fmt=fmt), self.assertRaisesRegex(ValueError, "output format"):
+                piper.PiperTTSProvider(self.config)
+
+    def test_wyoming_rejects_unsupported_widths(self):
+        for width in (1, 3, 4, 8, 17, 24, 32):
+            with (
+                self.subTest(width=width),
+                patch.dict("os.environ", {"PIPER_HOST": "piper.invalid"}),
+                patch.object(piper, "AsyncTcpClient", autospec=True) as client,
+                self.assertRaisesRegex(ValueError, "sample width"),
+            ):
+                client.return_value.read_event.return_value = SimpleNamespace(type="audio-start", data={"width": width})
+                self.provider.text_to_speech("Hello", str(self.wav_path), None)
+            self.assertFalse(self.wav_path.exists())
+
+    def test_local_header_only_wav_does_not_replace_output(self):
+        def empty(cmd, **kwargs):
+            with wave.open(cmd[-1], "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+
+        self.wav_path.write_bytes(b"original")
+        with (
+            patch.object(self.provider, "download_voice_model", return_value=self.model_path),
+            patch.object(piper.subprocess, "run", side_effect=empty),
+            self.assertRaisesRegex(RuntimeError, "empty WAV"),
+        ):
+            self.provider.text_to_speech("Hello", str(self.wav_path), None)
+        self.assertEqual(self.wav_path.read_bytes(), b"original")
 
     def test_wyoming_error_eof_and_empty_audio_are_conversion_errors(self):
         for event, message in (
@@ -331,7 +363,7 @@ class TestPiperTtsProvider(unittest.TestCase):
                 self.subTest(event=event),
                 patch.dict("os.environ", {"PIPER_HOST": "piper.invalid"}),
                 patch.object(piper, "AsyncTcpClient", autospec=True) as tcp_client,
-                patch.object(piper.AudioSegment, "export") as export,
+                patch.object(piper.audio_io, "export_pcm_file_to_audio") as export,
                 self.assertRaisesRegex(RuntimeError, message),
             ):
                 tcp_client.return_value.read_event.return_value = event
@@ -347,7 +379,7 @@ class TestPiperTtsProvider(unittest.TestCase):
                 patch.dict("os.environ", {"PIPER_HOST": "piper.invalid"}),
                 patch.object(piper, "AsyncTcpClient", autospec=True) as tcp_client,
                 patch.object(piper, "WYOMING_READ_TIMEOUT", 3 if cancel_read else 0.01),
-                patch.object(piper.AudioSegment, "export") as export,
+                patch.object(piper.audio_io, "export_pcm_file_to_audio") as export,
             ):
                 cancel = self.config._cancel_event = Event()
 

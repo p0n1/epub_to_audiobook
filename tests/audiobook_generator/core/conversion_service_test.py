@@ -270,6 +270,7 @@ class TestConversionService(unittest.TestCase):
         self.output.mkdir()
         self.chapter_path(2).write_bytes(b"existing audio")
         expected_path = str(self.output / "The_Book.m4b")
+        self.config.m4b_bitrate = "96k"
         package.return_value = expected_path
 
         result = self.service.convert(self.config, chapter_indices=[2, 1], cancel_event=cancel)
@@ -283,6 +284,7 @@ class TestConversionService(unittest.TestCase):
             book_author="The Author",
             cover_path=str(self.output / "cover.png"),
             cancel_event=cancel,
+            bitrate="96k",
         )
         self.assertEqual(result.m4b_path, expected_path)
 
@@ -459,13 +461,15 @@ class TestConversionService(unittest.TestCase):
         self.assertTrue(result.cancelled)
         self.assertEqual(len(set(provider_threads)), 2)
         self.assertEqual(self.provider_factory.call_count, 3)
-        self.assertEqual(result.completed_chapters, [1, 2])
-        self.assertEqual([idx for idx, _, _ in result.output_files], [1, 2])
-        self.assertEqual([event.chapter_idx for event in events if event.event_type == "chapter_completed"], [2, 1])
+        self.assertEqual(result.completed_chapters, [2])
+        self.assertEqual([idx for idx, _, _ in result.output_files], [2])
+        self.assertEqual([event.chapter_idx for event in events if event.event_type == "chapter_completed"], [2])
+        self.assertFalse(self.chapter_path(1).exists())
+        self.assertTrue(self.chapter_path(2).exists())
         self.assertCountEqual(
             [event.chapter_idx for event in events if event.event_type == "chapter_started"], [1, 2],
         )
-        self.assertEqual(events[-1], ConversionEvent("cancelled", completed_chapters=2, total_chapters=4))
+        self.assertEqual(events[-1], ConversionEvent("cancelled", completed_chapters=1, total_chapters=4))
         package.assert_not_called()
         self.assertIsNone(result.m4b_path)
 
@@ -489,8 +493,9 @@ class TestConversionService(unittest.TestCase):
 
         self.assertTrue(cancel.is_set())
         self.assertTrue(result.cancelled)
-        self.assertEqual(result.completed_chapters, [1])
-        self.assertEqual(events[-1], ConversionEvent("cancelled", completed_chapters=1, total_chapters=4))
+        self.assertEqual(result.completed_chapters, [])
+        self.assertFalse(self.chapter_path(1).exists())
+        self.assertEqual(events[-1], ConversionEvent("cancelled", completed_chapters=0, total_chapters=4))
 
     def test_pre_cancelled_conversion_creates_no_outputs(self):
         cancel = threading.Event()

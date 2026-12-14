@@ -272,6 +272,14 @@ class TestAzureSpeechRequest(unittest.TestCase):
                 if output_format in expected:
                     self.assertEqual(extension, expected[output_format])
 
+    def test_raw_m4b_is_rejected_before_synthesis(self):
+        config = get_azure_config()
+        config.output_m4b = True
+        config.output_format = "raw-24khz-16bit-mono-pcm"
+        with patch.object(azure.requests, "post") as post, self.assertRaisesRegex(ValueError, "M4B"):
+            AzureTTSProvider(config)
+        post.assert_not_called()
+
     def test_raw_format_audio_is_merged_across_requests(self):
         for output_format in ("g722-16khz-64kbps", "raw-8khz-8bit-mono-alaw", "raw-8khz-8bit-mono-mulaw"):
             with (
@@ -281,7 +289,7 @@ class TestAzureSpeechRequest(unittest.TestCase):
                 patch.object(azure.requests, "post", side_effect=[
                     Mock(text="token"), Mock(content=b"first"), Mock(content=b"second")
                 ]),
-                patch.object(azure, "set_audio_tags"),
+                patch.object(azure, "set_audio_tags") as tag,
             ):
                 config = get_azure_config()
                 config.output_format = output_format
@@ -289,6 +297,7 @@ class TestAzureSpeechRequest(unittest.TestCase):
                 output = Path(directory) / f"chapter.{provider.get_output_file_extension()}"
                 provider.text_to_speech("First Second", str(output), self.tags)
                 self.assertEqual(output.read_bytes(), b"firstsecond")
+                tag.assert_not_called()
 
 
 if __name__ == '__main__':

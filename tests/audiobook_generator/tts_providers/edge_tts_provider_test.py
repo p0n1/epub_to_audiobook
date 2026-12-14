@@ -1,17 +1,22 @@
 import asyncio
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from pydub import AudioSegment
-
 from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core import audio_io
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.tts_providers import edge_tts_provider
-from audiobook_generator.tts_providers.edge_tts_provider import CommWithPauses, EdgeTTSProvider
+from audiobook_generator.tts_providers.edge_tts_provider import (
+    CommWithPauses,
+    EdgeTTSProvider,
+)
 
 
 def get_edge_config():
@@ -167,26 +172,35 @@ class TestEdgeTtsProvider(unittest.TestCase):
     def test_punctuation_only_without_breaks_does_not_call_edge(self):
         comm = CommWithPauses(" ... ", "en-US-GuyNeural", "@BRK#")
         self.assertEqual(comm.parsed, [])
-        with patch.object(comm, "generate_audio") as generate:
-            self.assertEqual(asyncio.run(comm.get_audio_segment()).raw_data, b"")
+        with patch.object(comm, "generate_audio") as generate, tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "empty.pcm"
+            asyncio.run(comm.write_pcm(path))
+            self.assertEqual(path.read_bytes(), b"")
         generate.assert_not_called()
 
     def test_punctuation_only_chapter_is_not_exported(self):
         provider = EdgeTTSProvider(get_edge_config())
-        with patch.object(AudioSegment, "export") as export:
+        with patch.object(audio_io, "export_pcm_file_to_audio") as export:
             with self.assertRaisesRegex(ValueError, "no meaningful text"):
                 provider.text_to_speech("...", "chapter.mp3", AudioTags("t", "a", "b", 1))
         export.assert_not_called()
 
     def test_duplicate_text_before_last_segment_still_gets_a_pause(self):
         comm = CommWithPauses("same @BRK# other @BRK# same", "en-US-GuyNeural", "@BRK#")
-        with (
-            patch.object(comm, "generate_audio", side_effect=[b"aa", b"bb", b"aa"]),
-            patch.object(comm, "generate_pause", return_value=b"00") as pause,
-        ):
-            segment = asyncio.run(comm.get_audio_segment())
-        self.assertEqual(segment.raw_data, b"aa00bb00aa")
-        self.assertEqual(pause.call_count, 2)
+        async def generate(text, path, cancel_event):
+            path.write_bytes(b"aa" if text == "same" else b"bb")
+
+        with patch.object(comm, "generate_audio", generate), tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "speech.pcm"
+            asyncio.run(comm.write_pcm(path))
+            pause = bytes(48 * 1250)
+            self.assertEqual(path.read_bytes(), b"aa" + pause + b"bb" + pause + b"aa")
+
+    def test_pause_at_chunk_boundary_but_not_at_length_split(self):
+        provider = EdgeTTSProvider(get_edge_config())
+        with patch.object(edge_tts_provider, "split_text", side_effect=[["first", "next"], ["..."], ["last"]]):
+            chunks = list(provider._split_chunks("first next@BRK#...@BRK#last", "@BRK#", 6))
+        self.assertEqual(chunks, [("first", False), ("next", False), ("last", True)])
 
     def test_fixed_locale_names_match_supported_voices(self):
         languages = edge_tts_provider.get_edge_tts_supported_language()
@@ -198,11 +212,10 @@ class TestEdgeTtsProvider(unittest.TestCase):
                 self.assertTrue(any(voice.startswith(locale + "-") for voice in voices))
 
     def test_empty_or_undecodable_audio_is_retried_and_never_published(self):
-        valid_audio = AudioSegment.silent(10, frame_rate=24000)
         for payload, decoded, message in (
             (b"", None, "received empty audio stream"),
             (b"invalid", OSError("corrupt MP3"), "Failed to decode EdgeTTS audio chunk"),
-            (b"invalid", AudioSegment.empty(), "decoded empty audio"),
+            (b"invalid", 0, "decoded empty audio"),
         ):
             with self.subTest(message=message):
                 async def stream():
@@ -210,8 +223,8 @@ class TestEdgeTtsProvider(unittest.TestCase):
 
                 with (
                     patch.object(edge_tts_provider.edge_tts, "Communicate") as communicate,
-                    patch.object(AudioSegment, "from_mp3", side_effect=[decoded] * 2),
-                    patch.object(AudioSegment, "export") as export,
+                    patch.object(audio_io, "async_decode_audio_to_pcm_file", side_effect=[decoded] * 2),
+                    patch.object(audio_io, "export_pcm_file_to_audio") as export,
                     patch.object(edge_tts_provider, "MAX_RETRIES", 2),
                     patch.object(edge_tts_provider, "sleep") as sleep,
                 ):
@@ -226,30 +239,83 @@ class TestEdgeTtsProvider(unittest.TestCase):
                 sleep.assert_called_once_with(1)
                 export.assert_not_called()
 
-        async def stream_once():
-            yield {"type": "audio", "data": b"mp3"}
+    def test_partial_attempt_is_rolled_back_before_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "chapter.mp3"
+            chunks = {}
+            for name, frames, frequency in (("First", 3600, 440), ("Second", 4800, 880)):
+                path = Path(tmp) / f"{name}.mp3"
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                                f"sine=frequency={frequency}:sample_rate=24000",
+                                "-af", f"atrim=end_sample={frames}", str(path)], check=True)
+                chunks[name] = path.read_bytes()
 
-        with (
-            patch.object(edge_tts_provider.edge_tts, "Communicate") as communicate,
-            patch.object(AudioSegment, "from_mp3", side_effect=[OSError("corrupt MP3"), valid_audio]),
-            patch.object(AudioSegment, "export") as export,
-            patch.object(edge_tts_provider, "sleep"),
-            patch.object(edge_tts_provider, "set_audio_tags"),
-        ):
-            communicate.return_value.stream.side_effect = stream_once
-            provider.text_to_speech("Hello.", "chapter.mp3", AudioTags("t", "a", "b", 1))
-        self.assertEqual(communicate.call_count, 2)
-        export.assert_called_once()
+            calls = []
+
+            def communicate(text, *args, **kwargs):
+                calls.append(text)
+
+                async def stream():
+                    payload = b"broken" if len(calls) == 2 else chunks[text]
+                    yield {"type": "audio", "data": payload[:25]}
+                    yield {"type": "audio", "data": payload[25:]}
+
+                return MagicMock(stream=stream)
+
+            config = get_edge_config()
+            config.break_duration = 100
+            with (
+                patch.object(edge_tts_provider.edge_tts, "Communicate", communicate),
+                patch.object(edge_tts_provider, "sleep") as delay,
+                patch.object(audio_io, "export_pcm_file_to_audio", wraps=audio_io.export_pcm_file_to_audio) as encode,
+            ):
+                EdgeTTSProvider(config).text_to_speech("First @BRK# Second", str(output), AudioTags("t", "a", "b", 1))
+            self.assertEqual(calls, ["First", "Second"] * 2)
+            delay.assert_called_once_with(1)
+            encode.assert_called_once()
+            self.assertEqual(encode.call_args.kwargs["bitrate"], "48k")
+            pcm = output.with_suffix(".pcm")
+            self.assertEqual(audio_io.decode_audio_to_pcm_file(output, pcm), (3600 + 2400 + 4800) * 2)
+            samples = memoryview(pcm.read_bytes()).cast("h")
+            self.assertLess(max(map(abs, samples[4100:5500])), 20)
+            for part, frequency in ((samples[:3600], 440), (samples[6000:], 880)):
+                cycles = sum(a < 0 <= b for a, b in zip(part, part[1:]))
+                self.assertAlmostEqual(cycles, len(part) * frequency / 24000, delta=2)
+
+    def test_cancelling_decode_reaps_child_and_discards_partial_output(self):
+        async def run(path):
+            started = asyncio.Event()
+            spawn = asyncio.create_subprocess_exec
+
+            async def slow_decoder(*command, **kwargs):
+                nonlocal child
+                child = await spawn(sys.executable, "-c", "import time; time.sleep(60)", **kwargs)
+                Path(command[-1]).write_bytes(b"partial")
+                started.set()
+                return child
+
+            child = None
+            with patch.object(asyncio, "create_subprocess_exec", slow_decoder):
+                task = asyncio.create_task(audio_io.async_decode_audio_to_pcm_file("source.mp3", path))
+                await asyncio.wait_for(started.wait(), 5)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, 3)
+                self.assertIsNotNone(child.returncode)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(run(Path(tmp) / "out.pcm"))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
 
 
 class TestEdgeTtsChunkTimeout(unittest.TestCase):
 
-    def _run(self, get_audio_segment):
+    def _run(self, write_pcm):
         provider = EdgeTTSProvider(get_edge_config())
         with patch.object(edge_tts_provider, "CHUNK_TIMEOUT_SECONDS", 0.05), \
              patch.object(edge_tts_provider, "MAX_RETRIES", 2), \
              patch.object(edge_tts_provider, "sleep", lambda _: None), \
-             patch.object(CommWithPauses, "get_audio_segment", get_audio_segment), \
+             patch.object(CommWithPauses, "write_pcm", write_pcm), \
              tempfile.TemporaryDirectory() as tmp:
             out = os.path.join(tmp, "out.mp3")
             provider.text_to_speech("Hello world.", out, AudioTags("t", "a", "b", 1))
@@ -258,7 +324,7 @@ class TestEdgeTtsChunkTimeout(unittest.TestCase):
     def test_stalled_chunk_times_out_and_raises_after_retries(self):
         calls = []
 
-        async def hang(_self):
+        async def hang(_self, path, cancel_event):
             calls.append(1)
             await asyncio.sleep(3600)
 
@@ -269,11 +335,11 @@ class TestEdgeTtsChunkTimeout(unittest.TestCase):
     def test_stalled_chunk_is_retried(self):
         calls = []
 
-        async def hang_once(_self):
+        async def hang_once(_self, path, cancel_event):
             calls.append(1)
             if len(calls) == 1:
                 await asyncio.sleep(3600)
-            return AudioSegment.silent(100, 24000)
+            path.write_bytes(bytes(4800))
 
         self.assertTrue(self._run(hang_once))
         self.assertEqual(len(calls), 2)
@@ -293,7 +359,7 @@ class TestEdgeTtsChunkTimeout(unittest.TestCase):
         with (
             patch.object(cancel, "wait", side_effect=backoff) as wait,
             patch.object(edge_tts_provider, "sleep", side_effect=AssertionError("backoff must be interruptible")),
-            patch.object(CommWithPauses, "get_audio_segment", side_effect=OSError("network unavailable")) as attempt,
+            patch.object(CommWithPauses, "write_pcm", side_effect=OSError("network unavailable")) as attempt,
             tempfile.TemporaryDirectory() as tmp,
             ThreadPoolExecutor(max_workers=1) as executor,
         ):
@@ -315,7 +381,7 @@ class TestEdgeTtsChunkTimeout(unittest.TestCase):
         with (
             patch.object(edge_tts_provider, "MAX_RETRIES", 9),
             patch.object(edge_tts_provider, "sleep") as sleep,
-            patch.object(CommWithPauses, "get_audio_segment", side_effect=OSError("offline")) as attempt,
+            patch.object(CommWithPauses, "write_pcm", side_effect=OSError("offline")) as attempt,
             self.assertRaisesRegex(OSError, "offline"),
         ):
             provider.text_to_speech("Hello.", "chapter.mp3", AudioTags("t", "a", "b", 1))
@@ -328,7 +394,7 @@ class TestEdgeTtsChunkTimeout(unittest.TestCase):
             with (
                 self.subTest(error=error),
                 patch.object(edge_tts_provider, "sleep") as sleep,
-                patch.object(CommWithPauses, "get_audio_segment", side_effect=error) as attempt,
+                patch.object(CommWithPauses, "write_pcm", side_effect=error) as attempt,
                 self.assertRaises(error),
             ):
                 provider.text_to_speech("Hello.", "chapter.mp3", AudioTags("t", "a", "b", 1))

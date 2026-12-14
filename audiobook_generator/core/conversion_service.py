@@ -14,6 +14,7 @@ from typing import Callable, Optional, Sequence
 
 from audiobook_generator.book_parsers.base_book_parser import BaseBookParser, get_book_parser
 from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core.audio_io import FORMATS, RAW_FORMATS
 from audiobook_generator.core.audio_packager import package_m4b
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.cover_image import CoverImage
@@ -104,7 +105,8 @@ def _staged_output(path):
 
 
 def _process_chapter(
-    config: GeneralConfig, provider: BaseTTSProvider, tags: AudioTags, text: str
+    config: GeneralConfig, provider: BaseTTSProvider, tags: AudioTags, text: str,
+    cancel_event: Optional[threading.Event] = None,
 ) -> tuple[str, Optional[str]]:
     def chapter_path(ext: str) -> str:
         filename = make_safe_filename(
@@ -123,7 +125,10 @@ def _process_chapter(
     if config.preview:
         return "chapter_completed", None
 
-    audio_ext = "." + provider.get_output_file_extension()
+    extension = provider.get_output_file_extension()
+    if extension not in FORMATS and extension not in RAW_FORMATS:
+        raise ValueError(f"Unsupported audio format: {extension}")
+    audio_ext = "." + extension
     output_file = chapter_path(audio_ext)
     if config.skip_existing and os.path.isfile(output_file) and os.path.getsize(output_file) > 0:
         return "chapter_skipped", output_file
@@ -131,6 +136,8 @@ def _process_chapter(
     with tempfile.TemporaryDirectory(dir=config.output_folder) as staging_dir:
         staged_file = os.path.join(staging_dir, "chapter" + audio_ext)
         provider.text_to_speech(text, staged_file, tags)
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Conversion cancelled")
         os.replace(staged_file, output_file)
     return "chapter_completed", output_file
 
@@ -271,7 +278,7 @@ class ConversionService:
                         worker_config._cancel_event = cancel_event
                         worker.provider = self._tts_provider_factory(worker_config)
                     chapter_provider = worker.provider
-                event_type, output_file = _process_chapter(config, chapter_provider, tags, text)
+                event_type, output_file = _process_chapter(config, chapter_provider, tags, text, cancel_event)
             except Exception as exc:
                 if cancel_event.is_set():
                     return
@@ -364,6 +371,7 @@ class ConversionService:
                         book_author=result.book_author,
                         cover_path=result.cover_path,
                         cancel_event=cancel_event,
+                        bitrate=config.m4b_bitrate,
                     )
                 except KeyboardInterrupt:
                     cancel_event.set()

@@ -6,16 +6,18 @@ import re
 import shutil
 import subprocess
 import tempfile
+import wave
 from contextlib import suppress
 from pathlib import Path
 from threading import Lock
 
 import requests
-from pydub import AudioSegment
 from wyoming.client import AsyncTcpClient
 from wyoming.tts import Synthesize
 
 from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core import audio_io
+from audiobook_generator.core.audio_io import check_cancelled
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.utils.docker_helper import get_container, get_docker_client, is_env_var_equal, \
@@ -27,11 +29,6 @@ logger = logging.getLogger(__name__)
 PIPER_DOCKER_LABELS = {"managed_by": "epub_to_audiobook"}
 PIPER_DOCKER_LOCK = Lock()
 WYOMING_READ_TIMEOUT = 60
-
-
-def _check_cancelled(cancel_event):
-    if cancel_event is not None and cancel_event.is_set():
-        raise InterruptedError("Conversion cancelled")
 
 
 class PiperTTSProvider(BaseTTSProvider):
@@ -48,7 +45,8 @@ class PiperTTSProvider(BaseTTSProvider):
         return f"PiperTTSProvider(config={self.config})"
 
     def validate_config(self):
-        pass
+        if self.config.output_format not in audio_io.FORMATS:
+            raise ValueError(f"Unsupported Piper output format: {self.config.output_format}")
 
     def text_to_speech(self, text: str, output_file: str, audio_tags: AudioTags):
         # Piper-specific text processing
@@ -64,7 +62,7 @@ class PiperTTSProvider(BaseTTSProvider):
 
     def check_docker_values_match(self, cancel_event):
         with PIPER_DOCKER_LOCK:
-            _check_cancelled(cancel_event)
+            check_cancelled(cancel_event)
             if self.docker_values_checked:
                 return
             self._ensure_docker_container(cancel_event)
@@ -95,7 +93,7 @@ class PiperTTSProvider(BaseTTSProvider):
                 container = None
 
         if container is None:
-            _check_cancelled(cancel_event)
+            check_cancelled(cancel_event)
             logger.info("Starting docker container")
             container = get_docker_client().containers.run(
                 image=self.config.piper_docker_image,
@@ -119,8 +117,7 @@ class PiperTTSProvider(BaseTTSProvider):
                     logger.exception("Could not remove Piper container after startup failed")
                 raise
 
-    async def synthesize_speech(self, text: str, host: str, port: int) -> AudioSegment:
-        audio_data = bytearray()
+    async def synthesize_speech(self, text: str, host: str, port: int, audio_data) -> tuple[int, int, int]:
         sample_rate = 22050
         sample_width = 2
         channels = 1
@@ -140,26 +137,23 @@ class PiperTTSProvider(BaseTTSProvider):
                 if response_event.type == "audio-start":
                     sample_rate = response_event.data.get("rate", sample_rate)
                     sample_width = response_event.data.get("width", sample_width)
-                    if sample_width > 4:
-                        sample_width //= 8
+                    if sample_width == 16:
+                        sample_width = 2
+                    if sample_width != 2:
+                        raise ValueError(f"Unsupported Piper sample width: {sample_width}")
                     channels = response_event.data.get("channels", channels)
                 elif response_event.type == "audio-chunk":
-                    audio_data.extend(response_event.payload or b"")
+                    audio_data.write(response_event.payload or b"")
                 elif response_event.type == "audio-stop":
-                    if not audio_data and text.strip():
+                    if not audio_data.tell():
                         raise RuntimeError("Piper Wyoming returned empty audio")
-                    return AudioSegment(
-                        data=bytes(audio_data),
-                        sample_width=sample_width,
-                        frame_rate=sample_rate,
-                        channels=channels,
-                    )
+                    return sample_rate, sample_width, channels
                 else:
                     logger.debug("Ignoring Wyoming event type: %s", response_event.type)
 
     def _text_to_speech_docker(self, text: str, output_file: str, audio_tags: AudioTags):
         cancel_event = getattr(self.config, "_cancel_event", None)
-        _check_cancelled(cancel_event)
+        check_cancelled(cancel_event)
         host = os.environ.get("PIPER_HOST")
         if host:
             port = int(os.environ.get("PIPER_PORT") or self.docker_port)
@@ -167,14 +161,14 @@ class PiperTTSProvider(BaseTTSProvider):
             host, port = "localhost", self.docker_port
             self.check_docker_values_match(cancel_event)
 
-        async def synthesize():
-            _check_cancelled(cancel_event)
+        async def synthesize(output):
+            check_cancelled(cancel_event)
             if cancel_event is None:
-                return await self.synthesize_speech(text, host, port)
-            task = asyncio.create_task(self.synthesize_speech(text, host, port))
+                return await self.synthesize_speech(text, host, port, output)
+            task = asyncio.create_task(self.synthesize_speech(text, host, port, output))
             try:
                 while not task.done():
-                    _check_cancelled(cancel_event)
+                    check_cancelled(cancel_event)
                     await asyncio.wait((task,), timeout=0.1)
                 return task.result()
             finally:
@@ -183,24 +177,28 @@ class PiperTTSProvider(BaseTTSProvider):
                     with suppress(asyncio.CancelledError):
                         await task
 
-        audio_segment = asyncio.run(synthesize())
-        _check_cancelled(cancel_event)
-        self._export_audio(audio_segment, output_file, audio_tags)
+        with tempfile.TemporaryDirectory() as directory:
+            pcm = Path(directory) / "speech.pcm"
+            with pcm.open("wb") as output:
+                params = asyncio.run(synthesize(output))
+            self._export_audio(pcm, output_file, audio_tags, params)
 
-    def _export_audio(self, audio, output_file, audio_tags):
-        destination = Path(output_file)
-        with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
-            staged = Path(directory) / ("chapter" + destination.suffix)
-            audio.export(staged, format=self.config.output_format).close()
+    def _export_audio(self, source, output_file, audio_tags, pcm_params=None):
+        cancel_event = getattr(self.config, "_cancel_event", None)
+        check_cancelled(cancel_event)
+        with audio_io.stage_atomic_output(output_file) as staged:
+            if pcm_params:
+                audio_io.export_pcm_file_to_audio(source, staged, self.config.output_format, *pcm_params,
+                                                  cancel_event=cancel_event)
+            else:
+                audio_io.transcode_audio_file(source, staged, self.config.output_format, cancel_event=cancel_event)
             if audio_tags:
                 set_audio_tags(staged, audio_tags)
-            _check_cancelled(getattr(self.config, "_cancel_event", None))
-            staged.replace(destination)
-
+            check_cancelled(cancel_event)
 
     def download_voice_model(self) -> Path:
         cancel_event = getattr(self.config, "_cancel_event", None)
-        _check_cancelled(cancel_event)
+        check_cancelled(cancel_event)
         model_name = self.config.model_name
         if model_name:
             local_model = Path(model_name).expanduser()
@@ -233,7 +231,7 @@ class PiperTTSProvider(BaseTTSProvider):
             if file_path.is_file():
                 continue
 
-            _check_cancelled(cancel_event)
+            check_cancelled(cancel_event)
             url = f"{model_url}/{file_path.name}?download=true"
             logger.info("Downloading %s to %s", url, file_path)
             with tempfile.TemporaryDirectory(dir=voice_model_root_path) as download_dir:
@@ -242,9 +240,9 @@ class PiperTTSProvider(BaseTTSProvider):
                     response.raise_for_status()
                     with download_path.open("wb") as file:
                         for chunk in response.iter_content(chunk_size=8192):
-                            _check_cancelled(cancel_event)
+                            check_cancelled(cancel_event)
                             file.write(chunk)
-                _check_cancelled(cancel_event)
+                check_cancelled(cancel_event)
                 if download_path.stat().st_size == 0:
                     raise RuntimeError(f"Piper downloaded an empty voice file: {file_path.name}")
                 download_path.replace(file_path)
@@ -277,7 +275,7 @@ class PiperTTSProvider(BaseTTSProvider):
 
     def _text_to_speech_local(self, text: str, output_file: str, audio_tags: AudioTags):
         cancel_event = getattr(self.config, "_cancel_event", None)
-        _check_cancelled(cancel_event)
+        check_cancelled(cancel_event)
         executable = shutil.which(os.path.expanduser(self.config.piper_path))
         if executable is None:
             raise FileNotFoundError(f"Piper executable not found at {self.config.piper_path}")
@@ -289,7 +287,7 @@ class PiperTTSProvider(BaseTTSProvider):
             tmpfilename = Path(tmpdirname) / "piper.wav"
             cmd = self._build_local_cmd(voice_model_path, tmpfilename, executable)
             logger.info("Running Piper TTS command: %s", cmd)
-            _check_cancelled(cancel_event)
+            check_cancelled(cancel_event)
             input_bytes = text.encode("utf-8")
             if cancel_event is None:
                 subprocess.run(cmd, input=input_bytes, check=True)
@@ -308,24 +306,21 @@ class PiperTTSProvider(BaseTTSProvider):
                             except subprocess.TimeoutExpired:
                                 process.kill()
                                 process.wait()
-                        _check_cancelled(cancel_event)
+                        check_cancelled(cancel_event)
                         if process.returncode != 0:
                             raise subprocess.CalledProcessError(process.returncode, cmd)
 
-            _check_cancelled(cancel_event)
+            check_cancelled(cancel_event)
             if tmpfilename.is_symlink() or not tmpfilename.is_file() or tmpfilename.stat().st_size == 0:
                 raise RuntimeError("Piper executable did not produce a non-empty WAV file")
             logger.info(
                 f"Piper TTS command completed, converting {tmpfilename} to {self.config.output_format} format"
             )
 
-            # Convert the wav file to the desired format
-            with tmpfilename.open("rb") as wav_file:
-                audio = AudioSegment.from_wav(wav_file)
-            if not audio.raw_data:
-                raise RuntimeError("Piper executable returned an empty WAV file")
-            _check_cancelled(cancel_event)
-            self._export_audio(audio, output_file, audio_tags)
+            with wave.open(str(tmpfilename), "rb") as wav:
+                if not wav.readframes(1):
+                    raise RuntimeError("Piper executable returned an empty WAV file")
+            self._export_audio(tmpfilename, output_file, audio_tags)
 
             logger.info(f"Conversion completed, output file: {output_file}")
 

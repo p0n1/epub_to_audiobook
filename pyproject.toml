@@ -17,8 +17,6 @@ dependencies = [
     "openai>=1.85.0",
     "requests>=2.32.4",
     "edge-tts>=7.3.1",
-    "pydub>=0.25.1",
-    'audioop-lts>=0.2.1; python_version >= "3.13"',
     "wyoming>=1.6.0",
     "docker>=7.1.0",
     "sentencex>=0.6.1",

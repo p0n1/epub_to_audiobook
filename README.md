@@ -265,6 +265,8 @@ options:
   --output_text         Enable Output Text. This will export a plain text file
                         for each chapter specified and write the files to the
                         output folder specified.
+  --m4b_bitrate M4B_BITRATE
+                        AAC bitrate for M4B output in kbps (32k to 320k, default 64k).
   --output_m4b          Package chapter audio into a single M4B with chapter
                         markers, book metadata, and cover art. Requires
                         ffmpeg and ffprobe.
@@ -356,7 +358,7 @@ python3 main.py examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub output_
 
 Executing the above command will generate a directory named `output_folder` and save the MP3 files for each chapter inside it using default TTS provider and voice. Once generated, you can import these audio files into [Audiobookshelf](https://github.com/advplyr/audiobookshelf) or play them with any audio player of your choice.
 
-Add `--output_m4b` to also create a single `.m4b` audiobook with chapter markers, book metadata, and an embedded JPEG or PNG cover when available. This option requires `ffmpeg` and `ffprobe` on your `PATH`.
+Add `--output_m4b` to create a single `.m4b` audiobook with chapter markers and book metadata. JPEG and PNG covers are embedded unchanged. For WebP and GIF covers, the first frame is converted to JPEG. Use `--m4b_bitrate 96k` to change the default AAC bitrate of 64 kbps. Packaging requires `ffmpeg` and `ffprobe` on your `PATH` and temporary disk space for the decoded audio.
 
 ## Preview Mode
 

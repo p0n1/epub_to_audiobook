@@ -219,8 +219,8 @@ def host_ui(config):
                                   info="It will not convert the to audio, only prepare chapters and cost. Recommended to toggle on when testing book parsing ***without*** audio generation.")
                 skip_existing = gr.Checkbox(label="Skip Existing Chapters", value=False,
                                             info="Reuse chapter audio files already in the output directory.")
-                use_pydub_merge = gr.Checkbox(label="Merge with Pydub (OpenAI and Azure)", value=False,
-                                              info="Use FFmpeg to merge audio chunks with different formats.")
+                use_pydub_merge = gr.Checkbox(label="Force decode-and-reencode merge (OpenAI and Azure)", value=False,
+                                              info="Decode and re-encode even compatible audio chunks with FFmpeg.")
 
         gr.Markdown("---")
         with gr.Row(equal_height=True):

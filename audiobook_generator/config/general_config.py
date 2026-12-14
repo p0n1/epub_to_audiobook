@@ -1,3 +1,13 @@
+import re
+
+
+def normalize_m4b_bitrate(value: str) -> str:
+    match = re.fullmatch(r"([0-9]{2,3})[kK]?", str(value))
+    if not match or not 32 <= int(match[1]) <= 320:
+        raise ValueError("M4B bitrate must be between 32k and 320k")
+    return f"{int(match[1])}k"
+
+
 class GeneralConfig:
     def __init__(self, args):
         # General arguments
@@ -6,6 +16,7 @@ class GeneralConfig:
         self.preview = getattr(args, 'preview', None)
         self.output_text = getattr(args, 'output_text', None)
         self.output_m4b = getattr(args, 'output_m4b', False)
+        self.m4b_bitrate = getattr(args, 'm4b_bitrate', '64k')
         self.log = getattr(args, 'log', None)
         self.log_file = None
         self.no_prompt = getattr(args, 'no_prompt', None)

@@ -1,17 +1,17 @@
 import subprocess
 import sys
 import unittest
+import wave
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from pydub import AudioSegment
-
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core import audiobook_generator as generator
+from audiobook_generator.core.audio_io import merge_audio_segments
 from audiobook_generator.utils.filename_sanitizer import make_safe_filename
-from audiobook_generator.utils.utils import pydub_merge_audio_segments
+from tests.test_utils import wav_tone
 
 
 class TestAudiobookGenerator(unittest.TestCase):
@@ -206,32 +206,22 @@ class TestAudiobookGenerator(unittest.TestCase):
             self.assertEqual(self.generator.run(), 1)
 
 
-class TestPydubMergeCleanup(unittest.TestCase):
-    def test_removes_all_existing_temp_files_when_decoding_fails(self):
+class TestMergeCleanup(unittest.TestCase):
+    def test_removes_all_temp_files_when_decoding_fails(self):
         with TemporaryDirectory() as directory:
-            first = Path(directory) / "first.wav"
-            missing = Path(directory) / "missing.wav"
-            last = Path(directory) / "last.wav"
-            first.touch()
-            last.touch()
-            error = ValueError("Cannot decode audio")
-
-            with patch.object(AudioSegment, "from_file", side_effect=error):
-                with self.assertRaises(ValueError) as raised:
-                    pydub_merge_audio_segments([first, missing, last], str(Path(directory) / "out.wav"), "wav")
-
-            self.assertIs(raised.exception, error)
+            with (
+                patch("audiobook_generator.core.audio_io.decode_chapters", side_effect=ValueError("Cannot decode")),
+                self.assertRaisesRegex(ValueError, "Cannot decode"),
+            ):
+                merge_audio_segments([wav_tone(80, 440)] * 2, Path(directory) / "out.wav", "wav",
+                                     ["first", "last"], force_decode_merge=True)
             self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_removes_temp_files_after_successful_export(self):
         with TemporaryDirectory() as directory:
-            segment_file = Path(directory) / "segment.wav"
-            output_file = Path(directory) / "out.wav"
-            with AudioSegment.silent(10).export(segment_file, format="wav"):
-                pass
-
-            pydub_merge_audio_segments([segment_file], str(output_file), "wav")
-
-            self.assertFalse(segment_file.exists())
-            with output_file.open("rb") as audio:
-                self.assertEqual(len(AudioSegment.from_wav(audio)), 10)
+            output = Path(directory) / "out.wav"
+            merge_audio_segments([wav_tone(80, 440)] * 2, output, "wav",
+                                 ["first", "last"], force_decode_merge=True)
+            self.assertEqual(list(Path(directory).iterdir()), [output])
+            with wave.open(str(output), "rb") as audio:
+                self.assertEqual(audio.getnframes(), 160)

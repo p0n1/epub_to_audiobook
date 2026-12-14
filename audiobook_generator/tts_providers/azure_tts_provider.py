@@ -11,7 +11,8 @@ import requests
 
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.config.general_config import GeneralConfig
-from audiobook_generator.utils.utils import split_text, set_audio_tags, merge_audio_segments
+from audiobook_generator.utils.utils import split_text, set_audio_tags
+from audiobook_generator.core.audio_io import RAW_FORMATS, merge_audio_segments
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 
 logger = logging.getLogger(__name__)
@@ -214,6 +215,8 @@ class AzureTTSProvider(BaseTTSProvider):
                         "Got response from Azure TTS, response length: "
                         + str(len(response.content))
                     )
+                    if not response.content:
+                        raise ValueError("Empty audio response")
                     audio_segments.append(io.BytesIO(response.content))
                     chunk_ids.append(chunk_id)
                     break
@@ -237,9 +240,11 @@ class AzureTTSProvider(BaseTTSProvider):
         if not audio_segments:
             raise ValueError("Azure TTS found no text to synthesize")
         # Use utility function to merge audio segments
-        merge_audio_segments(audio_segments, output_file, self.get_output_file_extension(), chunk_ids, self.config.use_pydub_merge)
-
-        set_audio_tags(output_file, audio_tags)
+        extension = self.get_output_file_extension()
+        merge_audio_segments(audio_segments, output_file, extension, chunk_ids,
+                             force_decode_merge=self.config.use_pydub_merge, cancel_event=cancel_event)
+        if extension not in RAW_FORMATS:
+            set_audio_tags(output_file, audio_tags)
 
     def get_break_string(self):
         return " @BRK#"
@@ -270,6 +275,8 @@ class AzureTTSProvider(BaseTTSProvider):
             raise NotImplementedError(f"Unknown file extension for output format: {self.config.output_format}")
 
     def validate_config(self):
+        if self.config.output_m4b and self.get_output_file_extension() in RAW_FORMATS:
+            raise ValueError("M4B packaging requires a container audio format")
         if self.config.language not in get_azure_supported_languages():
             raise ValueError(
                 f"AzureTTS: Unsupported language: {self.config.language}"

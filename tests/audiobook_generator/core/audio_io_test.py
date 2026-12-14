@@ -1,0 +1,134 @@
+import ast
+import io
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest.mock import patch
+
+from audiobook_generator.core import audio_io
+
+
+class TestAudioIO(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.output = self.root / "audio.wav"
+
+    def test_no_pydub_imports(self):
+        root = Path(__file__).resolve().parents[3]
+        violations = []
+        for directory in ("audiobook_generator", "tests"):
+            for path in (root / directory).rglob("*.py"):
+                tree = ast.parse(path.read_bytes(), filename=str(path))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        modules = [alias.name for alias in node.names]
+                    elif isinstance(node, ast.ImportFrom):
+                        modules = [node.module or ""]
+                    else:
+                        continue
+                    if any(module.split(".")[0] == "pydub" for module in modules):
+                        violations.append(f"{path}:{node.lineno}")
+        self.assertEqual(violations, [])
+
+    def test_timeout_and_pre_cancel(self):
+        command = [sys.executable, "-c", "import time; time.sleep(60)"]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            audio_io.run_ffmpeg(command, timeout=0.05)
+        cancel = Event()
+        cancel.set()
+        with patch.object(subprocess, "Popen") as spawn, self.assertRaises(InterruptedError):
+            audio_io.probe_audio_stream("missing", cancel)
+        spawn.assert_not_called()
+
+    def test_interrupted_copy_never_retries_decode(self):
+        stream = {"codec_name": "pcm_s16le", "skip_samples": False, "duration_ms": 100}
+        self.output.write_bytes(b"old")
+        with (
+            patch.object(audio_io, "probe_audio_stream", return_value=stream),
+            patch.object(audio_io, "run_ffmpeg", side_effect=InterruptedError) as run,
+            patch.object(audio_io, "decode_chapters") as decode,
+            self.assertRaises(InterruptedError),
+        ):
+            audio_io.merge_audio_segments([io.BytesIO(b"chunk")] * 2, self.output, "wav", ["a", "b"])
+        run.assert_called_once()
+        decode.assert_not_called()
+        self.assertEqual(self.output.read_bytes(), b"old")
+        self.assertEqual(list(self.root.iterdir()), [self.output])
+
+    def test_raw_formats_are_never_decoded(self):
+        for fmt in ("alaw", "mulaw", "g722", "pcm", "amr", "silk"):
+            with self.subTest(fmt=fmt), patch.object(subprocess, "Popen") as spawn:
+                audio_io.merge_audio_segments([io.BytesIO(b"ab"), io.BytesIO(b"cd")], self.output,
+                                              fmt, ["a", "b"], force_decode_merge=True)
+                self.assertEqual(self.output.read_bytes(), b"abcd")
+                spawn.assert_not_called()
+        for fmt, data in (("pcm", b"x"), ("silk", b""), ("alaw", b"")):
+            with self.subTest(fmt=fmt), self.assertRaises(ValueError):
+                audio_io.merge_audio_segments([io.BytesIO(b"ab"), io.BytesIO(data)], self.output, fmt, ["a", "b"])
+            self.assertEqual(self.output.read_bytes(), b"abcd")
+
+    def test_invalid_pcm_width_alignment_and_formats_are_rejected(self):
+        pcm = self.root / "source.pcm"
+        pcm.write_bytes(b"ab")
+        with patch.object(subprocess, "Popen") as spawn:
+            for options in ({"sample_width": 1}, {"channels": 2}):
+                with self.assertRaises(ValueError):
+                    audio_io.export_pcm_file_to_audio(pcm, self.output, "wav", **options)
+            for fmt in ("../wav", "mp3/other", "", "unknown"):
+                with self.subTest(fmt=fmt), self.assertRaises(ValueError):
+                    audio_io.transcode_audio_file(pcm, self.output, fmt)
+            spawn.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_invalid_decoded_pcm_preserves_destination(self):
+        self.output.write_bytes(b"previous")
+        for payload, error in ((b"", RuntimeError), (b"ab", ValueError)):
+            def decode(command, cancel_event):
+                Path(command[-1]).write_bytes(payload)
+
+            with patch.object(audio_io, "run_ffmpeg", decode), self.assertRaises(error):
+                audio_io.decode_audio_to_pcm_file("source.mp3", self.output, channels=2)
+            self.assertEqual(self.output.read_bytes(), b"previous")
+
+    def test_m4a_merge_trims_partial_aac_packets(self):
+        source = self.root / "source.pcm"
+        source.write_bytes(bytes(4800 * 2))
+        path = self.root / "chunk.m4a"
+        audio_io.export_pcm_file_to_audio(source, path, "m4a", sample_rate=48000)
+        output = self.root / "book.m4a"
+        audio_io.merge_audio_segments([io.BytesIO(path.read_bytes())] * 3, output, "m4a", ["a", "b", "c"])
+        self.assertEqual(audio_io.probe_audio_stream(output)["duration_ms"], 300)
+
+    def test_forced_decode_preserves_24_bit_flac(self):
+        samples = bytes(range(240)) * 20
+        chunk = self.root / "chunk.flac"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "s24le", "-ar", "24000", "-ac", "1",
+                        "-i", "-", str(chunk)], input=samples, check=True, timeout=30)
+        output = self.root / "book.flac"
+        audio_io.merge_audio_segments([io.BytesIO(chunk.read_bytes())] * 2, output, "flac", ["a", "b"], True)
+        decoded = subprocess.run(["ffmpeg", "-v", "error", "-i", str(output), "-f", "s24le", "-"],
+                                 capture_output=True, check=True, timeout=30)
+        self.assertEqual(decoded.stdout, samples * 2)
+
+    def test_pcm_export_and_transcode_replace_symlinks(self):
+        source = self.root / "source.pcm"
+        source.write_bytes(b"\x01\x00" * 2400)
+        self.output.symlink_to(source)
+        audio_io.export_pcm_file_to_audio(source, self.output, "wav")
+        self.assertFalse(self.output.is_symlink())
+        self.assertEqual(source.read_bytes(), b"\x01\x00" * 2400)
+        stream = audio_io.probe_audio_stream(self.output)
+        self.assertEqual(stream["codec_name"], "pcm_s16le")
+        self.assertEqual(stream["duration_ms"], 100)
+        target = self.root / "out.flac"
+        target.symlink_to(source)
+        audio_io.transcode_audio_file(self.output, target, "flac")
+        self.assertFalse(target.is_symlink())
+        decoded = self.root / "decoded.pcm"
+        self.assertEqual(audio_io.decode_audio_to_pcm_file(target, decoded), 4800)
+        self.assertEqual(decoded.read_bytes(), source.read_bytes())

@@ -8,7 +8,8 @@ from openai import OpenAI
 
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.config.general_config import GeneralConfig
-from audiobook_generator.utils.utils import split_text, set_audio_tags, merge_audio_segments
+from audiobook_generator.utils.utils import split_text, set_audio_tags
+from audiobook_generator.core.audio_io import merge_audio_segments
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 
 
@@ -118,13 +119,16 @@ class OpenAITTSProvider(BaseTTSProvider):
                          f"size={len(response.content)} bytes, "
                          f"content={response.content[:128]}...")
 
+            if not response.content:
+                raise ValueError("Empty audio response")
             audio_segments.append(io.BytesIO(response.content))
             chunk_ids.append(chunk_id)
 
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("Conversion cancelled")
-        merge_audio_segments(audio_segments, output_file, self.config.output_format, chunk_ids, self.config.use_pydub_merge)
-
+        extension = self.get_output_file_extension()
+        merge_audio_segments(audio_segments, output_file, extension, chunk_ids,
+                             force_decode_merge=self.config.use_pydub_merge, cancel_event=cancel_event)
         set_audio_tags(output_file, audio_tags)
 
     def get_break_string(self):

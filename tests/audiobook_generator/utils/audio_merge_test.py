@@ -1,7 +1,5 @@
 import io
-import math
 import shutil
-import struct
 import subprocess
 import tempfile
 import unittest
@@ -11,17 +9,7 @@ from unittest.mock import patch
 
 from audiobook_generator.core.audio_packager import probe_audio_duration_ms
 from audiobook_generator.utils.utils import merge_audio_segments, save_segment_tmp
-
-
-def wav_tone(frames, frequency, rate=8000):
-    segment = io.BytesIO()
-    with wave.open(segment, "wb") as audio:
-        audio.setparams((1, 2, rate, 0, "NONE", "not compressed"))
-        audio.writeframes(b"".join(
-            struct.pack("<h", int(8000 * math.sin(2 * math.pi * frequency * frame / rate)))
-            for frame in range(frames)
-        ))
-    return segment
+from tests.test_utils import wav_tone
 
 
 class TestAudioMerge(unittest.TestCase):
@@ -29,23 +17,19 @@ class TestAudioMerge(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "output.wav"
             output.write_bytes(b"original")
-            with self.assertLogs("audiobook_generator.utils.utils", level="WARNING"):
+            with self.assertLogs("audiobook_generator.core.audio_io", level="WARNING"):
                 merge_audio_segments([], output, "wav", [], False)
             self.assertEqual(output.read_bytes(), b"original")
 
     def test_single_segment_preserves_bytes_without_merging(self):
         with tempfile.TemporaryDirectory() as directory:
-            for use_pydub in (False, True):
-                with self.subTest(use_pydub=use_pydub):
+            for force_decode in (False, True):
+                with self.subTest(force_decode=force_decode):
                     output = Path(directory) / "output.wav"
                     segment = wav_tone(800, 440)
-                    with (
-                        patch("audiobook_generator.utils.utils.ffmpeg_merge_audio_segments") as ffmpeg,
-                        patch("audiobook_generator.utils.utils.pydub_merge_audio_segments") as pydub,
-                    ):
-                        merge_audio_segments([segment], output, "wav", ["one"], use_pydub)
+                    with patch("audiobook_generator.core.audio_io.run_ffmpeg") as ffmpeg:
+                        merge_audio_segments([segment], output, "wav", ["one"], force_decode)
                     ffmpeg.assert_not_called()
-                    pydub.assert_not_called()
                     self.assertEqual(output.read_bytes(), segment.getvalue())
 
     def test_save_segment_tmp_sanitizes_long_prefix(self):
@@ -56,26 +40,14 @@ class TestAudioMerge(unittest.TestCase):
         self.assertLess(len(path.name), 60)
         self.assertEqual(path.read_bytes(), segment.getvalue())
 
-    def test_pydub_preparation_cleans_previous_chunk_when_later_write_fails(self):
-        written_files = []
-
-        def save(segment, output_format, prefix):
-            path = save_segment_tmp(segment, output_format, prefix)
-            written_files.append(Path(path))
-            return path
-
+    def test_merge_preparation_cleans_previous_chunk_when_later_write_fails(self):
         valid = wav_tone(800, 440)
         closed = io.BytesIO()
         closed.close()
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "output.wav"
-            with (
-                patch("audiobook_generator.utils.utils.save_segment_tmp", side_effect=save),
-                patch("audiobook_generator.utils.utils.tempfile.tempdir", directory),
-                self.assertRaises(ValueError),
-            ):
+            with self.assertRaises(ValueError):
                 merge_audio_segments([valid, closed], output, "wav", ["first", "second"], True)
-            self.assertEqual(len(written_files), 1)
             self.assertEqual(list(Path(directory).iterdir()), [])
 
 
@@ -178,12 +150,12 @@ class TestFFmpegAudioMerge(unittest.TestCase):
     def test_merges_replace_output_symlink_without_modifying_its_target(self):
         target = self.directory / "outside"
         target.write_bytes(b"original")
-        for count, use_pydub in ((1, False), (2, False), (2, True)):
-            with self.subTest(count=count, use_pydub=use_pydub):
-                output = self.directory / f"output_{count}_{use_pydub}.wav"
+        for count, force_decode in ((1, False), (2, False), (2, True)):
+            with self.subTest(count=count, force_decode=force_decode):
+                output = self.directory / f"output_{count}_{force_decode}.wav"
                 output.symlink_to(target)
                 merge_audio_segments([wav_tone(800, 440) for _ in range(count)], output,
-                                     "wav", ["chunk"] * count, use_pydub)
+                                     "wav", ["chunk"] * count, force_decode)
                 self.assertFalse(output.is_symlink())
                 self.assertEqual(target.read_bytes(), b"original")
                 with wave.open(str(output), "rb") as audio:
@@ -200,7 +172,7 @@ class TestFFmpegAudioMerge(unittest.TestCase):
         output = self.directory / "output.wav"
         output.write_bytes(b"original")
 
-        with self.assertRaisesRegex(RuntimeError, r"FFmpeg stream copy:.*Invalid data"):
+        with self.assertRaisesRegex(RuntimeError, r"(?s)FFmpeg:.*Invalid data"):
             merge_audio_segments([io.BytesIO(b"invalid"), wav_tone(8000, 440)],
                                  output, "wav", ["first", "second"], False)
 

@@ -1,7 +1,7 @@
 import argparse
 from pathlib import Path
 
-from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.config.general_config import GeneralConfig, normalize_m4b_bitrate
 from audiobook_generator.core.audiobook_generator import AudiobookGenerator
 from audiobook_generator.tts_providers.base_tts_provider import (
     get_supported_tts_providers,
@@ -75,6 +75,10 @@ def handle_args():
         help="Enable Output Text. This will export a plain text file for each chapter specified and write the files to the output folder specified.",
     )
     parser.add_argument(
+        "--m4b_bitrate", type=normalize_m4b_bitrate, default="64k",
+        help="AAC bitrate for M4B output in kbps (32k to 320k, default 64k).",
+    )
+    parser.add_argument(
         "--output_m4b",
         action="store_true",
         help="Package chapter audio into a single M4B with chapter markers, book metadata, and cover art. Requires ffmpeg and ffprobe.",
@@ -131,7 +135,7 @@ def handle_args():
     parser.add_argument(
         "--use_pydub_merge",
         action="store_true",
-        help="Use pydub to decode and merge audio segments for OpenAI and Azure TTS. "
+        help="Force decode-and-reencode merge for OpenAI and Azure TTS. "
         "Multi-chunk merging uses FFmpeg and ffprobe by default and copies compatible streams.",
     )
 
