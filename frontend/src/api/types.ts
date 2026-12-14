@@ -1,0 +1,200 @@
+export interface Problem {
+  code: string;
+  message: string;
+  field: string | null;
+  request_id: string;
+  retryable: boolean;
+}
+export interface Auth {
+  auth_required: boolean;
+  authenticated: boolean;
+  csrf_token: string;
+}
+export interface Health {
+  status: string;
+  ui_built: boolean;
+  api_version: number;
+  version?: string;
+  ready?: boolean;
+  ffmpeg?: boolean;
+  ffprobe?: boolean;
+  opencc?: boolean;
+  active?: number;
+  queued?: number;
+}
+export type Value = string | number | boolean;
+export type Options = Record<string, Value>;
+export interface OptionField {
+  key: string;
+  label: string;
+  description: string;
+  type: "string" | "integer" | "number" | "boolean";
+  widget: string;
+  required: boolean;
+  default: Value | null;
+  enum: string[] | null;
+  min: number | null;
+  max: number | null;
+  step: number | null;
+  max_length: number | null;
+  choices: { source: string; depends_on: string[] } | null;
+  visible_if: Record<string, string[]>;
+  allow_custom: boolean;
+  server_managed: boolean;
+  read_only: boolean;
+  value: Value | null;
+}
+export interface Provider {
+  id: string;
+  display_name: string;
+  available: boolean;
+  reason: string | null;
+  credentials: Record<string, boolean>;
+  capabilities: Record<string, unknown>;
+  formats: {
+    value: string;
+    extension: string;
+    m4b_eligible: boolean;
+    mime: string;
+    playable: boolean;
+  }[];
+  options_schema: { version: 1; fields: OptionField[] };
+}
+export interface Choices {
+  items: { value: string | number; label: string }[];
+  default: string | number | null;
+  source: "live" | "fallback" | "catalog";
+  warning_code: string | null;
+  revision: string;
+}
+export interface ParseOptions {
+  title_mode: "auto" | "tag_text" | "first_few";
+  newline_mode: "single" | "double" | "none";
+  footnote_mode: "keep" | "remove" | "inline";
+  zh_convert: "none" | "t2s" | "s2t";
+  remove_endnotes: boolean;
+  remove_reference_numbers: boolean;
+  remove_urls: boolean;
+  search_and_replace_text: string;
+}
+export interface OutputOptions {
+  output_m4b: boolean;
+  output_text: boolean;
+  m4b_bitrate: string;
+  filename_template: string | null;
+  force_reencode_merge: boolean;
+}
+export interface InspectRequest {
+  parse: ParseOptions;
+  tts: { id: string; options: Options };
+}
+export interface Selection {
+  chapter_indices?: number[] | null;
+}
+export interface QuoteRequest extends InspectRequest, Selection {
+  inspection_id?: string | null;
+  output: OutputOptions;
+}
+export interface RetryRequest extends Selection {
+  acknowledge_cost: boolean;
+}
+export interface CreateRequest extends QuoteRequest, RetryRequest {
+  book_id: string;
+  worker_count: number;
+  output_subdir: string | null;
+}
+export interface Book {
+  book_id: string;
+  book_title: string;
+  book_author: string;
+  cover_url: string | null;
+}
+export interface Upload extends Book {
+  size_bytes: number;
+  sha256: string;
+}
+export interface Quote {
+  selected_count: number;
+  skipped_count: number;
+  billable_count: number;
+  total_chars: number;
+  billable_chars: number;
+  cost_estimate: {
+    kind: "free" | "estimated" | "unknown";
+    amount: number | null;
+    note: string;
+  };
+}
+export interface Inspection extends Book, Quote {
+  inspection_id: string;
+  total_chapters: number;
+  chapters: {
+    idx: number;
+    title: string;
+    char_count: number;
+    text_preview: string;
+  }[];
+}
+export const statuses = [
+  "queued",
+  "running",
+  "cancelling",
+  "cancelled",
+  "failed",
+  "interrupted",
+  "partial",
+  "succeeded",
+] as const;
+export type Status = (typeof statuses)[number];
+export interface Job {
+  job_id: string;
+  book_id: string;
+  output_id: string;
+  parent_job_id: string | null;
+  status: Status;
+  created_at: number;
+  updated_at: number;
+  last_seq: number;
+  book_ready: boolean;
+  error_code: string | null;
+  detail_url: string;
+  events_url: string;
+}
+export interface Artifact {
+  artifact_id: string;
+  kind: string;
+  filename: string;
+  size_bytes: number;
+  sha256: string;
+  mime: string;
+  chapter_idx: number | null;
+}
+export interface Detail extends Job {
+  chapters: { idx: number; title: string; status: string }[];
+  artifacts: Artifact[];
+  phase: string;
+  counts: Record<string, number>;
+  allowed_actions: string[];
+  output_subdir: string;
+  quote: Quote;
+}
+export type JobEvent = { job_id: string; seq: number } & (
+  | {
+      type: "job_status";
+      status: Status;
+      book_ready?: boolean;
+      error_code?: string | null;
+      counts?: Record<string, number>;
+    }
+  | { type: "started"; chapter_idx: number | null }
+  | {
+      type:
+        | "chapter_started"
+        | "chapter_completed"
+        | "chapter_skipped"
+        | "chapter_failed";
+      chapter_idx: number;
+    }
+  | { type: "log"; message: string; chapter_idx: number | null }
+);
+export type Reset = { action: "refetch" };

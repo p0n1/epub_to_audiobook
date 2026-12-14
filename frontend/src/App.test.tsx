@@ -1,0 +1,391 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { beforeEach, expect, it, vi } from "vitest";
+import { App } from "./App";
+import { api, intent } from "./api/client";
+import { job, provider, quote } from "./fixtures";
+
+const auth = {
+  authenticated: true,
+  auth_required: false,
+  csrf_token: "bootstrap",
+};
+const book = {
+  book_id: "b",
+  book_title: "Book",
+  book_author: "Author",
+  size_bytes: 1024,
+  sha256: "",
+  cover_url: null,
+};
+const chapters = [1, 2, 3].map((idx) => ({
+  idx,
+  title: "Title " + idx,
+  text_preview: "<b>unsafe</b>",
+  char_count: 40,
+}));
+const json = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), { status });
+const failure = (status: number, message: string) =>
+  json(
+    {
+      error: {
+        code: "error",
+        message,
+        field: null,
+        retryable: status === 503,
+        request_id: "1",
+      },
+    },
+    status,
+  );
+const click = async (name: string) =>
+  fireEvent.click(await screen.findByRole("button", { name }));
+beforeEach(() => {
+  history.replaceState(null, "", "/");
+  vi.spyOn(api, "health").mockResolvedValue({
+    status: "ok",
+    api_version: 1,
+    ui_built: true,
+    ready: true,
+    opencc: true,
+    ffmpeg: true,
+    ffprobe: true,
+  });
+  vi.spyOn(api, "providers").mockResolvedValue({
+    providers: [provider],
+    version: 1,
+  });
+  vi.spyOn(api, "detail").mockResolvedValue(job);
+  vi.spyOn(api, "jobs").mockResolvedValue([job]);
+});
+it("uploads, re-inspects, quotes disjoint chapters and reuses a key only on transient retry", async () => {
+  const creates: RequestInit[] = [];
+  let inspections = 0;
+  const requests = vi.fn(async (path: string, init: RequestInit) => {
+    expect(init.credentials).toBe("same-origin");
+    if (path === "/api/auth/status") return json(auth);
+    expect(new Headers(init.headers).get("X-ETA-CSRF")).toBe("bootstrap");
+    if (path === "/api/books") {
+      expect((init.body as FormData).get("file")).toBeInstanceOf(File);
+      return json(book, 201);
+    }
+    if (path.endsWith("/inspect"))
+      return json({
+        ...book,
+        ...quote,
+        inspection_id: "i" + ++inspections,
+        chapters,
+        total_chapters: 3,
+      });
+    if (path.endsWith("/quote")) return json(quote);
+    if (path === "/api/jobs") {
+      creates.push(init);
+      return creates.length === 1 ? failure(503, "Busy") : json(job, 202);
+    }
+    throw Error(path);
+  });
+  vi.stubGlobal("fetch", requests);
+  render(<App />);
+  const picker = await screen.findByLabelText(/Drop an EPUB/);
+  fireEvent.change(picker, {
+    target: { files: [new File(["epub"], "test.epub")] },
+  });
+  fireEvent.click(await screen.findByLabelText("2"));
+  expect(location.pathname).toBe("/books/b");
+  expect(screen.getAllByText("<b>unsafe</b>")).toHaveLength(3);
+  const button = await screen.findByRole("button", {
+    name: "Create audiobook",
+  });
+  expect(button).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/I accept/));
+  expect(button).toBeEnabled();
+  fireEvent.click(screen.getByText("Text & pronunciation"));
+  fireEvent.change(screen.getByLabelText(/Footnotes/), {
+    target: { value: "inline" },
+  });
+  expect(screen.queryByText("Create audiobook")).toBeNull();
+  expect(screen.getByText(/Updating inspection/)).toBeInTheDocument();
+  const updated = await screen.findByRole("button", {
+    name: "Create audiobook",
+  });
+  expect(updated).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/I accept/));
+  fireEvent.click(updated);
+  fireEvent.click(updated);
+  await screen.findByText("Busy");
+  expect(creates).toHaveLength(1);
+  await click("Create audiobook");
+  await screen.findByText("← All jobs");
+  expect(location.pathname).toBe("/jobs/a");
+  const keys = creates.map((c) =>
+    new Headers(c.headers).get("Idempotency-Key"),
+  );
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+  expect(JSON.parse(String(creates[0].body))).toMatchObject({
+    chapter_indices: [1, 3],
+    inspection_id: "i2",
+    parse: { footnote_mode: "inline" },
+    acknowledge_cost: true,
+  });
+});
+it("rotates the UUID after a successful submission", async () => {
+  const send = vi.fn(async (_key: string) => job);
+  const submit = intent();
+  await submit(send);
+  await submit(send);
+  expect(send.mock.calls[0][0]).not.toEqual(send.mock.calls[1][0]);
+});
+it("handles invalid and throttled login and rotates CSRF through logout", async () => {
+  const loggedOut = { ...auth, authenticated: false, auth_required: true };
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(json(loggedOut))
+    .mockResolvedValueOnce(failure(401, "Invalid token"))
+    .mockResolvedValueOnce(failure(429, "Slow down"))
+    .mockResolvedValueOnce(
+      json({ ...auth, auth_required: true, csrf_token: "session" }),
+    )
+    .mockResolvedValueOnce(json(loggedOut));
+  vi.stubGlobal("fetch", fetcher);
+  render(<App />);
+  for (const text of [
+    /Invalid token/,
+    /Too many attempts/,
+    /Conversion studio/,
+  ]) {
+    fireEvent.change(await screen.findByLabelText("Access token"), {
+      target: { value: "secret-token" },
+    });
+    await click("Sign in");
+    await screen.findByText(text);
+  }
+  await click("Log out");
+  await screen.findByLabelText("Access token");
+  expect(fetcher.mock.calls[1][1].headers.get("X-ETA-CSRF")).toBe("bootstrap");
+  expect(fetcher.mock.calls[4][1].headers.get("X-ETA-CSRF")).toBe("session");
+  expect(JSON.stringify(localStorage)).not.toContain("secret-token");
+});
+it("binds same-origin audio, escapes chapter titles and confirms paid failed-only retry", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  const estimate = {
+    ...quote,
+    cost_estimate: {
+      ...quote.cost_estimate,
+      kind: "estimated" as const,
+      amount: 0.12,
+    },
+  };
+  const price = vi.spyOn(api, "retryQuote").mockResolvedValue(estimate);
+  const retry = vi
+    .spyOn(api, "retry")
+    .mockResolvedValue({ ...job, job_id: "child" });
+  render(<App />);
+  await screen.findByText(/1 · <img src=x>/);
+  expect(document.querySelector("img")).toBeNull();
+  expect(document.querySelector("audio")).toHaveAttribute(
+    "src",
+    "/api/jobs/a/artifacts/first",
+  );
+  expect(screen.getAllByLabelText("Download one.wav")[0]).toHaveAttribute(
+    "href",
+    "/api/jobs/a/artifacts/first?download=1",
+  );
+  await click("retry");
+  await screen.findByText(/estimated/);
+  expect(price).toHaveBeenCalledWith(
+    "a",
+    { chapter_indices: null },
+    expect.any(AbortSignal),
+  );
+  await click("Failed only");
+  expect(
+    await screen.findByRole("button", { name: "Start retry" }),
+  ).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/I accept/));
+  await click("Start retry");
+  await waitFor(() => expect(location.pathname).toBe("/jobs/child"));
+  expect(retry).toHaveBeenCalledWith(
+    "a",
+    { chapter_indices: [2], acknowledge_cost: true },
+    expect.any(String),
+  );
+});
+it("cancels active jobs and handles a file deletion conflict", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.detail).mockResolvedValueOnce({
+    ...job,
+    status: "running",
+    allowed_actions: ["cancel"],
+  });
+  const cancel = vi.spyOn(api, "cancel").mockResolvedValue(job);
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(
+      json({ error: { code: "output_shared", message: "Conflict" } }, 409),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", fetcher);
+  const view = render(<App />);
+  await click("cancel");
+  expect(cancel).toHaveBeenCalledWith("a");
+  view.unmount();
+  render(<App />);
+  await click("delete");
+  fireEvent.click(screen.getByLabelText(/permanently delete/));
+  await click("Confirm deletion");
+  await screen.findByText(/Files are shared/);
+  expect(fetcher.mock.calls[0][0]).toBe("/api/jobs/a?delete_files=true");
+  fireEvent.click(screen.getByLabelText(/permanently delete/));
+  await click("Confirm deletion");
+  await waitFor(() => expect(location.pathname).toBe("/jobs"));
+  expect(fetcher.mock.calls[1][1].method).toBe("DELETE");
+});
+
+it("bounds live logs, renders messages as text and disconnects on route changes", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.detail).mockResolvedValue({
+    ...job,
+    status: "running",
+    allowed_actions: ["cancel"],
+  });
+  const stream = Object.assign(new EventTarget(), { close: vi.fn() });
+  vi.stubGlobal(
+    "EventSource",
+    class {
+      constructor() {
+        return stream;
+      }
+    },
+  );
+  render(<App />);
+  const log = await screen.findByRole("log");
+  act(() => {
+    for (let seq = 4; seq <= 504; seq++) {
+      stream.dispatchEvent(
+        new MessageEvent("log", {
+          data: JSON.stringify({
+            job_id: "a",
+            seq,
+            message: "<img src=x>",
+            chapter_idx: 1,
+          }),
+        }),
+      );
+    }
+  });
+  expect(log.children).toHaveLength(500);
+  expect(log.firstChild).toHaveTextContent("#5 · Chapter 1 · <img src=x>");
+  expect(log.querySelector("img")).toBeNull();
+  fireEvent.click(screen.getByText("← All jobs"));
+  expect(stream.close).toHaveBeenCalledOnce();
+});
+
+it("quotes a custom range without acknowledgement when free and enforces M4B eligibility", async () => {
+  history.replaceState(null, "", "/books/b");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.spyOn(api, "inspect").mockResolvedValue({
+    ...book,
+    ...quote,
+    chapters,
+    total_chapters: 3,
+    inspection_id: "i",
+  });
+  const price = vi
+    .spyOn(api, "quote")
+    .mockResolvedValue({
+      ...quote,
+      cost_estimate: { kind: "free", amount: null, note: "" },
+    });
+  render(<App />);
+  const range = await screen.findByLabelText("Chapter range");
+  fireEvent.change(range, { target: { value: "1, 3" } });
+  await click("Apply range");
+  expect(
+    await screen.findByRole("button", { name: "Create audiobook" }),
+  ).toBeEnabled();
+  expect(price.mock.calls.at(-1)?.[1].chapter_indices).toEqual([1, 3]);
+  expect(screen.queryByLabelText(/I accept/)).toBeNull();
+  fireEvent.click(screen.getByText("Output settings"));
+  fireEvent.click(screen.getByLabelText("Create M4B"));
+  fireEvent.change(screen.getByLabelText(/M4B bitrate/), {
+    target: { value: "" },
+  });
+  fireEvent.change(screen.getByLabelText("output_format"), {
+    target: { value: "raw" },
+  });
+  expect(screen.getByLabelText("Create M4B")).toBeDisabled();
+  expect(screen.getByLabelText("Create M4B")).not.toBeChecked();
+  await screen.findByRole("button", { name: "Create audiobook" });
+  expect(price.mock.calls.at(-1)?.[1].output).toMatchObject({
+    output_m4b: false, m4b_bitrate: "64k",
+  });
+});
+
+it("returns to sign-in when health reports only public fields after expiry", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status")
+    .mockResolvedValueOnce({ ...auth, auth_required: true })
+    .mockResolvedValue({ ...auth, auth_required: true, authenticated: false });
+  vi.mocked(api.health).mockResolvedValue({
+    status: "ok", api_version: 1, ui_built: true,
+  });
+  render(<App />);
+  await screen.findByLabelText("Access token");
+  expect(screen.queryByText("← All jobs")).toBeNull();
+});
+
+it("rechecks the session after a protected request returns 401", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.mocked(api.detail).mockRestore();
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(json({ ...auth, auth_required: true }))
+    .mockResolvedValueOnce(failure(401, "Authentication required"))
+    .mockResolvedValueOnce(json({ ...auth, auth_required: true, authenticated: false })));
+  render(<App />);
+  await screen.findByLabelText("Access token");
+  expect(screen.queryByText("← All jobs")).toBeNull();
+});
+
+it("uses a stable UUID on transient retry without crypto.randomUUID", async () => {
+  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+  const submit = intent();
+  const send = vi.fn(async (_key: string) => job).mockRejectedValueOnce(Error("offline"));
+  await expect(submit(send)).rejects.toThrow("offline");
+  await submit(send);
+  expect(send.mock.calls[0][0]).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  );
+  expect(send.mock.calls[1][0]).toBe(send.mock.calls[0][0]);
+});
+
+it("starts playback with the new track already bound", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.detail).mockResolvedValue({
+    ...job,
+    artifacts: [
+      ...job.artifacts,
+      { ...job.artifacts[0], artifact_id: "second", chapter_idx: 2, filename: "two.wav" },
+    ],
+  });
+  const played: (string | null)[] = [];
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(
+    async function (this: HTMLMediaElement) {
+      played.push(this.getAttribute("src"));
+    },
+  );
+  render(<App />);
+  await click("Next track");
+  await click("Previous track");
+  expect(played).toEqual(["/api/jobs/a/artifacts/second", "/api/jobs/a/artifacts/first"]);
+});

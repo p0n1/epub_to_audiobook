@@ -45,3 +45,8 @@ piper_models/*
 test.py
 
 logs/
+
+# Frontend dependencies & compiled SPA assets
+frontend/node_modules/
+frontend/dist/
+audiobook_generator/server/static/

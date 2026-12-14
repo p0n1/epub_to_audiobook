@@ -346,7 +346,8 @@ class HttpPolicyTests(unittest.TestCase):
         return self.client
 
     def test_no_token(self):
-        c = self.setup_client()
+        static_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        c = self.setup_client(static_dir=static_dir)
         self.assertEqual(
             c.get("/api/health", headers={"host": "evil"}).status_code, 400
         )
