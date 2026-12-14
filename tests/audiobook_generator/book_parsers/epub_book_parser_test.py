@@ -510,5 +510,245 @@ class TestEpubParserRegressions(unittest.TestCase):
 
         self.assertEqual(self.parser.get_book_cover(), CoverImage(b"art", "image/png"))
 
+    def test_body_only_and_raw_title_with_and_without_notes(self):
+        self.add_chapter("chapter", (
+            "<html><head><title>Rebuilt</title><style>hidden</style></head>outside"
+            "<body><p>Read<script>hidden</script><noscript>hidden</noscript> this.</p>"
+            "<style>hidden</style></body></html>"
+        ))
+        self.book.items[0].content = b"<html><head><title>Raw: A Tale!</title></head></html>"
+        for mode in ("keep", "remove", "inline"):
+            self.config.footnote_mode = mode
+            chapter, = self.parser.get_parsed_chapters(" @BRK#")
+            self.assertEqual(chapter.text, "Read this.")
+            self.assertEqual(chapter.display_title, "Raw: A Tale!")
+
+    def test_clean_cross_document_notes_preserve_node_identity(self):
+        self.config.footnote_mode = "inline"
+        self.config.remove_reference_numbers = True
+        self.add_chapter("one", '<html><head><title>Hidden</title></head><body>'
+                         '<p>Go<a href="two.xhtml#n">[1]</a> now</p></body></html>')
+        self.add_chapter("two", '<html><body><aside id="n">See [42]<script>bad</script></aside>'
+                         '<noscript>bad</noscript></body></html>')
+        chapter, = self.parser.get_parsed_chapters(" @BRK#")
+        self.assertEqual(chapter.text, "Go (Note: See [42] End of note.) now")
+        from bs4 import BeautifulSoup
+        tag = BeautifulSoup('<p class="other footnote">note</p>', "html.parser").p
+        self.assertTrue(self.parser._has_note_target_evidence(tag, "abc"))
+
+    def test_auto_title_priority_spine_order_and_nonempty_index(self):
+        self.book.set_title("Book")
+        self.add_chapter("empty", "<body/>")
+        self.add_chapter("first", "<body><h1>12</h1><h2>The Heading!</h2></body>")
+        self.add_chapter("second", "<body><p>Clean</p><p>words.</p></body>")
+        self.add_chapter("third", "<p>Last</p>")
+        for item, title in zip(self.book.items[1:], ("Other", "Book", "Untitled"), strict=True):
+            item.content = f"<html><head><title>{title}</title></head></html>"
+        self.book.toc = [epub.Link("third.xhtml", "123"), epub.Link("first.xhtml#one", "One"),
+                         epub.Link("first.xhtml#two", "Two")]
+        chapters = self.parser.get_parsed_chapters(" @BRK#")
+        self.assertEqual([c.display_title for c in chapters], ["The Heading!", "Clean words.", "Last"])
+        self.assertEqual([(c.idx, c.spine_index, c.source_href) for c in chapters],
+                         [(1, 1, "first.xhtml"), (2, 2, "second.xhtml"), (3, 3, "third.xhtml")])
+        self.assertEqual(chapters[1].legacy_filename_title, "Clean_words")
+
+    def test_nested_toc_paths_single_decode_and_document_precedence(self):
+        self.add_chapter("a", "<body><h1>Heading A</h1></body>", "Text/a b.xhtml")
+        self.add_chapter("b", "<body><h1>Heading B</h1></body>", "Text/b%20c.xhtml")
+        self.book.add_item(epub.EpubNcx(file_name="toc/index.ncx"))
+        for prefix in ("../", ""):
+            if not prefix:
+                # EbookLib has already joined NAV to its base directory.
+                self.book.add_item(epub.EpubNav(file_name="toc/nav.xhtml"))
+            self.book.toc = [(epub.Section("Part: One", href=prefix + "Text/a%20b.xhtml"), [
+                epub.Link(prefix + "Text/a%20b.xhtml#x", "Fragment"),
+                epub.Link(prefix + "Text/b%2520c.xhtml#y", "B: A Tale"),
+            ])]
+            chapters = self.parser.get_parsed_chapters(" ")
+            self.assertEqual([c.display_title for c in chapters], ["Part: One", "B: A Tale"])
+            self.assertEqual([c.legacy_filename_title for c in chapters], ["Heading_A", "Heading_B"])
+        self.config.title_mode = "tag_text"
+        self.assertEqual(self.parser.get_parsed_chapters(" ")[0].display_title, "Heading A")
+
+    def test_nav_base_directory_is_already_decoded(self):
+        self.add_chapter("a", "<p>Fallback</p>", "toc%20dir/Text/a%20b.xhtml")
+        self.book.add_item(epub.EpubNav(file_name="toc%20dir/nav.xhtml"))
+        self.book.toc = [epub.Link("toc%20dir/Text/a%2520b.xhtml#intro", "Introduction")]
+        chapter, = self.parser.get_parsed_chapters(" ")
+        self.assertEqual(chapter.display_title, "Introduction")
+
+    def test_first_few_legacy_cutoff_and_clean_display(self):
+        self.config.title_mode = "first_few"
+        self.config.newline_mode = "single"
+        self.add_chapter("a", "<body><p>Start</p><p>" + "a" * 70 + "</p></body>")
+        chapter, = self.parser.get_parsed_chapters(" @BRK#")
+        self.assertEqual(chapter.display_title, "Start " + "a" * 54)
+        self.assertEqual(chapter.legacy_filename_title, "Start_" + "a" * 49)
+
+    def test_converted_metadata_and_toc(self):
+        self.book.set_title("書")
+        self.book.add_author("作家書")
+        self.add_chapter("a", "<p>書</p>")
+        self.book.toc = [epub.Link("a.xhtml", "書！")]
+        self.config.zh_convert = "t2s"
+        with patch("audiobook_generator.book_parsers.epub_book_parser._get_zh_converter") as factory:
+            factory.return_value.convert.side_effect = lambda s: s.replace("書", "书")
+            chapter, = self.parser.get_parsed_chapters(" ")
+            self.assertEqual((chapter.display_title, chapter.text, self.parser.get_book_title(),
+                              self.parser.get_book_author()), ("书！", "书", "书", "作家书"))
+            factory.assert_called_once_with("t2s")
+
+    def test_structural_pauses_and_cosmetic_wraps(self):
+        self.add_chapter("a", "<body><h1>Heading</h1>\n<p><span>W</span>ord\nwrap<br/>Next</p>"
+                         "<div>中文</div><blockquote>“Done!”</blockquote><ul><li>End</li></ul></body>")
+        for mode in ("single", "double", "none"):
+            self.config.newline_mode = mode
+            for marker, separator in (("   ", "\n\n"), (". ", "\n\n"), (" @BRK#", " @BRK# ")):
+                with self.subTest(mode=mode, marker=marker):
+                    chapter, = self.parser.get_parsed_chapters(marker)
+                    wrap = separator if mode == "single" else " "
+                    self.assertEqual(chapter.text, separator.join([
+                        "Heading", "Word" + wrap + "wrap", "Next", "中文", "“Done!”", "End",
+                    ]))
+
+    def test_literal_markers_and_heading_breaks_are_distinct(self):
+        from audiobook_generator.utils.pauses import synthesis_text
+        self.add_chapter("a", "<body><h1>Chapter<br/>One</h1><p>Literal @BRK# here</p></body>")
+        chapter, = self.parser.get_parsed_chapters(" @BRK#")
+        self.assertEqual(chapter.display_title, "Chapter One")
+        self.assertEqual(chapter.text, "Chapter @BRK# One @BRK# Literal @BRK# here")
+        text, marker = synthesis_text(chapter.text, "@BRK#")
+        self.assertEqual(text.split(marker), ["Chapter", "One", "Literal @BRK# here"])
+        self.config.title_mode = "first_few"
+        self.assertEqual(self.parser.get_parsed_chapters(" @BRK#")[0].display_title,
+                         "Chapter One Literal here")
+
+    def test_legacy_prefix_preserves_old_input_without_speaking_it(self):
+        self.config.title_mode = "first_few"
+        self.add_chapter("a", "<html><head><title>Old</title></head><body><p>Prose</p></body></html>")
+        chapter, = self.parser.get_parsed_chapters(" ")
+        self.assertEqual(chapter.legacy_filename_title, "Old_Prose")
+        self.assertEqual((chapter.display_title, chapter.text), ("Prose", "Prose"))
+
+    def test_rules_cannot_swallow_structural_breaks(self):
+        self.add_chapter("a", "<body><p>One  word</p><p>Two\n\nMore</p></body>")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rules.txt"
+            path.write_text(r"\s+==_" + "\nOne==First\nFirst==Start", encoding="utf-8")
+            self.config.search_and_replace_file = path
+            self.assertEqual(self.parser.get_chapters("   ")[0][1], "Start_word\n\nTwo\n\nMore")
+            path.unlink()
+            self.assertEqual(self.parser.get_chapters("   ")[0][1], "Start_word\n\nTwo\n\nMore")
+
+    def test_invalid_rules_fail_at_startup_with_source_location(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rules.txt"
+            self.config.search_and_replace_file = path
+            for rule in ("[==invalid", r"(x)==\99", r"x==\g<missing>", r"x==\g<" + "9" * 5000 + ">"):
+                path.write_text("# comment\n\nignored\nx==y\n" + rule, encoding="utf-8")
+                with self.assertRaises(ValueError) as caught:
+                    EpubBookParser(self.config)
+                self.assertIn(f"{path}:5:", str(caught.exception))
+
+    def test_dangling_spine_is_an_error(self):
+        self.book.spine.append(("gone", "yes"))
+        with self.assertRaisesRegex(ValueError, "spine.*gone.*Repair"):
+            self.parser.get_parsed_chapters(" ")
+
+
+class TestMissingAssets(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.config = get_azure_config()
+        self.config.input_file = str(Path(directory.name) / "book.epub")
+
+    def archive(self, extra="", spine="", chapter=True):
+        from zipfile import ZipFile
+        with ZipFile(self.config.input_file, "w") as archive:
+            archive.writestr("META-INF/container.xml", """
+                <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>
+                <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                </rootfiles></container>""")
+            archive.writestr("OEBPS/content.opf", f"""
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Book</dc:title></metadata>
+                <manifest>{extra}
+                <item id="body" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+                </manifest><spine><itemref idref="body"/>{spine}</spine></package>""")
+            if chapter:
+                archive.writestr("OEBPS/chapter.xhtml", "<html><head><title>Raw title</title></head>"
+                                 "<body><p>Spoken.</p></body></html>")
+
+    css = '<item id="css" href="pgepub.css" media-type="text/css"/>'
+
+    def test_missing_stylesheet_and_font_retry_without_changing_archive(self):
+        self.archive(self.css + '<item id="font" href="fonts/a%20b.woff2" media-type="font/woff2"/>')
+        path = Path(self.config.input_file)
+        before = path.read_bytes()
+        with self.assertLogs(level="WARNING") as logs:
+            parser = EpubBookParser(self.config)
+        self.assertIn("OEBPS/pgepub.css", " ".join(logs.output))
+        self.assertIn("OEBPS/fonts/a b.woff2", " ".join(logs.output))
+        chapter, = parser.get_parsed_chapters(" ")
+        self.assertEqual((chapter.display_title, chapter.text), ("Raw title", "Spoken."))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_missing_content_is_never_replaced(self):
+        self.archive(self.css, chapter=False)
+        with self.assertRaisesRegex(ValueError, "OEBPS/chapter.xhtml.*application/xhtml.*Repair") as caught:
+            EpubBookParser(self.config)
+        self.assertIsInstance(caught.exception.__cause__, KeyError)
+
+    def test_encoded_rootfile_cannot_redirect_recovery_to_decoy_manifest(self):
+        from zipfile import ZipFile
+        self.archive(chapter=False)
+        with ZipFile(self.config.input_file) as archive:
+            container = archive.read("META-INF/container.xml")
+            package = archive.read("OEBPS/content.opf").replace(b"chapter.xhtml", b"body.css")
+        with ZipFile(self.config.input_file, "w") as archive:
+            archive.writestr("META-INF/container.xml", container.replace(b"content.opf", b"cont%65nt.opf"))
+            archive.writestr("OEBPS/cont%65nt.opf", package)
+            decoy = package.replace(b"application/xhtml+xml", b"text/css").replace(b'<itemref idref="body"/>', b"")
+            archive.writestr("OEBPS/content.opf", decoy)
+        with self.assertRaisesRegex(ValueError, "spine document OEBPS/body.css.*Repair"):
+            EpubBookParser(self.config)
+
+    def test_external_entities_rejected_during_recovery(self):
+        from zipfile import ZipFile
+        self.archive(self.css)
+        with ZipFile(self.config.input_file) as archive:
+            files = {name: archive.read(name) for name in archive.namelist()}
+        for target in ("META-INF/container.xml", "OEBPS/content.opf"):
+            with ZipFile(self.config.input_file, "w") as archive:
+                for name, data in files.items():
+                    if name == target:
+                        data = b'<!DOCTYPE package [<!ENTITY x SYSTEM "file:///nonexistent">]>' + data
+                    archive.writestr(name, data)
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "Unexpected DTD.*Repair"):
+                EpubBookParser(self.config)
+
+    def test_unsafe_ambiguous_and_non_decorative_fail_closed(self):
+        for extra, spine in (
+            (self.css, '<itemref idref="css"/>'),
+            (self.css, '<unexpected idref="css"/>'),
+            (self.css + '<item id="b" href="./pgepub.css" media-type="text/css"/>', ""),
+            ('<item id="x" href="%2e%2e/bad.css" media-type="text/css"/>', ""),
+            ('<item id="x" href="/bad.css" media-type="text/css"/>', ""),
+            ('<item id="x" href="bad.xhtml" media-type="text/css"/>', ""),
+            ('<item id="x" href="bad.css" media-type="application/xhtml+xml"/>', ""),
+            ('<item id="x" href="photo.jpg" media-type="image/jpeg"/>', ""),
+        ):
+            with self.subTest(extra=extra, spine=spine):
+                self.archive(extra, spine)
+                with self.assertRaisesRegex(ValueError, "Repair"):
+                    EpubBookParser(self.config)
+
+    def test_unrelated_key_error_does_not_trigger_retry(self):
+        self.archive(self.css)
+        with patch.object(epub, "read_epub", side_effect=KeyError("unrelated")), \
+                self.assertRaisesRegex(ValueError, "unrelated"):
+            EpubBookParser(self.config)
+
 if __name__ == '__main__':
     unittest.main()

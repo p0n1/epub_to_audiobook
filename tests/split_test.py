@@ -18,18 +18,28 @@ class TestSplitText(unittest.TestCase):
         
         max_chars = 400
         chunks = split_text(text, max_chars, "zh-CN")
-        for i, chunk in enumerate(chunks, 1):
-            print(f"Chunk {i} of {len(chunks)}, length={len(chunk)}, text=[{chunk}]")
-            print("-"*100)
-            assert len(chunk) <= max_chars, f"Chunk {i} length {len(chunk)} exceeds max_chars {max_chars}"
-    
-        # Assert that no content is lost (loose check)
-        original_sans_whitespace = ''.join(c for c in text if not c.isspace())
-        chunks_sans_whitespace = ''.join(c for c in ''.join(chunks) if not c.isspace())
-        
-        # The lengths should be the same
-        assert len(chunks_sans_whitespace) == len(original_sans_whitespace), "Content might be lost during splitting"
-        
+        self.assertTrue(all(len(chunk) <= max_chars for chunk in chunks))
+        self.assertEqual("".join("".join(chunks).split()), "".join(text.split()))
+
+    def test_marker_integrity_and_paragraph_boundaries(self):
+        text = "Opening\n\nSecond paragraph\n\n中文。abc@BRK#def@BRK#@BRK#fin"
+        self.assertEqual(split_text(text, 100, None), [text])
+        self.assertEqual(split_text(text, 12, None)[0], "Opening")
+        for limit in range(5, len(text)):
+            chunks = split_text(text, limit, "zh-CN")
+            self.assertTrue(all(0 < len(chunk) <= limit for chunk in chunks))
+            self.assertEqual(sum(chunk.count("@BRK#") for chunk in chunks), 3)
+            self.assertEqual("".join("".join(chunks).split()), "".join(text.split()))
+        with self.assertRaises(ValueError):
+            split_text(text, 4, None)
+
+    def test_tiny_limits_keep_non_whitespace_in_order(self):
+        for limit in range(1, 10):
+            text = "abc.\n\nXYZ 中文！“Done.” /test"
+            chunks = split_text(text, limit, None)
+            self.assertTrue(all(0 < len(chunk) <= limit for chunk in chunks))
+            self.assertEqual("".join("".join(chunks).split()), "".join(text.split()))
+
 
 if __name__ == "__main__":
     unittest.main()

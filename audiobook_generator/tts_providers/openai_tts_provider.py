@@ -8,6 +8,7 @@ from openai import OpenAI
 
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.utils.pauses import punctuate_paragraphs
 from audiobook_generator.utils.utils import split_text, set_audio_tags
 from audiobook_generator.core.audio_io import merge_audio_segments
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
@@ -85,6 +86,7 @@ class OpenAITTSProvider(BaseTTSProvider):
         # TODO: detect the language and set the max num of chars accordingly.
         max_chars = 1800
 
+        text = punctuate_paragraphs(text, self.config.language)
         text_chunks = split_text(text, max_chars, self.config.language)
         cancel_event = getattr(self.config, "_cancel_event", None)
 

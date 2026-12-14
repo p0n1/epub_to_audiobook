@@ -2,18 +2,21 @@ import logging
 import posixpath
 import re
 from collections import defaultdict
-from itertools import chain, groupby
+from dataclasses import dataclass
+from itertools import chain, groupby, pairwise
 from typing import List, Optional, Tuple
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import ebooklib
 from bs4 import BeautifulSoup
-from bs4.element import CData, NavigableString
+from bs4.element import CData, Comment, NavigableString, Tag
 from ebooklib import epub
 
-from audiobook_generator.book_parsers.base_book_parser import BaseBookParser
+from audiobook_generator.book_parsers.base_book_parser import BaseBookParser, ParsedChapter
+from audiobook_generator.book_parsers.epub_reader import read_book
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.cover_image import CoverImage
+from audiobook_generator.utils.pauses import BREAK_MARKER, MarkedText
 
 logger = logging.getLogger(__name__)
 
@@ -94,10 +97,33 @@ def _get_zh_converter(mode: str):
     return OpenCC(mode)
 
 
+def _label(text):
+    return " ".join((text or "").replace(BREAK_MARKER, " ").split())
+
+
+def _effective(label):
+    return bool(label and not re.fullmatch(r"\d{1,3}", label))
+
+
+@dataclass
+class _SpineDocument:
+    path: str
+    item: epub.EpubHtml
+    soup: BeautifulSoup
+    body: Tag
+    title: str
+    excluded: list[tuple[Comment, Tag]]
+
+
 class EpubBookParser(BaseBookParser):
     def __init__(self, config: GeneralConfig):
         super().__init__(config)
-        self.book = epub.read_epub(self.config.input_file, {"ignore_ncx": True})
+        self._rules_path = None
+        self._rules = []
+        self.get_search_and_replaces()
+        self._conversion_mode = "none"
+        self._converter = None
+        self.book = read_book(self.config.input_file)
 
     def __str__(self) -> str:
         return super().__str__()
@@ -111,15 +137,21 @@ class EpubBookParser(BaseBookParser):
     def get_book(self):
         return self.book
 
+    def _convert(self, text):
+        if self._conversion_mode != self.config.zh_convert:
+            self._converter = _get_zh_converter(self.config.zh_convert)
+            self._conversion_mode = self.config.zh_convert
+        return self._converter.convert(text) if self._converter else text
+
+    def _metadata(self, key, fallback):
+        values = self.book.get_metadata("DC", key)
+        return values[0][0] if values else fallback
+
     def get_book_title(self) -> str:
-        if self.book.get_metadata('DC', 'title'):
-            return self.book.get_metadata("DC", "title")[0][0]
-        return "Untitled"
+        return self._convert(self._metadata("title", "Untitled"))
 
     def get_book_author(self) -> str:
-        if self.book.get_metadata('DC', 'creator'):
-            return self.book.get_metadata("DC", "creator")[0][0]
-        return "Unknown"
+        return self._convert(self._metadata("creator", "Unknown"))
 
     def get_book_cover(self) -> Optional[CoverImage]:
         """Return a CoverImage, or None if no cover is found."""
@@ -157,96 +189,228 @@ class EpubBookParser(BaseBookParser):
         return None
 
     def get_chapters(self, break_string) -> List[Tuple[str, str]]:
-        chapters = []
-        search_and_replaces = self.get_search_and_replaces()
-        converter = _get_zh_converter(self.config.zh_convert)
+        # Historical callers also see empty spine entries and sanitized titles.
+        return [(chapter.legacy_filename_title, chapter.text) for chapter in self._chapters(break_string)]
+
+    def get_parsed_chapters(self, break_string: str) -> list[ParsedChapter]:
+        return [chapter for chapter in self._chapters(break_string) if chapter.text.strip()]
+
+    def _chapters(self, break_string):
+        rules = self.get_search_and_replaces()
+        mode = self.config.title_mode
+        if mode not in ("auto", "tag_text", "first_few"):
+            raise ValueError("Unsupported title_mode")
+        if self.config.newline_mode not in ("single", "double", "none"):
+            raise ValueError(f"Invalid newline mode: {self.config.newline_mode}")
+        toc = self._toc_titles() if mode == "auto" else {}
         documents = self._spine_documents()
         inline_notes = {}
         if self.config.footnote_mode in ("remove", "inline"):
             documents = list(documents)
-            inline_notes = self._process_footnotes(documents)
+            inline_notes = self._process_footnotes([(doc.path, doc.body) for doc in documents])
 
-        for _, soup in documents:
-            self._separate_glued_blocks(soup)
-            notes = inline_notes.get(id(soup), ())
-            protect_notes = bool(notes) and (self.config.remove_endnotes or self.config.remove_reference_numbers)
-            if protect_notes:
-                # Apply legacy number cleanup only to the prose between the inserted notes.
-                parts = []
-                for is_note, strings in groupby(soup.strings, key=lambda node: id(node) in notes):
-                    text = "".join(strings)
-                    if self.config.remove_urls:
-                        text = _remove_urls(text)
-                    parts.append(text if is_note else self._remove_reference_markers(text))
-                raw = "".join(parts)
+        idx = 0
+        for spine_index, doc in enumerate(documents):
+            notes = inline_notes.get(id(doc.body), ())
+            paragraphs = list(self._paragraphs(doc.body, notes, rules))
+            display = self._display_title(doc, toc, paragraphs)
+            if break_string.strip() == BREAK_MARKER:
+                text = MarkedText(tuple(self._convert(p) for p in paragraphs))
             else:
-                raw = soup.get_text(strip=False)
-                if self.config.remove_urls:
-                    raw = _remove_urls(raw)
-            logger.debug(f"Raw text: <{raw[:]}>")
+                # Preserve custom separators and the legacy provider naming inputs.
+                separator = "\n\n" if break_string in ("   ", ". ") else break_string
+                text = self._convert(separator.join(paragraphs))
 
-            # Replace excessive whitespaces and newline characters based on the mode
+            # Restore excluded nodes only for the historical filename calculation,
+            # after speech, display labels and cross-document notes are finalized.
+            for placeholder, tag in doc.excluded:
+                if getattr(placeholder, "parent", None) is not None:
+                    placeholder.replace_with(tag)
+            legacy = self._legacy_title(doc.soup, notes, break_string, rules)
+            legacy_converted = self._convert(legacy)
+            display = legacy_converted if display == legacy else self._convert(display)
+            if text.strip():
+                idx += 1
+            elif doc.soup.get_text(strip=True):
+                logger.warning("Empty chapter after cleanup at %s. Check existing filenames and migrate "
+                               "older outputs if chapter numbers have shifted.", doc.path)
+            yield ParsedChapter(idx, display, self._sanitize_title(legacy_converted, break_string),
+                                text, doc.path, spine_index)
+            doc.soup.decompose()
+
+    def _paragraphs(self, body, notes, rules):
+        for nodes in self._blocks(body):
+            raw = self._prose(nodes, notes)
             if self.config.newline_mode == "single":
-                cleaned_text = re.sub(r"[\n]+", break_string, raw.strip())
+                parts = raw.split("\n")
             elif self.config.newline_mode == "double":
-                cleaned_text = re.sub(r"[\n]{2,}", break_string, raw.strip())
-            elif self.config.newline_mode == "none":
-                cleaned_text = re.sub(r"[\n]+", " ", raw.strip())
+                parts = re.split(r"\n(?:[^\S\n]*\n)+", raw)
             else:
-                raise ValueError(f"Invalid newline mode: {self.config.newline_mode}")
+                parts = [raw]
+            # Rules are scoped to each paragraph so even \s+ cannot erase pauses.
+            for part in parts:
+                part = re.sub(r"\s+", " ", part.strip())
+                if part:
+                    cleaned = self._replace(part, rules).strip()
+                    if cleaned:
+                        yield cleaned
 
-            logger.debug(f"Cleaned text step 1: <{cleaned_text[:]}>")
-            cleaned_text = re.sub(r"\s+", " ", cleaned_text)
-            logger.debug(f"Cleaned text step 2: <{cleaned_text[:100]}>")
+    def _display_title(self, doc, toc, paragraphs):
+        if self.config.title_mode == "tag_text":
+            return _label(doc.title or self._first_tag(doc.body)) or "<blank>"
+        if self.config.title_mode == "auto":
+            if doc.path in toc:
+                return toc[doc.path]
+            for level in ("h1", "h2", "h3"):
+                for node in doc.body.find_all(level):
+                    heading = _label(" ".join("".join(block) for block in self._blocks(node)))
+                    if _effective(heading):
+                        return heading
+            # EbookLib rebuilds the head and usually discards the original title.
+            title = doc.title
+            if doc.item.content:
+                original = BeautifulSoup(doc.item.content, "lxml-xml")
+                if original.title:
+                    title = original.title.get_text()
+                original.decompose()
+            title = _label(title)
+            if _effective(title) and title.casefold() not in {
+                _label(self._metadata("title", "Untitled")).casefold(), "untitled", "document",
+                "title", "chapter", "untitled document", "unknown", "contents",
+            }:
+                return title
+        return _label(" ".join(paragraphs))[:60].strip()
 
-            if not protect_notes:
-                cleaned_text = self._remove_reference_markers(cleaned_text)
+    @staticmethod
+    def _first_tag(soup):
+        for level in ("title", "h1", "h2", "h3"):
+            node = soup.find(level)
+            if node is not None:
+                return node.get_text()
+        return ""
 
-            # Does user defined search and replaces
-            for search_and_replace in search_and_replaces:
-                cleaned_text = re.sub(search_and_replace['search'], search_and_replace['replace'], cleaned_text)
-            logger.debug(f"Cleaned text step 5: <{cleaned_text[:100]}>")
+    @staticmethod
+    def _blocks(body):
+        nodes = []
+        previous = None
+        for node in body.descendants:
+            if node.name == "br":
+                if nodes:
+                    yield nodes
+                    nodes = []
+            elif type(node) in (NavigableString, CData):
+                block = next((parent for parent in node.parents if parent.name in _BLOCK_TAGS), None)
+                if nodes and block is not previous:
+                    yield nodes
+                    nodes = []
+                nodes.append(node)
+                previous = block
+        if nodes:
+            yield nodes
 
-            # Get proper chapter title
-            if self.config.title_mode == "auto":
-                title = ""
-                title_levels = ['title', 'h1', 'h2', 'h3']
-                for level in title_levels:
-                    if soup.find(level):
-                        title = soup.find(level).text
-                        break
-                if title.strip() == "" or re.match(r'^\d{1,3}$',title) is not None:
-                    title = cleaned_text[:60]
-            elif self.config.title_mode == "tag_text":
-                title = ""
-                title_levels = ['title', 'h1', 'h2', 'h3']
-                for level in title_levels:
-                    if soup.find(level):
-                        title = soup.find(level).text
-                        break
-                if title.strip() == "":
-                    title = "<blank>"
-            elif self.config.title_mode == "first_few":
-                title = cleaned_text[:60]
-            else:
-                raise ValueError("Unsupported title_mode")
-            if converter is not None:
-                cleaned_text = converter.convert(cleaned_text)
-                title = converter.convert(title)
-            logger.debug(f"Raw title: <{title}>")
-            title = self._sanitize_title(title, break_string)
-            logger.debug(f"Sanitized title: <{title}>")
+    def _prose(self, nodes, notes):
+        parts = []
+        for is_note, strings in groupby(nodes, key=lambda node: id(node) in notes):
+            text = "".join(strings)
+            if self.config.remove_urls:
+                text = _remove_urls(text)
+            parts.append(text if is_note else self._remove_reference_markers(text))
+        return "".join(parts)
 
-            chapters.append((title, cleaned_text))
-            soup.decompose()
-        return chapters
+    @staticmethod
+    def _replace(text, rules):
+        for pattern, replacement in rules:
+            text = pattern.sub(replacement, text)
+        return text
+
+    def _legacy_title(self, soup, notes, break_string, rules):
+        # Preserve v0.10.1's whitespace and marker lengths before slicing at 60.
+        self._separate_glued_blocks(soup)
+        title = self._first_tag(soup)
+        if self.config.title_mode == "tag_text":
+            return title if title.strip() else "<blank>"
+        if self.config.title_mode == "auto" and title.strip() and not re.match(r"^\d{1,3}$", title):
+            return title
+
+        protect = notes and (self.config.remove_endnotes or self.config.remove_reference_numbers)
+        raw = self._prose(soup.strings, notes) if protect else soup.get_text()
+        if not protect and self.config.remove_urls:
+            raw = _remove_urls(raw)
+        raw = raw.strip()
+        if self.config.newline_mode != "none":
+            pattern = r"\n+" if self.config.newline_mode == "single" else r"\n{2,}"
+            raw = re.sub(pattern, lambda _: break_string, raw)
+        raw = re.sub(r"\s+", " ", raw)
+        if not protect:
+            raw = self._remove_reference_markers(raw)
+        return self._replace(raw, rules)[:60]
+
+    def _toc_titles(self):
+        # EbookLib already joins NAV links to the NAV directory and decodes
+        # manifest filenames. NCX links still reference the NCX directory.
+        base = ""
+        nav = next((item for item in self.book.items if isinstance(item, epub.EpubNav)), None)
+        nav_dirs = []
+        if nav:
+            nav_dirs = posixpath.normpath(nav.get_name()).split("/")[:-1]
+        else:
+            ncx = next((item for item in self.book.items if isinstance(item, epub.EpubNcx)), None)
+            if ncx:
+                base = posixpath.dirname(ncx.get_name())
+
+        entries = defaultdict(set)
+
+        def visit(items):
+            for entry in items:
+                if isinstance(entry, tuple):
+                    entry, children = entry
+                    visit(children)
+                href = entry.href or ""
+                if nav_dirs:
+                    # The retained part of the NAV directory was decoded by
+                    # EbookLib. Protect it before decoding the relative URL.
+                    pieces = href.split("/")
+                    for i, directory in enumerate(nav_dirs):
+                        if i >= len(pieces) - 1 or pieces[i] != directory:
+                            break
+                        pieces[i] = quote(directory, safe="")
+                    href = "/".join(pieces)
+                try:
+                    link = urlsplit(href)
+                except ValueError:
+                    continue
+                if link.scheme or link.netloc or not link.path:
+                    continue
+                path = posixpath.normpath(posixpath.join(base, unquote(link.path)))
+                entries[path].add((unquote(link.fragment), _label(entry.title)))
+
+        if isinstance(self.book.toc, (list, tuple)):
+            visit(self.book.toc)
+        titles = {}
+        for path, candidates in entries.items():
+            direct = {entry for entry in candidates if not entry[0]}
+            choices = direct or candidates
+            if len(choices) == 1:
+                _, label = next(iter(choices))
+                if _effective(label):
+                    titles[path] = label
+        return titles
 
     def _spine_documents(self):
-        # The manifest order can differ from the reading order.
         for idref, _ in self.book.spine:
             item = self.book.get_item_with_id(idref)
-            if item is not None and item.get_type() == ebooklib.ITEM_DOCUMENT:
-                yield posixpath.normpath(item.get_name()), BeautifulSoup(item.get_content(), "lxml-xml")
+            if item is None or item.get_type() != ebooklib.ITEM_DOCUMENT:
+                raise ValueError(f"Missing or invalid spine document idref {idref!r}. Repair or re-export the EPUB.")
+            soup = BeautifulSoup(item.get_content(), "lxml-xml")
+            title = soup.title.get_text() if soup.title else ""
+            excluded = []
+            hidden = ("head", "title", "style", "script", "noscript")
+            for tag in reversed(soup.find_all(hidden)):
+                placeholder = Comment("")
+                tag.replace_with(placeholder)
+                excluded.append((placeholder, tag))
+            yield _SpineDocument(posixpath.normpath(item.get_name()), item, soup, soup.body or soup,
+                                 title, excluded)
 
     def _remove_reference_markers(self, text: str) -> str:
         if self.config.remove_endnotes:
@@ -399,11 +563,14 @@ class EpubBookParser(BaseBookParser):
         )
 
     def _has_note_target_evidence(self, container, fragment: str) -> bool:
+        classes = container.get("class") or []
+        if isinstance(classes, str):
+            classes = classes.split()
         return (
             container.name == "aside"
             or self._is_typed_note(container)
             or any(_NOTE_ID.match(name) for name in (
-                fragment, container.get("id", ""), *container.get("class", "").split(),
+                fragment, container.get("id", ""), *classes,
             ))
         )
 
@@ -440,16 +607,25 @@ class EpubBookParser(BaseBookParser):
         return f" (Note: {note} End of note.) "
 
     def get_search_and_replaces(self):
-        search_and_replaces = []
-        if self.config.search_and_replace_file:
-            with open(self.config.search_and_replace_file, encoding="utf-8") as fp:
-                for line in fp:
+        path = self.config.search_and_replace_file
+        if path == self._rules_path:
+            return self._rules
+        rules = []
+        if path:
+            with open(path, encoding="utf-8") as fp:
+                for number, line in enumerate(fp, 1):
                     line = line.rstrip("\r\n")
                     if "==" not in line or line.startswith(("==", "#")):
                         continue
                     search, replace = line.split("==", 1)
-                    search_and_replaces.append({"search": search, "replace": replace})
-        return search_and_replaces
+                    try:
+                        pattern = re.compile(search)
+                        pattern.sub(replace, "")  # validate references even without matches
+                    except (re.error, IndexError, OverflowError, ValueError, RecursionError) as exc:
+                        raise ValueError(f"{path}:{number}: {exc}") from exc
+                    rules.append((pattern, replace))
+        self._rules_path, self._rules = path, rules
+        return rules
 
     @staticmethod
     def _separate_glued_blocks(soup) -> None:
@@ -461,7 +637,7 @@ class EpubBookParser(BaseBookParser):
             return next((p for p in node.parents if p.name in _BLOCK_TAGS), None)
 
         strings = [s for s in soup.find_all(string=True) if type(s) in (NavigableString, CData)]
-        for prev, cur in zip(strings, strings[1:]):
+        for prev, cur in pairwise(strings):
             if not prev or not cur or prev[-1].isspace() or cur[0].isspace():
                 continue
             if block_of(prev) is not block_of(cur):

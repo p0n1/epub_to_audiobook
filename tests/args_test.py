@@ -10,6 +10,7 @@ class TestHandleArgs(unittest.TestCase):
     def test_azure_args(self):
         config = handle_args()
         self.assertEqual(config.tts, 'azure')
+        self.assertIsNone(config.filename_template)
         self.assertFalse(config.remove_urls)
         self.assertFalse(config.output_m4b)
         self.assertEqual(config.footnote_mode, 'keep')
@@ -17,10 +18,11 @@ class TestHandleArgs(unittest.TestCase):
 
     @patch('sys.argv', [
         'program', 'input_file.epub', 'output_folder', '--remove_urls',
-        '--footnote_mode', 'inline', '--zh_convert', 't2s',
+        '--footnote_mode', 'inline', '--zh_convert', 't2s', '--filename_template', '{idx:04d} - {title}',
     ])
     def test_epub_cleanup_args(self):
         config = handle_args()
+        self.assertEqual(config.filename_template, '{idx:04d} - {title}')
         self.assertTrue(config.remove_urls)
         self.assertEqual(config.footnote_mode, 'inline')
         self.assertEqual(config.zh_convert, 't2s')

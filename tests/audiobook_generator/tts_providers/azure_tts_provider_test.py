@@ -235,6 +235,21 @@ class TestAzureSpeechRequest(unittest.TestCase):
         self.assertEqual(post.call_count, 9)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2, 4, 8, 16, 32, 60, 60])
 
+    def test_literal_marker_is_spoken_and_only_structural_breaks_count(self):
+        from audiobook_generator.utils.pauses import MarkedText
+        provider = AzureTTSProvider(get_azure_config())
+        text = MarkedText(("Literal @BRK# & <example>", "Following paragraph"))
+        with (
+            patch.object(provider, "auto_renew_access_token"),
+            patch.object(azure.requests, "post", return_value=Mock(content=b"audio")) as post,
+            patch.object(azure, "merge_audio_segments"),
+            patch.object(azure, "set_audio_tags"),
+        ):
+            provider.text_to_speech(text, "chapter.mp3", self.tags)
+        xml = ElementTree.fromstring(post.call_args.kwargs["data"])
+        self.assertEqual(len(xml.findall(".//{*}break")), 1)
+        self.assertIn("Literal @BRK# & <example>", "".join(xml.itertext()))
+
     def test_xml_controls_are_removed_and_each_request_has_at_most_40_breaks(self):
         provider = AzureTTSProvider(get_azure_config())
         text = "Tea\x00 & ca\x08ke\x0b\x0c\x1f\x7f. " + "Entry @BRK# " * 85 + "Final entry."

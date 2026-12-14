@@ -49,7 +49,12 @@ def handle_args():
         "--newline_mode",
         choices=["single", "double", "none"],
         default="double",
-        help="Choose the mode of detecting new paragraphs: 'single', 'double', or 'none'. 'single' means a single newline character, while 'double' means two consecutive newline characters. 'none' means all newline characters will be replace with blank so paragraphs will not be detected. (default: double, works for most ebooks but will detect less paragraphs for some ebooks)",
+        help="Treat single, double (default), or no source newlines as pauses. HTML blocks and br always pause.",
+    )
+    parser.add_argument(
+        "--filename_template",
+        help="Chapter filename without extension, e.g. '{idx:04d} - {title}'. "
+             "Also accepts {book_title} and {author}. Defaults to legacy filenames.",
     )
     parser.add_argument(
         "--title_mode",

@@ -53,6 +53,15 @@ class TestEdgeTtsProvider(unittest.TestCase):
             output_format_ext="mp3"
         )
 
+    def test_literal_marker_reaches_edge_without_extra_pause(self):
+        from audiobook_generator.utils.pauses import MarkedText
+        provider = EdgeTTSProvider(get_edge_config())
+        text = MarkedText(("Literal @BRK# here", "Next"))
+        with patch.object(provider, "_write_chunk", side_effect=InterruptedError) as write:
+            with self.assertRaises(InterruptedError):
+                provider.text_to_speech(text, "chapter.mp3", AudioTags("t", "a", "b", 1))
+        self.assertEqual(write.call_args.args[0].parsed, ["Literal @BRK# here", "Next"])
+
     def test_is_meaningful_text_empty_strings(self):
         """Test that empty strings are filtered out"""
         self.assertFalse(self.comm_with_pauses._is_meaningful_text(""))

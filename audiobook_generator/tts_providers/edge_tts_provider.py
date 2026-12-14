@@ -13,6 +13,7 @@ from edge_tts import list_voices
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core import audio_io
 from audiobook_generator.core.audio_tags import AudioTags
+from audiobook_generator.utils.pauses import synthesis_text
 from audiobook_generator.utils.utils import (
     set_audio_tags,
     split_text,
@@ -197,7 +198,7 @@ class EdgeTTSProvider(BaseTTSProvider):
 
         cancel_event = getattr(self.config, "_cancel_event", None)
         audio_io.check_cancelled(cancel_event)
-        marker = self.get_break_string().strip()
+        text, marker = synthesis_text(text, self.get_break_string().strip())
         chunks = list(self._split_chunks(text, marker, max_chars))
         if not chunks:
             raise ValueError("EdgeTTS found no meaningful text to synthesize")

@@ -12,14 +12,14 @@ from dataclasses import dataclass
 from itertools import islice
 from typing import Callable, Optional, Sequence
 
-from audiobook_generator.book_parsers.base_book_parser import BaseBookParser, get_book_parser
+from audiobook_generator.book_parsers.base_book_parser import BaseBookParser, ParsedChapter, get_book_parser
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_io import FORMATS, RAW_FORMATS
 from audiobook_generator.core.audio_packager import package_m4b
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.cover_image import CoverImage
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider, get_tts_provider
-from audiobook_generator.utils.filename_sanitizer import make_safe_filename
+from audiobook_generator.utils.filename_sanitizer import ChapterPaths, make_safe_filename, plan_chapter_paths
 
 
 logger = logging.getLogger(__name__)
@@ -104,32 +104,46 @@ def _staged_output(path):
         os.replace(staged_path, path)
 
 
+def _plan_outputs(config, provider, chapters, book_title, author):
+    extension = provider.get_output_file_extension()
+    if extension not in FORMATS and extension not in RAW_FORMATS:
+        raise ValueError(f"Unsupported audio format: {extension}")
+    m4b = None
+    if config.output_m4b:
+        m4b = make_safe_filename(book_title, None, config.output_folder, ".m4b", collision_check=False)
+    template = vars(config).get("filename_template")
+    paths = plan_chapter_paths(chapters, config.output_folder, extension, template, book_title, author, m4b)
+    if config.skip_existing and template is None and os.path.isdir(config.output_folder):
+        expected = {os.path.basename(path.audio) for path in paths.values()}
+        for name in os.listdir(config.output_folder):
+            prefix, separator, _ = name.partition("_")
+            if (separator and prefix.isdecimal() and name.endswith("." + extension)
+                    and name not in expected):
+                logger.warning("Existing file %s differs from the planned chapter names. "
+                               "Check chapter order and migrate old outputs before resuming. "
+                               "Only exact filenames are reused.", name)
+                break
+    return paths, m4b
+
+
 def _process_chapter(
     config: GeneralConfig, provider: BaseTTSProvider, tags: AudioTags, text: str,
-    cancel_event: Optional[threading.Event] = None,
+    cancel_event: Optional[threading.Event] = None, *, paths: Optional[ChapterPaths] = None,
 ) -> tuple[str, Optional[str]]:
-    def chapter_path(ext: str) -> str:
-        filename = make_safe_filename(
-            title=tags.title,
-            idx=tags.idx,
-            output_dir=config.output_folder,
-            ext=ext,
-            collision_check=False,
-        )
-        return os.path.join(config.output_folder, filename)
+    if paths is None:
+        chapter = ParsedChapter(tags.idx, tags.title, tags.title, text)
+        planned, _ = _plan_outputs(config, provider, [chapter], tags.book_title, tags.author)
+        paths = planned[tags.idx]
 
     if config.output_text:
-        with _staged_output(chapter_path(".txt")) as staged_path:
+        with _staged_output(paths.text) as staged_path:
             with open(staged_path, "w", encoding="utf-8") as text_file:
                 text_file.write(text)
     if config.preview:
         return "chapter_completed", None
 
-    extension = provider.get_output_file_extension()
-    if extension not in FORMATS and extension not in RAW_FORMATS:
-        raise ValueError(f"Unsupported audio format: {extension}")
-    audio_ext = "." + extension
-    output_file = chapter_path(audio_ext)
+    output_file = paths.audio
+    audio_ext = os.path.splitext(output_file)[1]
     if config.skip_existing and os.path.isfile(output_file) and os.path.getsize(output_file) > 0:
         return "chapter_skipped", output_file
 
@@ -183,26 +197,28 @@ class ConversionService:
 
     def _read_book(
         self, config: GeneralConfig
-    ) -> tuple[BaseBookParser, BaseTTSProvider, list[tuple[str, str]]]:
+    ) -> tuple[BaseBookParser, BaseTTSProvider, list[ParsedChapter]]:
         parser = self._book_parser_factory(config)
         provider = self._tts_provider_factory(config)
-        chapters = [
-            (title, text)
-            for title, text in parser.get_chapters(provider.get_break_string())
-            if text.strip()
-        ]
+        break_string = provider.get_break_string()
+        parse = getattr(parser, "get_parsed_chapters", None)
+        chapters = parse(break_string) if parse else None
+        if not isinstance(chapters, list):
+            # Older duck-typed parsers only implement the tuple interface.
+            chapters = BaseBookParser.get_parsed_chapters(parser, break_string)
         return parser, provider, chapters
 
     @staticmethod
     def _inspect(
         parser: BaseBookParser,
         provider: BaseTTSProvider,
-        chapters: list[tuple[str, str]],
+        chapters: list[ParsedChapter],
         indices: Sequence[int],
     ) -> BookInspection:
         chapter_info = []
         for idx in indices:
-            title, text = chapters[idx - 1]
+            chapter = chapters[idx - 1]
+            title, text = chapter.display_title, chapter.text
             chapter_info.append(ChapterInfo(idx, title, len(text), text[:200]))
         total_chars = sum(chapter.char_count for chapter in chapter_info)
         return BookInspection(
@@ -236,6 +252,9 @@ class ConversionService:
         parser, provider, chapters = self._read_book(config)
         indices = _select_indices(config, chapter_indices, len(chapters))
         inspection = self._inspect(parser, provider, chapters, indices)
+        planned, m4b_filename = _plan_outputs(
+            config, provider, chapters, inspection.book_title, inspection.book_author,
+        )
         result = ConversionResult(
             output_folder=os.fspath(config.output_folder),
             book_title=inspection.book_title,
@@ -262,7 +281,8 @@ class ConversionService:
 
         def process(idx: int) -> None:
             nonlocal completed_count
-            title, text = chapters[idx - 1]
+            chapter = chapters[idx - 1]
+            title, text = chapter.display_title, chapter.text
             with event_lock:
                 if cancel_event.is_set():
                     return
@@ -278,7 +298,9 @@ class ConversionService:
                         worker_config._cancel_event = cancel_event
                         worker.provider = self._tts_provider_factory(worker_config)
                     chapter_provider = worker.provider
-                event_type, output_file = _process_chapter(config, chapter_provider, tags, text, cancel_event)
+                event_type, output_file = _process_chapter(
+                    config, chapter_provider, tags, text, cancel_event, paths=planned[idx],
+                )
             except Exception as exc:
                 if cancel_event.is_set():
                     return
@@ -356,13 +378,6 @@ class ConversionService:
             if result.failed_chapters:
                 logger.warning("M4B packaging skipped because one or more chapters failed.")
             elif result.output_files:
-                m4b_filename = make_safe_filename(
-                    title=result.book_title,
-                    idx=None,
-                    output_dir=config.output_folder,
-                    ext=".m4b",
-                    collision_check=False,
-                )
                 try:
                     m4b_path = package_m4b(
                         result.output_files,

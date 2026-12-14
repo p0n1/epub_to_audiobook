@@ -11,6 +11,7 @@ import requests
 
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.utils.pauses import synthesis_text
 from audiobook_generator.utils.utils import split_text, set_audio_tags
 from audiobook_generator.core.audio_io import RAW_FORMATS, merge_audio_segments
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
@@ -157,7 +158,7 @@ class AzureTTSProvider(BaseTTSProvider):
         # Adjust this value based on your testing
         max_chars = 1800 if self.config.language.startswith("zh") else 3000
 
-        break_marker = self.get_break_string().strip()
+        text, break_marker = synthesis_text(text, self.get_break_string().strip())
         text_chunks = [
             limited_chunk
             for chunk in split_text(ILLEGAL_XML_CHARS.sub("", text), max_chars, self.config.language)

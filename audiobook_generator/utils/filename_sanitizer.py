@@ -1,6 +1,9 @@
 import hashlib
 import os
+import re
 import unicodedata
+from dataclasses import dataclass
+from string import Formatter
 
 
 def _detect_name_max(path):
@@ -119,3 +122,71 @@ def make_safe_filename(
             )
 
     return candidate
+
+
+def render_filename_template(template, *, idx, title, book_title, author):
+    """Render only simple fields. Never pass user-supplied expressions to format()."""
+    fields = {"idx": idx, "title": title, "book_title": book_title, "author": author}
+    parts = []
+    for literal, field, spec, conversion in Formatter().parse(template):
+        parts.append(literal)
+        if field is None:
+            continue
+        if field not in fields or conversion is not None:
+            raise ValueError(f"Invalid filename_template field: {field!r}")
+        if spec and (field != "idx" or not re.fullmatch(r"0?(?:[1-9]|1[0-2])d", spec)):
+            raise ValueError("Only idx accepts a decimal width from 1 to 12, e.g. {idx:04d}")
+        parts.append(format(fields[field], spec))
+
+    name = unicodedata.normalize("NFKC", "".join(parts))
+    if "/" in name or "\\" in name or ".." in name:
+        raise ValueError("filename_template must not contain path separators or '..'")
+    name = re.sub(r'[<>:"|?*\x00-\x1f\x7f-\x9f]', "_", name).strip().rstrip(" .")
+    _validate_stem(name)
+    return name
+
+
+def _validate_stem(name):
+    device = name.partition(".")[0].rstrip().upper()
+    if not name or re.fullmatch(r"CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", device):
+        raise ValueError(f"Empty or reserved filename: {name!r}")
+
+
+@dataclass(frozen=True)
+class ChapterPaths:
+    audio: str
+    text: str
+
+
+def plan_chapter_paths(chapters, output_dir, extension, template, book_title, author, m4b_filename=None):
+    """Check final names across the entire spine before any output is written."""
+    seen = {}
+    paths = {}
+    extensions = (extension, "txt")
+    # Explicit templates use a shared byte budget even when extensions differ.
+    budget = min(255, _detect_name_max(output_dir)) - max(map(len, extensions)) - 1
+    reserved = {"cover"}
+    if m4b_filename:
+        reserved.update((m4b_filename.casefold(), os.path.splitext(m4b_filename)[0].casefold()))
+
+    for chapter in chapters:
+        idx = chapter.idx
+        if template is None:
+            names = [make_safe_filename(chapter.legacy_filename_title, idx, output_dir, ext,
+                                        collision_check=False) for ext in extensions]
+        else:
+            stem = render_filename_template(template, idx=idx, title=chapter.display_title,
+                                            book_title=book_title, author=author)
+            stem = stem.encode("utf-8")[:budget].decode("utf-8", "ignore").rstrip(" .")
+            _validate_stem(stem)
+            if stem.casefold() in reserved or stem.casefold().startswith("cover."):
+                raise ValueError(f"Filename collision with reserved output: {stem}")
+            names = [f"{stem}.{ext}" for ext in extensions]
+
+        for name in names:
+            key = name.casefold()
+            if key in seen:
+                raise ValueError(f"Filename collision between chapters {seen[key]} and {idx}: {name}")
+            seen[key] = idx
+        paths[idx] = ChapterPaths(*(os.path.join(output_dir, name) for name in names))
+    return paths

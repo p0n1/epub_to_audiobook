@@ -67,6 +67,12 @@ class TestPiperTtsProvider(unittest.TestCase):
                 else:
                     self.assertNotIn("--speaker", cmd)
 
+    def test_cjk_pause_punctuation(self):
+        self.config.language = "zh-CN"
+        with patch.object(self.provider, "_text_to_speech_local") as local:
+            self.provider.text_to_speech("开头\n\n「好！」\n\n正文", "chapter.mp3", None)
+        self.assertEqual(local.call_args.args[0], "开头。\n\n「好！」\n\n正文")
+
     def test_pause_replacement_preserves_line_breaks_for_both_backends(self):
         text = "One — two\nthree–four―five…six (seven)\r\neight"
         expected = "One; two\nthree; four; five; six; seven; \r\neight"

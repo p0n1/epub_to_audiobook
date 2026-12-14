@@ -22,6 +22,7 @@ from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.utils.docker_helper import get_container, get_docker_client, is_env_var_equal, \
     remove_container, wait_until_initialised
+from audiobook_generator.utils.pauses import punctuate_paragraphs
 from audiobook_generator.utils.utils import set_audio_tags
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,7 @@ class PiperTTSProvider(BaseTTSProvider):
             raise ValueError(f"Unsupported Piper output format: {self.config.output_format}")
 
     def text_to_speech(self, text: str, output_file: str, audio_tags: AudioTags):
+        text = punctuate_paragraphs(text, self.config.language)
         # Piper-specific text processing
         text = re.sub(r"[^\S\r\n]?[—–―…()][^\S\r\n]?", "; ", text)  # Add speech pause after: em dash, en dash, horizontal bar, ellipsis, (, )
         logger.debug(f"After Piper-specific text processing: <{text[:100]}>")

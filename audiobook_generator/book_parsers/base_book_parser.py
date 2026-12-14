@@ -1,9 +1,20 @@
+from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.cover_image import CoverImage
 
 EPUB = "epub"
+
+
+@dataclass(frozen=True)
+class ParsedChapter:
+    idx: int
+    display_title: str
+    legacy_filename_title: str
+    text: str
+    source_href: Optional[str] = None
+    spine_index: Optional[int] = None
 
 
 class BaseBookParser:  # Base interface for books parsers
@@ -33,6 +44,11 @@ class BaseBookParser:  # Base interface for books parsers
 
     def get_chapters(self, break_string) -> List[Tuple[str, str]]:
         raise NotImplementedError
+
+    def get_parsed_chapters(self, break_string: str) -> list[ParsedChapter]:
+        nonempty = ((title, text) for title, text in self.get_chapters(break_string) if text.strip())
+        return [ParsedChapter(idx, title, title, text)
+                for idx, (title, text) in enumerate(nonempty, 1)]
 
 
 # Common support methods for all book parsers

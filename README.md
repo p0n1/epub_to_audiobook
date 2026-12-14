@@ -188,6 +188,7 @@ usage: main.py [-h] [--tts {azure,openai,edge,piper}]
                [--log {DEBUG,INFO,WARNING,ERROR,CRITICAL}] [--preview]
                [--no_prompt] [--skip_existing] [--language LANGUAGE]
                [--newline_mode {single,double,none}]
+               [--filename_template FILENAME_TEMPLATE]
                [--title_mode {auto,tag_text,first_few}]
                [--chapter_start CHAPTER_START] [--chapter_end CHAPTER_END]
                [--output_text] [--output_m4b] [--remove_endnotes]
@@ -244,14 +245,11 @@ options:
                         Chinese characters. For Chinese books, use zh-CN, zh-
                         TW, or zh-HK.
   --newline_mode {single,double,none}
-                        Choose the mode of detecting new paragraphs: 'single',
-                        'double', or 'none'. 'single' means a single newline
-                        character, while 'double' means two consecutive
-                        newline characters. 'none' means all newline
-                        characters will be replace with blank so paragraphs
-                        will not be detected. (default: double, works for most
-                        ebooks but will detect less paragraphs for some
-                        ebooks)
+                        Treat single, double (default), or no source newlines
+                        as pauses. HTML blocks and br always pause.
+  --filename_template FILENAME_TEMPLATE
+                        Set the chapter filename without its extension.
+                        Defaults to legacy filenames.
   --title_mode {auto,tag_text,first_few}
                         Choose the parse mode for chapter title, 'tag_text'
                         search 'title','h1','h2','h3' tag for title,
@@ -370,9 +368,23 @@ Before converting your epub file to an audiobook, you can use the `--preview` op
 python3 main.py examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub output_folder --preview
 ```
 
+## Chapter titles and filenames
+
+In `auto` mode, a unique table of contents label takes priority over a heading, a distinct document title, and the opening text, in that order. Chapter order follows the EPUB spine. Display titles appear in previews, audio tags and M4B chapter lists. Default chapter filenames still use the legacy title rules.
+
+Use `--filename_template` to name both audio and text files. The program adds the extension. Include `{idx}` for a chapter number, optionally padded to a width of 1–12 digits. The other fields are `{title}`, `{book_title}` and `{author}`.
+
+```bash
+python3 main.py book.epub output_folder --filename_template '{idx:03d} - {title}'
+```
+
+The rendered name must be a single filename without path separators, `..` or Windows device names. Names must be unique across the whole book, even for a partial conversion. Check existing output before resuming if cleanup removed empty chapters and shifted the numbering. `--skip_existing` reuses matching nonempty audio files and preserves their tags. Omit the flag to regenerate them with updated tags.
+
+HTML headings, blocks and line breaks create pauses independently of `--newline_mode`, which controls source newlines within a block. Azure and Edge use the configured pause duration. OpenAI and Piper use paragraph breaks and sentence punctuation, so timing depends on the voice.
+
 ## Search & Replace
 
-Use a search-and-replace file to expand abbreviations or guide pronunciation. Save it as UTF-8 with one Python regex pattern and replacement per line, separated by `==`. Lines beginning with `#` are comments. The [example rules](./examples/search_and_replace.example.txt) show how to escape punctuation, reuse capture groups, and delete matches.
+Use a search-and-replace file to expand abbreviations or guide pronunciation. Save it as UTF-8 with one Python regex pattern and replacement per line, separated by `==`. Lines beginning with `#` are comments. Rules run in file order within each paragraph. A pattern such as `\s+` cannot remove the pause between paragraphs. The [example rules](./examples/search_and_replace.example.txt) show how to escape punctuation, reuse capture groups, and delete matches.
 
 ```bash
 python3 main.py examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub output_folder --search_and_replace_file examples/search_and_replace.example.txt
