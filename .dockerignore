@@ -35,3 +35,6 @@ private_examples/
 tests
 logs/
 venv/
+frontend/node_modules/
+frontend/dist/
+audiobook_generator/server/static/

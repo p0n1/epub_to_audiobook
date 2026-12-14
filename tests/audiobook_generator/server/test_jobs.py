@@ -102,10 +102,13 @@ def setup_config(root, **kw):
 
 
 class Base(unittest.TestCase):
+    def make_config(self):
+        return setup_config(self.temp.name)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.config = setup_config(self.temp.name)
+        self.config = self.make_config()
         self.root = self.config.data_dir
         self.app = create_app(self.config)
         self.client = self.enterContext(

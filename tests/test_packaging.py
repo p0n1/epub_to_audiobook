@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 import tomllib
@@ -8,9 +9,7 @@ from tempfile import TemporaryDirectory
 from textwrap import dedent
 
 import main
-import main_ui
 from audiobook_generator import cli
-from audiobook_generator.ui import cli as ui_cli
 
 
 class TestPackaging(unittest.TestCase):
@@ -31,16 +30,19 @@ class TestPackaging(unittest.TestCase):
             },
         )
         self.assertEqual(set(project["optional-dependencies"]), {"ui", "zh", "dev"})
-        for dependency in project["dependencies"]:
-            self.assertFalse(dependency.lower().startswith(("gradio", "numpy")), dependency)
+        self.assertIn("httpx>=0.28.1,<1", project["dependencies"])
+        policy = pyproject_path.with_name("forbidden-distributions.txt")
+        forbidden = set(policy.read_text().split())
+        self.assertTrue(forbidden)
+        for group in (project["dependencies"], *project["optional-dependencies"].values()):
+            names = {re.split(r"[<>=!~; \[]", dep)[0].lower().replace("_", "-") for dep in group}
+            self.assertFalse(names & forbidden, names & forbidden)
+        data = metadata["tool"]["setuptools"]["package-data"]
+        self.assertCountEqual(data["audiobook_generator.server"], ["static/index.html", "static/assets/*"])
 
     def test_cli_wrapper_reexports_package_functions(self):
         self.assertIs(main.handle_args, cli.handle_args)
         self.assertIs(main.main, cli.main)
-
-    def test_ui_wrapper_reexports_package_functions(self):
-        self.assertIs(main_ui.handle_args, ui_cli.handle_args)
-        self.assertIs(main_ui.main, ui_cli.main)
 
     @unittest.skipUnless(shutil.which("bash"), "workflow uses Bash")
     def test_stable_tag_guard(self):
@@ -72,11 +74,25 @@ class TestPackaging(unittest.TestCase):
     def test_container_context_and_ci(self):
         root = Path(__file__).resolve().parents[1]
         dockerfile = (root / "Dockerfile").read_text()
+        self.assertIn("FROM --platform=$BUILDPLATFORM node:22-slim AS frontend", dockerfile)
+        self.assertIn("FROM python:3.11-slim-trixie", dockerfile)
         self.assertIn("USER appuser", dockerfile)
+        self.assertLess(
+            dockerfile.index("COPY --from=frontend /audiobook_generator/server/static/ ./audiobook_generator/server/static/"),
+            dockerfile.index("pip install --no-cache-dir --no-deps ."),
+        )
         self.assertNotIn("COPY . .", dockerfile)
         self.assertNotIn("README.md", (root / ".dockerignore").read_text().splitlines())
         ci = (root / ".github/workflows/ci.yml").read_text()
         self.assertIn("ruff check audiobook_generator tests main.py main_ui.py", ci)
         self.assertIn("uv lock --check", ci)
         self.assertIn("uv export --locked --extra ui --no-dev --no-emit-project", ci)
-        self.assertIn("import audiobook_generator.ui.web_ui", ci)
+        for command in ("ci", "run typecheck", "test", "run build"):
+            self.assertIn(f"npm --prefix frontend {command}", ci)
+        self.assertIn("ETA_REQUIRE_BUILT_SPA=1", ci)
+        self.assertIn("import audiobook_generator.server.app", ci)
+        self.assertIn("from importlib.metadata import distributions", ci)
+        self.assertIn("forbidden-distributions.txt", ci)
+        self.assertIn("assert not forbidden & installed", ci)
+        for env in ("base", "ui"):
+            self.assertIn(f"{env}/bin/python check_deps.py", ci)

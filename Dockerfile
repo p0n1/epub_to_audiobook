@@ -1,15 +1,15 @@
-# Use an official Python runtime as a parent image
-FROM python:3.11-slim-trixie
+FROM --platform=$BUILDPLATFORM node:22-slim AS frontend
+WORKDIR /frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/index.html frontend/tsconfig.json frontend/vite.config.ts ./
+COPY frontend/src/ ./src/
+RUN npm run build
 
-# Set environment variables to prevent Python from buffering stdout/stderr
-# This is to ensure print statements appear in Docker logs
+FROM python:3.11-slim-trixie
 ENV PYTHONUNBUFFERED=1
 
-# Set the working directory inside the container
-# This is the directory where the application code is located
-# We're not using /app here because users will mount their own volumes to /app with `docker run -i -t --rm -v ./:/app`
-# If we use /app here, then the local python files will override the ones in the container
-# Basically, we're using /app_src and /app to split code and user local files
+# Keep application sources separate from user files mounted at /app.
 WORKDIR /app_src
 
 # Install system dependencies
@@ -26,6 +26,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY pyproject.toml LICENSE README.md main.py main_ui.py ./
 COPY audiobook_generator/ ./audiobook_generator/
+COPY --from=frontend /audiobook_generator/server/static/ ./audiobook_generator/server/static/
 COPY entrypoint.sh /entrypoint.sh
 RUN pip install --no-cache-dir --no-deps . && \
     useradd --create-home --uid 1000 appuser && \

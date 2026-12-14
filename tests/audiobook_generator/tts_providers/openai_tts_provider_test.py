@@ -1,6 +1,5 @@
 import os
 import unittest
-from inspect import signature
 from threading import Event
 from unittest.mock import Mock, patch
 
@@ -15,7 +14,7 @@ from audiobook_generator.tts_providers.openai_tts_provider import OpenAITTSProvi
 from tests.test_utils import get_openai_config
 
 
-@patch.dict(os.environ, {"OPENAI_API_KEY": "official", "PATH": os.environ["PATH"], "GRADIO_ANALYTICS_ENABLED": "False"}, clear=True)
+@patch.dict(os.environ, {"OPENAI_API_KEY": "official", "PATH": os.environ["PATH"]}, clear=True)
 class TestOpenAiTtsProvider(unittest.TestCase):
 
     @patch.dict("os.environ", {}, clear=True)
@@ -87,29 +86,24 @@ class TestOpenAiTtsProvider(unittest.TestCase):
                     kwargs["instructions"] = instructions
                 create_speech.assert_called_once_with(**kwargs)
 
-    def test_speech_uses_config_from_openai_web_ui(self):
-        try:
-            from audiobook_generator.ui import web_ui
-        except ModuleNotFoundError as exc:
-            if exc.name not in {"gradio", "gradio_log", "PIL"}:
-                raise
-            self.skipTest("requires the optional UI dependencies")
+    def test_speech_uses_config_from_server(self):
+        from audiobook_generator.server.config import ServerConfig
+        from audiobook_generator.server.models import TTS, CreateJobRequest
+        from audiobook_generator.server.providers import build_general_config
 
-        form = dict.fromkeys(signature(web_ui.process_ui_form).parameters)
-        form.update(
-            input_file="book.epub", output_dir="output", worker_count=1,
-            selected_tts="OpenAI", model="tts-1", voices="alloy", speed=1.0, openai_output_format="mp3",
+        request = CreateJobRequest(
+            book_id="book",
+            tts=TTS(id="openai", options=dict(
+                model_name="tts-1", voice_name="alloy", speed=1.0, output_format="mp3",
+            )),
         )
+        config = build_general_config(ServerConfig(), request, "book.epub", "output")
+        self.assertEqual(config.language, "en-US")
         with (
-            patch.object(web_ui, "launch_audiobook_generator") as launch,
             patch.object(openai_tts, "OpenAI") as client,
             patch.object(openai_tts, "merge_audio_segments") as merge,
             patch.object(openai_tts, "set_audio_tags"),
         ):
-            web_ui.process_ui_form(**form)
-            config, = launch.call_args.args
-            self.assertEqual(config.language, "en-US")
-
             create_speech = client.return_value.audio.speech.create
             create_speech.return_value.content = b"audio"
             OpenAITTSProvider(config).text_to_speech(

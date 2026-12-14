@@ -1,25 +1,29 @@
-# Be sure to replace <your_subscription_key> and <your_region> with your actual
-# Azure Text-to-Speech API credentials. Also, replace your_book.epub with the
-# name of your EPUB file, and audiobook_output with the name of the directory
-# where you want to save the output files.
-
-# After creating and saving the `docker-compose.yml` file, run the
-# `docker-compose up` command in the same directory to pull the image and start
-# the conversion process.
-
-# You can then try to modify volumes to fit your need.
-
+# Run docker compose -f docker-compose.webui.yml up from a writable directory.
+# Set provider credentials in the host environment or a local .env file.
 services:
   epub_to_audiobook:
     image: ghcr.io/p0n1/epub_to_audiobook:latest
     environment:
-      MS_TTS_KEY: <your_subscription_key>
-      MS_TTS_REGION: <your_region>
-      # for custom OpenAI-compatible endpoints
-      # OPENAI_BASE_URL: <your_openai_base_url>
-      OPENAI_API_KEY: <your_openai_api_key>
+      # Set a strong shared login token before granting other users access.
+      ETA_AUTH_TOKEN: ${ETA_AUTH_TOKEN:-}
+      ETA_OUTPUT_ROOT: /app/audiobook_output
+      # Keep the SQLite database on local storage.
+      ETA_DATA_DIR: /app/.eta_server
+      # Azure
+      MS_TTS_KEY: ${MS_TTS_KEY:-}
+      MS_TTS_REGION: ${MS_TTS_REGION:-}
+      # Official OpenAI and optional server-defined compatible endpoints
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_COMPATIBLE_API_KEY: ${OPENAI_COMPATIBLE_API_KEY:-}
+      # JSON map of endpoint IDs to profiles. Also pass any referenced key variables.
+      # ETA_OPENAI_ENDPOINTS: ${ETA_OPENAI_ENDPOINTS}
+      # Gemini accepts either key.
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      # Piper Wyoming server reachable from this container
+      PIPER_HOST: ${PIPER_HOST:-}
     ports:
-      # Do not expose this unauthenticated UI directly to the public internet.
       - "127.0.0.1:7860:7860"
     volumes:
       - ./:/app

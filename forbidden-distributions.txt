@@ -1,0 +1,5 @@
+audioop-lts
+gradio
+gradio-log
+numpy
+pydub

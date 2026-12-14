@@ -4,10 +4,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    ignore:
-      - dependency-name: gradio
-        update-types:
-          - version-update:semver-major
-      - dependency-name: numpy
-        update-types:
-          - version-update:semver-major
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly

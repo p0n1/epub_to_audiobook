@@ -66,8 +66,6 @@ When you import the generated MP3 files into Audiobookshelf, the chapter titles 
     pip install -r requirements.txt
     ```
 
-    Note: Python 3.14 requires the updated dependency set in this repository. Older installs pinned `gradio==5.33.1`, which could force a `pydantic-core` source build and fail with a PyO3 compatibility error during installation.
-
 4. Set the following environment variables with your Azure Text-to-Speech API credentials, or your OpenAI API key if you're using OpenAI TTS:
 
     ```bash
@@ -91,86 +89,82 @@ Run the installed commands with `epub-to-audiobook` or, with the `ui` extra,
 
 ## Web Interface (WebUI)
 
-For users who prefer a graphical interface, this project includes a web-based UI built with Gradio. The WebUI provides an intuitive way to configure all the options and convert your EPUB files without using the command line.
+The FastAPI server ships with a React interface. Upload an EPUB, inspect the
+chapters, choose a voice and review the cost estimate before starting a job.
+You can follow progress, listen to completed chapters and download the audio
+or a ZIP archive.
 
-![WebUI Screenshot](./examples/webui.png)
+### Start the Web UI
 
-### Environment Variables for WebUI
-
-The WebUI respects the same environment variables as the command-line tool:
+With a release wheel, install the UI extra and start the server. The wheel
+includes the frontend, so you only need Python and FFmpeg at runtime.
 
 ```bash
-export MS_TTS_KEY=<your_subscription_key>      # For Azure TTS
-export MS_TTS_REGION=<your_region>             # For Azure TTS
-export OPENAI_API_KEY=<your_openai_api_key>    # For OpenAI TTS
-# For a compatible endpoint, configure both values on the server
-export OPENAI_BASE_URL=<custom_endpoint>
-export OPENAI_COMPATIBLE_API_KEY=<endpoint_key>
+pip install "epub-to-audiobook[ui]"
+epub-to-audiobook-ui
 ```
 
-Make sure to set the environment variables for the service you are using before starting the WebUI.
-Set `ETA_OUTPUT_ROOT` to choose which directory can hold Web UI output. It defaults to `audiobook_output`.
-
-### Starting the WebUI
-
-Make sure you have followed the [Installation](#installation) steps before starting the WebUI.
-
-To launch the web interface, run:
+For a source checkout, install the Python dependencies from the
+[installation steps](#installation), then build the frontend with Node.js 22
+from the repository root. Repeat the build after changing frontend code.
 
 ```bash
+(cd frontend && npm ci && npm run build)
 python3 main_ui.py
 ```
 
-By default, the WebUI will be available at `http://127.0.0.1:7860`. You can customize the host and port:
+Both commands serve [http://127.0.0.1:7860](http://127.0.0.1:7860) by default.
+Use `--host` and `--port` to change the address. Stop the server with Ctrl+C.
+
+For Docker, set your provider credentials in the shell or a local `.env` file
+and run the supplied Compose example. It publishes the same loopback address
+and stores files under the current directory, which must be writable by the
+container user (UID 1000 by default).
 
 ```bash
-python3 main_ui.py --host 127.0.0.1 --port 8080
-```
-
-Remember to press `Ctrl+C` in the terminal to stop the server if you want to stop it after you are done.
-
-### WebUI Features
-
-The web interface provides:
-
-- **File Upload**: Drag and drop your EPUB file directly into the browser
-- **TTS Provider Selection**: Easy switching between Azure, OpenAI, Edge, and Piper TTS with provider-specific options
-- **Voice Configuration**: Dropdown menus for selecting languages, voices, and output formats
-- **Advanced Settings**: All command-line options are available through the web interface
-- **Real-time Logs**: View conversion progress and logs directly in the browser
-- **Preview Mode**: Test your settings without generating audio
-- **Search & Replace**: Upload text replacement files for pronunciation fixes
-
-### Using the WebUI
-
-1. **Upload your EPUB file** using the file selector
-2. **Choose your TTS provider** from the tabs (OpenAI, Azure, Edge, or Piper)
-3. **Configure provider-specific settings**:
-   - **OpenAI**: Select model, voice, speed, and format
-   - **Azure**: Choose language, voice, format, and break duration
-   - **Edge**: Set language, voice, rate, volume, and pitch
-   - **Piper**: Configure local or Docker deployment with voice options
-4. **Set output directory** or use the default timestamped folder
-5. **Adjust advanced options** if needed (chapter range, text processing, etc.)
-6. **Click Start** to begin conversion
-7. **Monitor progress** through the integrated log viewer
-
-You can select a few chapters to preview the audio before starting the full conversion.
-
-### Docker with WebUI (The Easiest Way If You Are Familiar With Docker)
-
-You can also run the WebUI using Docker. Use the provided `docker-compose.webui.yml` file. Make sure to edit the file with your API keys for your TTS provider.
-
-```bash
-# Edit docker-compose.webui.yml with your API keys
 docker compose -f docker-compose.webui.yml up
 ```
 
-The WebUI will be accessible at `http://localhost:7860` or `http://127.0.0.1:7860`.
+### Output and self-hosting
 
-### Security Considerations of WebUI
+The new interface replaces the previous form. **Existing users** should set
+`ETA_OUTPUT_ROOT` on the server (default `audiobook_output`). The browser's
+`output_subdir` field accepts one new folder name such as `Middlemarch`.
+Absolute paths, nested paths and `..` are rejected. Leave it blank to generate
+a unique folder name.
 
-The WebUI is a web application that runs on your local machine. It's currently not designed to be accessible from the open internet. There is no authorization mechanism in place. So you should not expose it to the open internet otherwise it would lead to unauthorized access to your TTS providers.
+- Keep the server on loopback for personal use. Login is disabled by default.
+  Set `ETA_AUTH_TOKEN` to a strong shared secret before granting access to
+  others. Anyone with access can use the configured TTS accounts.
+- Keep `ETA_DATA_DIR` on persistent local storage for SQLite WAL files. It
+  defaults to `.eta_server` under the output root. If output goes to a network
+  share, configure a separate local data directory.
+- Behind an HTTPS reverse proxy, preserve the Host header and configure
+  `ETA_ALLOWED_HOSTS` (for example `books.example.org`) and
+  `ETA_ALLOWED_ORIGINS` (for example `https://books.example.org`) as
+  comma-separated lists of exact values. Include nonstandard ports.
+  Disable buffering for live events and honor `X-Accel-Buffering: no`.
+  Enable `ETA_TRUST_PROXY_HEADERS=1` only for a trusted loopback proxy.
+
+### Configure providers on the server
+
+Set credentials before starting the server. Azure uses `MS_TTS_KEY` and
+`MS_TTS_REGION`. Gemini accepts `GOOGLE_API_KEY` or `GEMINI_API_KEY`.
+Use `OPENAI_API_KEY` for the official OpenAI service.
+
+For an OpenAI-compatible service, set `OPENAI_BASE_URL` and
+`OPENAI_COMPATIBLE_API_KEY`. To offer multiple destinations, define
+`ETA_OPENAI_ENDPOINTS` as a JSON object and supply each endpoint's key in
+the named environment variable. The browser selects a server-defined ID.
+
+```bash
+export ETA_OPENAI_ENDPOINTS='{"studio":{"url":"https://tts.example.org/v1","key_env":"STUDIO_TTS_KEY"}}'
+```
+
+For Piper, set `PIPER_HOST` and optionally `PIPER_PORT` for a Wyoming server.
+For Local mode, leave `PIPER_HOST` unset, set `PIPER_PATH` to the executable
+and point `PIPER_MODEL_DIR` at the installed `.onnx` models and their
+`.onnx.json` files.
 
 ## Usage
 
@@ -633,7 +627,7 @@ To run Piper through Docker from the CLI, pass an empty `--piper_path` and run t
 python3 main.py "path/to/book.epub" "path/to/output/folder" --tts piper --model_name en_US-libritts_r-medium --piper_path ""
 ```
 
-In the Web UI, select **Local** or **Docker** in the Piper tab. Set `PIPER_PATH` or `PIPER_DOCKER_IMAGE` in the Web UI server environment to override the defaults.
+The [Web UI server configuration](#configure-providers-on-the-server) determines which Piper deployment is available.
 
 ### Examples using Kokoro TTS
 

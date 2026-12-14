@@ -1,10 +1,11 @@
 import argparse
+import sys
 
 from audiobook_generator.config.ui_config import UiConfig
 
 
 def handle_args():
-    parser = argparse.ArgumentParser(description="WebUI for Epub to Audiobook convertor")
+    parser = argparse.ArgumentParser(description="Start the EPUB to Audiobook Web UI")
     parser.add_argument("--host", default="127.0.0.1", help="Host address")
     parser.add_argument("--port", default=7860, type=int, help="Port number")
 
@@ -13,7 +14,31 @@ def handle_args():
 
 
 def main():
-    config = handle_args()
-    from audiobook_generator.ui.web_ui import host_ui
+    args = handle_args()
+    try:
+        import uvicorn
+        from PIL import Image  # noqa: F401 - cover processing imports Pillow on demand
 
-    host_ui(config)
+        from audiobook_generator.server.app import create_app
+        from audiobook_generator.server.config import ServerConfig
+    except ModuleNotFoundError as exc:
+        if (exc.name or "").split(".")[0] not in {
+            "fastapi", "uvicorn", "starlette", "pydantic", "multipart", "python_multipart", "PIL",
+        }:
+            raise
+        print(
+            'Web UI dependencies are not installed. Install them with: pip install "epub-to-audiobook[ui]"',
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from exc
+
+    config = ServerConfig(host=args.host, port=args.port)
+    uvicorn.run(
+        create_app(config),
+        host=config.host,
+        port=config.port,
+        access_log=False,
+        proxy_headers=config.trust_proxy_headers,
+        forwarded_allow_ips="127.0.0.1,::1",
+        ws="none",
+    )

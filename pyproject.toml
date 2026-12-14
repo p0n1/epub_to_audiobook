@@ -31,10 +31,6 @@ ui = [
     "python-multipart>=0.0.34,<1",
     "starlette>=0.52.1,<1",
     "uvicorn>=0.56.0,<1",
-    "gradio==5.50.0",
-    "gradio_log==0.0.8",
-    'numpy<2.0; python_version < "3.13" and platform_machine == "x86_64"',
-    'numpy>=2.0,<3.0; python_version >= "3.13"',
 ]
 zh = ["opencc-python-reimplemented>=0.1.7"]
 dev = ["ruff>=0.15.0", "pytest>=8.0.0"]
@@ -45,6 +41,9 @@ epub-to-audiobook-ui = "audiobook_generator.ui.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["audiobook_generator*"]
+
+[tool.setuptools.package-data]
+"audiobook_generator.server" = ["static/index.html", "static/assets/*"]
 
 [tool.ruff]
 target-version = "py311"

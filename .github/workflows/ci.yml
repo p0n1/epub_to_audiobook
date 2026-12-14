@@ -9,6 +9,20 @@ permissions:
   contents: read
 
 jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend run typecheck
+      - run: npm --prefix frontend test
+      - run: npm --prefix frontend run build
+
   test:
     runs-on: ubuntu-24.04
     strategy:
@@ -55,25 +69,71 @@ jobs:
           # uv includes the destination in its generated command header.
           sed -i 's|^#    \(uv export .*\)/tmp/req.txt$|#    \1requirements.txt|' /tmp/req.txt
           diff -u requirements.txt /tmp/req.txt
-      - name: Build wheel
-        run: python -m pip wheel --no-deps . -w /tmp/wheels
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend run build
+      - name: Verify production SPA
+        shell: bash
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install build
+          ETA_REQUIRE_BUILT_SPA=1 python -m unittest discover -v -s tests/audiobook_generator/server -t . 2>&1 | tee "$RUNNER_TEMP/server.log"
+          grep -q 'test_shell_and_assets .*test_spa_integration' "$RUNNER_TEMP/server.log"
+          if grep -E '^OK .*skipped=' "$RUNNER_TEMP/server.log"; then exit 1; fi
+      - name: Build wheel and rebuild from source distribution
+        run: |
+          python -m pip wheel --no-deps . -w /tmp/wheels
+          python -m build --sdist --outdir /tmp/sdist
+          python -m pip wheel --no-deps /tmp/sdist/*.tar.gz -w /tmp/rebuilt
       - name: Smoke test isolated wheel installs outside the checkout
         working-directory: /tmp
-        env:
-          GRADIO_ANALYTICS_ENABLED: "False"
         run: |
           wheel=$(realpath wheels/*.whl)
+          rebuilt=$(realpath rebuilt/*.whl)
+          cat > check_deps.py <<'PYTHON'
+          import os
+          from importlib.metadata import distributions
+          from pathlib import Path
+
+          policy = Path(os.environ["GITHUB_WORKSPACE"]) / "forbidden-distributions.txt"
+          forbidden = set(policy.read_text().split())
+          installed = {d.metadata["Name"].lower().replace("_", "-") for d in distributions()}
+          assert not forbidden & installed, forbidden & installed
+          PYTHON
           python -m venv base
           base/bin/python -m pip install "$wheel"
           base/bin/epub-to-audiobook --help
-          base/bin/python -c "import sys, audiobook_generator.cli; assert 'pydub' not in sys.modules"
+          base/bin/python -c "from audiobook_generator.tts_providers.openai_tts_provider import OpenAITTSProvider"
+          base/bin/python check_deps.py
           python -m venv zh
           zh/bin/python -m pip install "$wheel[zh]"
           zh/bin/python -c "from opencc import OpenCC; assert OpenCC('t2s').convert('書') == '书'; assert OpenCC('s2t').convert('书') == '書'"
           python -m venv ui
-          ui/bin/python -m pip install "$wheel[ui]"
+          ui/bin/python -m pip install "$rebuilt[ui]"
           ui/bin/epub-to-audiobook-ui --help
-          ui/bin/python -c "import audiobook_generator.ui.web_ui"
+          ui/bin/python check_deps.py
+          ui/bin/python - <<'PYTHON'
+          from tempfile import TemporaryDirectory
+          from fastapi.testclient import TestClient
+          import audiobook_generator.server.app
+          from audiobook_generator.server.config import ServerConfig
+
+          with TemporaryDirectory() as root:
+              config = ServerConfig(output_root=root)
+              index = (config.static_dir / "index.html").read_bytes()
+              scripts = list(config.static_dir.glob("assets/*.js"))
+              assert scripts
+              app = audiobook_generator.server.app.create_app(config)
+              with TestClient(app, base_url="http://localhost") as client:
+                  assert client.get("/").raise_for_status().content == index
+                  for script in scripts:
+                      assert client.get("/assets/" + script.name).raise_for_status().content
+                  assert client.get("/api/health").raise_for_status().json()["ui_built"] is True
+          PYTHON
 
   container:
     runs-on: ubuntu-24.04
@@ -83,6 +143,11 @@ jobs:
         run: |
           docker build -t eta-smoke .
           docker run --rm eta-smoke epub-to-audiobook --help
+          docker run --rm eta-smoke epub-to-audiobook-ui --help
+          docker run --rm --entrypoint sh eta-smoke -ec '
+            test -s /app_src/audiobook_generator/server/static/index.html
+            if command -v node; then exit 1; fi
+          '
           for user in 1000:1000 99:100; do
             data=$(mktemp -d)
             sudo chown "$user" "$data"
