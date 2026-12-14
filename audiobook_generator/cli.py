@@ -65,7 +65,7 @@ def handle_args():
     parser.add_argument(
         "--filename_template",
         help="Chapter filename without extension, e.g. '{idx:04d} - {title}'. "
-             "Also accepts {book_title} and {author}. Defaults to legacy filenames.",
+             "Also accepts {book_title} and {author}. Defaults to the chapter number and display title.",
     )
     parser.add_argument(
         "--title_mode",

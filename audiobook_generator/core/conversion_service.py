@@ -131,16 +131,6 @@ def _plan_outputs(config, provider, chapters, book_title, author):
         m4b = make_safe_filename(book_title, None, config.output_folder, ".m4b", collision_check=False)
     template = vars(config).get("filename_template")
     paths = plan_chapter_paths(chapters, config.output_folder, extension, template, book_title, author, m4b)
-    if config.skip_existing and template is None and os.path.isdir(config.output_folder):
-        expected = {os.path.basename(path.audio) for path in paths.values()}
-        for name in os.listdir(config.output_folder):
-            prefix, separator, _ = name.partition("_")
-            if (separator and prefix.isdecimal() and name.endswith("." + extension)
-                    and name not in expected):
-                logger.warning("Existing file %s differs from the planned chapter names. "
-                               "Check chapter order and migrate old outputs before resuming. "
-                               "Only exact filenames are reused.", name)
-                break
     return paths, m4b
 
 

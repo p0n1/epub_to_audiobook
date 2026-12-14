@@ -10,7 +10,6 @@ EPUB = "epub"
 class ParsedChapter:
     idx: int
     display_title: str
-    legacy_filename_title: str
     text: str
     source_href: str | None = None
     spine_index: int | None = None
@@ -46,7 +45,7 @@ class BaseBookParser:  # Base interface for books parsers
 
     def get_parsed_chapters(self, break_string: str) -> list[ParsedChapter]:
         nonempty = ((title, text) for title, text in self.get_chapters(break_string) if text.strip())
-        return [ParsedChapter(idx, title, title, text)
+        return [ParsedChapter(idx, title, text)
                 for idx, (title, text) in enumerate(nonempty, 1)]
 
 

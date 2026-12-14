@@ -3,12 +3,12 @@ import posixpath
 import re
 from collections import defaultdict
 from dataclasses import dataclass
-from itertools import chain, groupby, pairwise
+from itertools import chain, dropwhile, groupby, pairwise
 from urllib.parse import quote, unquote, urlsplit
 
 import ebooklib
 from bs4 import BeautifulSoup
-from bs4.element import CData, Comment, NavigableString, Tag
+from bs4.element import CData, NavigableString, Tag
 from ebooklib import epub
 
 from audiobook_generator.book_parsers.base_book_parser import (
@@ -21,6 +21,16 @@ from audiobook_generator.core.cover_image import CoverImage
 from audiobook_generator.utils.pauses import BREAK_MARKER, MarkedText
 
 logger = logging.getLogger(__name__)
+
+_GENERIC_TITLES = {
+    "untitled", "document", "title", "chapter", "untitled document", "unknown", "contents",
+    "未知", "无标题", "無標題", "未命名", "正文", "none", "null", "n/a",
+}
+_DOCUMENT_ID = re.compile(
+    r"(?:(?:part|ch|chap|chapter|sec|section|page|text|split|index_split|item|doc|body|file)[_-]?\d+"
+    r"|[a-z]{1,4}\d{3,}(?:[-_]\d+)?)(?:\.x?html)?",
+    re.IGNORECASE | re.ASCII,
+)
 
 _BLOCK_TAGS = {
     "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul", "ol", "dl", "dt", "dd",
@@ -103,8 +113,12 @@ def _label(text):
     return " ".join((text or "").replace(BREAK_MARKER, " ").split())
 
 
+def _symbol_only(label):
+    return not any(c.isalnum() for c in label)
+
+
 def _effective(label):
-    return bool(label and not re.fullmatch(r"\d{1,3}", label))
+    return not _symbol_only(label) and not re.fullmatch(r"\d{1,3}", label)
 
 
 @dataclass
@@ -114,7 +128,6 @@ class _SpineDocument:
     soup: BeautifulSoup
     body: Tag
     title: str
-    excluded: list[tuple[Comment, Tag]]
 
 
 class EpubBookParser(BaseBookParser):
@@ -191,8 +204,7 @@ class EpubBookParser(BaseBookParser):
         return None
 
     def get_chapters(self, break_string) -> list[tuple[str, str]]:
-        # Historical callers also see empty spine entries and sanitized titles.
-        return [(chapter.legacy_filename_title, chapter.text) for chapter in self._chapters(break_string)]
+        return [(chapter.display_title, chapter.text) for chapter in self._chapters(break_string)]
 
     def get_parsed_chapters(self, break_string: str) -> list[ParsedChapter]:
         return [chapter for chapter in self._chapters(break_string) if chapter.text.strip()]
@@ -219,25 +231,14 @@ class EpubBookParser(BaseBookParser):
             if break_string.strip() == BREAK_MARKER:
                 text = MarkedText(tuple(self._convert(p) for p in paragraphs))
             else:
-                # Preserve custom separators and the legacy provider naming inputs.
                 separator = "\n\n" if break_string in ("   ", ". ") else break_string
                 text = self._convert(separator.join(paragraphs))
 
-            # Restore excluded nodes only for the historical filename calculation,
-            # after speech, display labels and cross-document notes are finalized.
-            for placeholder, tag in doc.excluded:
-                if getattr(placeholder, "parent", None) is not None:
-                    placeholder.replace_with(tag)
-            legacy = self._legacy_title(doc.soup, notes, break_string, rules)
-            legacy_converted = self._convert(legacy)
-            display = legacy_converted if display == legacy else self._convert(display)
             if text.strip():
                 idx += 1
-            elif doc.soup.get_text(strip=True):
-                logger.warning("Empty chapter after cleanup at %s. Check existing filenames and migrate "
-                               "older outputs if chapter numbers have shifted.", doc.path)
-            yield ParsedChapter(idx, display, self._sanitize_title(legacy_converted, break_string),
-                                text, doc.path, spine_index)
+            else:
+                logger.info("Skipping empty chapter after cleanup at %s", doc.path)
+            yield ParsedChapter(idx, self._convert(display), text, doc.path, spine_index)
             doc.soup.decompose()
 
     def _paragraphs(self, body, notes, rules):
@@ -259,7 +260,10 @@ class EpubBookParser(BaseBookParser):
 
     def _display_title(self, doc, toc, paragraphs):
         if self.config.title_mode == "tag_text":
-            return _label(doc.title or self._first_tag(doc.body)) or "<blank>"
+            title = _label(doc.title)
+            if not _symbol_only(title):
+                return title
+            return self._first_tag(doc.body) or "<blank>"
         if self.config.title_mode == "auto":
             if doc.path in toc:
                 return toc[doc.path]
@@ -276,19 +280,20 @@ class EpubBookParser(BaseBookParser):
                     title = original.title.get_text()
                 original.decompose()
             title = _label(title)
-            if _effective(title) and title.casefold() not in {
-                _label(self._metadata("title", "Untitled")).casefold(), "untitled", "document",
-                "title", "chapter", "untitled document", "unknown", "contents",
-            }:
+            if (_effective(title) and title.casefold() not in _GENERIC_TITLES
+                    and title.casefold() != _label(self._metadata("title", "Untitled")).casefold()
+                    and not _DOCUMENT_ID.fullmatch(title)):
                 return title
-        return _label(" ".join(paragraphs))[:60].strip()
+        prefix = _label(" ".join(dropwhile(_symbol_only, paragraphs)))[:60].strip()
+        return "Untitled" if _symbol_only(prefix) else prefix
 
     @staticmethod
     def _first_tag(soup):
         for level in ("title", "h1", "h2", "h3"):
-            node = soup.find(level)
-            if node is not None:
-                return node.get_text()
+            for node in soup.find_all(level):
+                label = _label(node.get_text())
+                if not _symbol_only(label):
+                    return label
         return ""
 
     @staticmethod
@@ -324,28 +329,6 @@ class EpubBookParser(BaseBookParser):
         for pattern, replacement in rules:
             text = pattern.sub(replacement, text)
         return text
-
-    def _legacy_title(self, soup, notes, break_string, rules):
-        # Preserve v0.10.1's whitespace and marker lengths before slicing at 60.
-        self._separate_glued_blocks(soup)
-        title = self._first_tag(soup)
-        if self.config.title_mode == "tag_text":
-            return title if title.strip() else "<blank>"
-        if self.config.title_mode == "auto" and title.strip() and not re.match(r"^\d{1,3}$", title):
-            return title
-
-        protect = notes and (self.config.remove_endnotes or self.config.remove_reference_numbers)
-        raw = self._prose(soup.strings, notes) if protect else soup.get_text()
-        if not protect and self.config.remove_urls:
-            raw = _remove_urls(raw)
-        raw = raw.strip()
-        if self.config.newline_mode != "none":
-            pattern = r"\n+" if self.config.newline_mode == "single" else r"\n{2,}"
-            raw = re.sub(pattern, lambda _: break_string, raw)
-        raw = re.sub(r"\s+", " ", raw)
-        if not protect:
-            raw = self._remove_reference_markers(raw)
-        return self._replace(raw, rules)[:60]
 
     def _toc_titles(self):
         # EbookLib already joins NAV links to the NAV directory and decodes
@@ -405,14 +388,9 @@ class EpubBookParser(BaseBookParser):
                 raise ValueError(f"Missing or invalid spine document idref {idref!r}. Repair or re-export the EPUB.")
             soup = BeautifulSoup(item.get_content(), "lxml-xml")
             title = soup.title.get_text() if soup.title else ""
-            excluded = []
-            hidden = ("head", "title", "style", "script", "noscript")
-            for tag in reversed(soup.find_all(hidden)):
-                placeholder = Comment("")
-                tag.replace_with(placeholder)
-                excluded.append((placeholder, tag))
-            yield _SpineDocument(posixpath.normpath(item.get_name()), item, soup, soup.body or soup,
-                                 title, excluded)
+            for tag in reversed(soup.find_all(("head", "title", "style", "script", "noscript"))):
+                tag.decompose()
+            yield _SpineDocument(posixpath.normpath(item.get_name()), item, soup, soup.body or soup, title)
 
     def _remove_reference_markers(self, text: str) -> str:
         if self.config.remove_endnotes:
@@ -644,12 +622,3 @@ class EpubBookParser(BaseBookParser):
                 continue
             if block_of(prev) is not block_of(cur):
                 cur.insert_before("\n")
-
-    @staticmethod
-    def _sanitize_title(title, break_string) -> str:
-        # replace MAGIC_BREAK_STRING with a blank space
-        # strip incase leading bank is missing
-        title = title.replace(break_string, " ")
-        sanitized_title = re.sub(r"[^\w\s]", "", title, flags=re.UNICODE)
-        sanitized_title = re.sub(r"\s+", "_", sanitized_title.strip())
-        return sanitized_title

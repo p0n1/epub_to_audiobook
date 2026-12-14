@@ -32,7 +32,6 @@ class TestGetBookParser(unittest.TestCase):
         self.assertIsInstance(parser, EpubBookParser)
         self.assertEqual(parser.get_book_author(), "Daniel Defoe")
         self.assertEqual(parser.get_book_title(), "The Life and Adventures of Robinson Crusoe")
-        self.assertEqual(parser._sanitize_title(parser.get_book_title(), " @BRK#"), "The_Life_and_Adventures_of_Robinson_Crusoe")
         self.assertEqual(len(parser.get_chapters("   ")), 23)
 
     def test_uppercase_epub_extension(self):
@@ -423,7 +422,7 @@ class TestEpubParserRegressions(unittest.TestCase):
         self.config.remove_urls = True
         self.assertEqual(self.parser.get_chapters(" ")[0][1], "详情见了解更多。")
 
-    def test_chinese_conversion_applies_to_text_and_title_before_sanitizing(self):
+    def test_chinese_conversion_applies_to_text_and_display_title(self):
         module = ModuleType("opencc")
         module.OpenCC = Mock()
         for mode, source, expected in (("t2s", "繁體", "繁体"), ("s2t", "简体", "簡體")):
@@ -437,7 +436,7 @@ class TestEpubParserRegressions(unittest.TestCase):
                 with patch.dict("sys.modules", {"opencc": module}):
                     self.assertEqual(
                         self.parser.get_chapters(" "),
-                        [(expected, f"{expected}！ 正文 {expected}。")],
+                        [(expected + "！", f"{expected}！ 正文 {expected}。")],
                     )
                 module.OpenCC.assert_called_with(mode)
                 converter.convert.assert_any_call(f"{source}！")
@@ -522,6 +521,27 @@ class TestEpubParserRegressions(unittest.TestCase):
             self.assertEqual(chapter.text, "Read this.")
             self.assertEqual(chapter.display_title, "Raw: A Tale!")
 
+    def test_generic_and_generated_raw_titles_fall_back_to_clean_body(self):
+        self.add_chapter("chapter", "<body><script>Hidden</script><p>Opening words.</p></body>")
+        for title in (
+            "未知", "无标题", "無標題", "未命名", "正文", "None", "NULL", "n/a", "✗", "***", "---", "...",
+            "part0001", "ch01", "chap001", "chapter001", "sec01", "section001", "page001", "text0001",
+            "split001", "index_split_001", "item001", "doc001", "body001", "file001", "RL4109-4",
+            "Part0001.xhtml", "CH01.HTML", "abcd123_4",
+        ):
+            with self.subTest(title=title):
+                self.book.items[0].content = f"<html><head><title>{title}</title></head></html>"
+                chapter, = self.parser.get_parsed_chapters(" ")
+                self.assertEqual(chapter.display_title, "Opening words.")
+
+    def test_generated_ids_are_allowed_in_toc_and_headings_but_symbols_are_not(self):
+        self.add_chapter("a", "<body><h1>Heading</h1></body>")
+        self.add_chapter("b", "<body><h1>RL4109-4</h1></body>")
+        self.add_chapter("c", "<body><h1>✗</h1><p>Opening text</p></body>")
+        self.book.toc = [epub.Link("a.xhtml", "part0001"), epub.Link("b.xhtml", "***")]
+        self.assertEqual([title for title, _ in self.parser.get_chapters(" ")],
+                         ["part0001", "RL4109-4", "Opening text"])
+
     def test_clean_cross_document_notes_preserve_node_identity(self):
         self.config.footnote_mode = "inline"
         self.config.remove_reference_numbers = True
@@ -549,7 +569,6 @@ class TestEpubParserRegressions(unittest.TestCase):
         self.assertEqual([c.display_title for c in chapters], ["The Heading!", "Clean words.", "Last"])
         self.assertEqual([(c.idx, c.spine_index, c.source_href) for c in chapters],
                          [(1, 1, "first.xhtml"), (2, 2, "second.xhtml"), (3, 3, "third.xhtml")])
-        self.assertEqual(chapters[1].legacy_filename_title, "Clean_words")
 
     def test_nested_toc_paths_single_decode_and_document_precedence(self):
         self.add_chapter("a", "<body><h1>Heading A</h1></body>", "Text/a b.xhtml")
@@ -565,7 +584,6 @@ class TestEpubParserRegressions(unittest.TestCase):
             ])]
             chapters = self.parser.get_parsed_chapters(" ")
             self.assertEqual([c.display_title for c in chapters], ["Part: One", "B: A Tale"])
-            self.assertEqual([c.legacy_filename_title for c in chapters], ["Heading_A", "Heading_B"])
         self.config.title_mode = "tag_text"
         self.assertEqual(self.parser.get_parsed_chapters(" ")[0].display_title, "Heading A")
 
@@ -576,13 +594,12 @@ class TestEpubParserRegressions(unittest.TestCase):
         chapter, = self.parser.get_parsed_chapters(" ")
         self.assertEqual(chapter.display_title, "Introduction")
 
-    def test_first_few_legacy_cutoff_and_clean_display(self):
+    def test_first_few_counts_clean_display_characters(self):
         self.config.title_mode = "first_few"
         self.config.newline_mode = "single"
         self.add_chapter("a", "<body><p>Start</p><p>" + "a" * 70 + "</p></body>")
         chapter, = self.parser.get_parsed_chapters(" @BRK#")
         self.assertEqual(chapter.display_title, "Start " + "a" * 54)
-        self.assertEqual(chapter.legacy_filename_title, "Start_" + "a" * 49)
 
     def test_converted_metadata_and_toc(self):
         self.book.set_title("書")
@@ -622,11 +639,10 @@ class TestEpubParserRegressions(unittest.TestCase):
         self.assertEqual(self.parser.get_parsed_chapters(" @BRK#")[0].display_title,
                          "Chapter One Literal here")
 
-    def test_legacy_prefix_preserves_old_input_without_speaking_it(self):
+    def test_first_few_excludes_hidden_text(self):
         self.config.title_mode = "first_few"
         self.add_chapter("a", "<html><head><title>Old</title></head><body><p>Prose</p></body></html>")
         chapter, = self.parser.get_parsed_chapters(" ")
-        self.assertEqual(chapter.legacy_filename_title, "Old_Prose")
         self.assertEqual((chapter.display_title, chapter.text), ("Prose", "Prose"))
 
     def test_rules_cannot_swallow_structural_breaks(self):

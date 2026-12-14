@@ -98,7 +98,7 @@ class LifecycleTests(unittest.TestCase):
         self.config.worker_count = 2
         self.config.output_folder = temp.name
         self.parser = Mock()
-        self.parser.get_parsed_chapters.return_value = [ParsedChapter(i, "Title", "Title", "Text") for i in range(1, 5)]
+        self.parser.get_parsed_chapters.return_value = [ParsedChapter(i, "Title", "Text") for i in range(1, 5)]
         self.parser.get_book_title.return_value = "Book"
         self.parser.get_book_author.return_value = "Author"
         self.parser.get_book_cover.return_value = None

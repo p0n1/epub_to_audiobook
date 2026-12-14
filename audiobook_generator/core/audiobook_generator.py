@@ -75,7 +75,7 @@ class AudiobookGenerator:
             provider = get_tts_provider(config)
             try:
                 tags = AudioTags(title, self.book_author, self.book_title, idx, self.cover)
-                chapter = ParsedChapter(idx, title, title, text)
+                chapter = ParsedChapter(idx, title, text)
                 paths, _ = _plan_outputs(config, provider, [chapter], self.book_title, self.book_author)
                 prepare = getattr(provider, "prepare_worker_config", None)
                 if prepare:

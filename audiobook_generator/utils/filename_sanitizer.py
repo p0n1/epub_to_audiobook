@@ -5,6 +5,9 @@ import unicodedata
 from dataclasses import dataclass
 from string import Formatter
 
+_UNSAFE_LITERAL = re.compile(r"[/\\\x00-\x1f\x7f-\x9f]|\.\.")
+_UNSAFE_VALUE = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f-\x9f]+')
+
 
 def _detect_name_max(path):
     """Return NAME_MAX for filesystem containing path, or sane default."""
@@ -64,11 +67,14 @@ def make_safe_filename(
 
     name_max = _detect_name_max(output_dir)
 
-    prefix = ""
-    if idx is not None:
+    if idx is None:
+        prefix = ""
+        base = _sanitize_base_name(title)
+    else:
         prefix = f"{idx:04d}_"
-
-    base = _sanitize_base_name(title)
+        normalized = unicodedata.normalize("NFKC", title or "")
+        words = re.sub(r"[^\w\s]", "", _UNSAFE_VALUE.sub(" ", normalized))
+        base = re.sub(r"[\s_]+", "_", words).strip("_") or "untitled"
 
     # Use real or typical filename length limit
     effective_name_max = max(64, min(name_max, 255))
@@ -90,13 +96,11 @@ def make_safe_filename(
         )
 
     base_bytes = base.encode("utf-8")
-    if len(base_bytes) <= max_base_bytes:
+    short_base = base[:60] if idx is not None else base
+    if short_base == base and len(base_bytes) <= max_base_bytes:
         return prefix + base + ext
 
-    truncated_bytes = base_bytes[:max_base_bytes]
-    while truncated_bytes and (truncated_bytes[-1] & 0b11000000) == 0b10000000:
-        truncated_bytes = truncated_bytes[:-1]
-
+    truncated_bytes = short_base.encode("utf-8")[:max_base_bytes]
     truncated_base = truncated_bytes.decode("utf-8", errors="ignore").rstrip("._- ")
     if not truncated_base:
         truncated_base = "chapter"
@@ -124,11 +128,22 @@ def make_safe_filename(
     return candidate
 
 
-def render_filename_template(template, *, idx, title, book_title, author):
+def _template_value(value):
+    value = unicodedata.normalize("NFKC", value or "").strip()
+    if value in ("", ".", ".."):
+        return ""
+    value = re.sub(r"\.{2,}", " ", value)
+    return " ".join(_UNSAFE_VALUE.sub("_", value).split()).strip(" ._") or "untitled"
+
+
+def render_filename_template(template, *, idx, title, book_title, author, max_bytes=255):
     """Render only simple fields. Never pass user-supplied expressions to format()."""
     fields = {"idx": idx, "title": title, "book_title": book_title, "author": author}
     parts = []
     for literal, field, spec, conversion in Formatter().parse(template):
+        literal = unicodedata.normalize("NFKC", literal)
+        if _UNSAFE_LITERAL.search(literal):
+            raise ValueError("filename_template must not contain path separators, controls or '..'")
         parts.append(literal)
         if field is None:
             continue
@@ -136,17 +151,21 @@ def render_filename_template(template, *, idx, title, book_title, author):
             raise ValueError(f"Invalid filename_template field: {field!r}")
         if spec and (field != "idx" or not re.fullmatch(r"0?(?:[1-9]|1[0-2])d", spec)):
             raise ValueError("Only idx accepts a decimal width from 1 to 12, e.g. {idx:04d}")
-        parts.append(format(fields[field], spec))
+        parts.append(format(idx, spec) if field == "idx" else _template_value(fields[field]))
 
     name = unicodedata.normalize("NFKC", "".join(parts))
-    if "/" in name or "\\" in name or ".." in name:
-        raise ValueError("filename_template must not contain path separators or '..'")
-    name = re.sub(r'[<>:"|?*\x00-\x1f\x7f-\x9f]', "_", name).strip().rstrip(" .")
+    name = re.sub(r'[<>:"|?*]', "_", name).strip().rstrip(" .")
     _validate_stem(name)
+    encoded = name.encode("utf-8")
+    if len(encoded) > max_bytes:
+        name = encoded[:max_bytes].decode("utf-8", "ignore").rstrip(" .")
+        _validate_stem(name)
     return name
 
 
 def _validate_stem(name):
+    if _UNSAFE_LITERAL.search(name):
+        raise ValueError("Unsafe filename component")
     device = name.partition(".")[0].rstrip().upper()
     if not name or re.fullmatch(r"CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", device):
         raise ValueError(f"Empty or reserved filename: {name!r}")
@@ -163,8 +182,8 @@ def plan_chapter_paths(chapters, output_dir, extension, template, book_title, au
     seen = {}
     paths = {}
     extensions = (extension, "txt")
-    # Explicit templates use a shared byte budget even when extensions differ.
-    budget = min(255, _detect_name_max(output_dir)) - max(map(len, extensions)) - 1
+    longest_ext = max(extensions, key=len)
+    budget = min(255, _detect_name_max(output_dir)) - len(longest_ext) - 1
     reserved = {"cover"}
     if m4b_filename:
         reserved.update((m4b_filename.casefold(), os.path.splitext(m4b_filename)[0].casefold()))
@@ -172,17 +191,18 @@ def plan_chapter_paths(chapters, output_dir, extension, template, book_title, au
     for chapter in chapters:
         idx = chapter.idx
         if template is None:
-            names = [make_safe_filename(chapter.legacy_filename_title, idx, output_dir, ext,
-                                        collision_check=False) for ext in extensions]
+            filename = make_safe_filename(chapter.display_title, idx, output_dir, longest_ext,
+                                          collision_check=False)
+            stem = os.path.splitext(filename)[0]
         else:
-            stem = render_filename_template(template, idx=idx, title=chapter.display_title,
-                                            book_title=book_title, author=author)
-            stem = stem.encode("utf-8")[:budget].decode("utf-8", "ignore").rstrip(" .")
-            _validate_stem(stem)
+            stem = render_filename_template(
+                template, idx=idx, title=chapter.display_title,
+                book_title=book_title, author=author, max_bytes=budget,
+            )
             if stem.casefold() in reserved or stem.casefold().startswith("cover."):
                 raise ValueError(f"Filename collision with reserved output: {stem}")
-            names = [f"{stem}.{ext}" for ext in extensions]
 
+        names = [f"{stem}.{ext}" for ext in extensions]
         for name in names:
             key = name.casefold()
             if key in seen:

@@ -515,17 +515,18 @@ class TestConversionService(unittest.TestCase):
         self.assertEqual(self.provider_factory.call_count, 1)
 
     @patch("audiobook_generator.core.conversion_service.package_m4b")
-    def test_display_title_flows_to_metadata_and_legacy_name_to_both_outputs(self, package):
+    def test_toc_title_flows_to_metadata_and_both_default_outputs(self, package):
         from ebooklib import epub
 
         from audiobook_generator.book_parsers.epub_book_parser import EpubBookParser
 
-        title = "Chapter 1: The Beginning"
+        title = "Chapter 1: Adventurers"
         book = epub.EpubBook()
         book.set_title("The Book")
         book.add_author("The Author")
         book.add_item(epub.EpubHtml(uid="one", file_name="one.xhtml",
-                                    content=f"<h1>{title}</h1><p>Text</p>"))
+                                    content="<h1>1</h1><p>Text</p>"))
+        book.toc = [epub.Link("one.xhtml", title)]
         book.spine = [("one", "yes")]
         self.config.input_file = "book.epub"
         self.config.newline_mode = "double"
@@ -540,10 +541,10 @@ class TestConversionService(unittest.TestCase):
         self.assertEqual(inspected[0].chapters[0].title, title)
         self.assertEqual([e.chapter_title for e in events if e.chapter_idx], [title, title])
         self.assertEqual(self.worker_provider.text_to_speech.call_args.args[2].title, title)
-        audio = self.output / "0001_Chapter_1_The_Beginning.mp3"
+        audio = self.output / "0001_Chapter_1_Adventurers.mp3"
         self.assertEqual(result.output_files, [(1, title, str(audio))])
         self.assertEqual(package.call_args.args[0], result.output_files)
-        self.assertEqual(audio.read_text(), title + "\n\nText")
+        self.assertEqual(audio.read_text(), "1\n\nText")
         self.assertEqual(audio.with_suffix(".txt").read_text(), audio.read_text())
 
     def test_custom_template_uses_display_title_and_original_index(self):
@@ -569,14 +570,12 @@ class TestConversionService(unittest.TestCase):
         self.metadata_provider.text_to_speech.assert_not_called()
         self.assertEqual(self.provider_factory.call_count, 6)
 
-    def test_resume_warns_about_changed_names_without_guessing_by_number(self):
+    def test_resume_does_not_guess_by_number(self):
         self.config.skip_existing = True
         self.output.mkdir()
         old = self.output / "0001_Previous.mp3"
         old.write_bytes(b"unrelated")
-        with self.assertLogs("audiobook_generator.core.conversion_service", level="WARNING") as logs:
-            result = self.service.convert(self.config, chapter_indices=[1])
-        self.assertIn("migrate", " ".join(logs.output))
+        result = self.service.convert(self.config, chapter_indices=[1])
         self.assertEqual(result.completed_chapters, [1])
         self.assertEqual(old.read_bytes(), b"unrelated")
         self.assertEqual(self.chapter_path(1).read_text(), self.chapters[0][1])

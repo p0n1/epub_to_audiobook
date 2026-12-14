@@ -254,7 +254,7 @@ options:
                         as pauses. HTML blocks and br always pause.
   --filename_template FILENAME_TEMPLATE
                         Set the chapter filename without its extension.
-                        Defaults to legacy filenames.
+                        Defaults to the chapter number and display title.
   --title_mode {auto,tag_text,first_few}
                         Choose the parse mode for chapter title, 'tag_text'
                         search 'title','h1','h2','h3' tag for title,
@@ -375,7 +375,7 @@ python3 main.py examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub output_
 
 ## Chapter titles and filenames
 
-In `auto` mode, a unique table of contents label takes priority over a heading, a distinct document title, and the opening text, in that order. Chapter order follows the EPUB spine. Display titles appear in previews, audio tags and M4B chapter lists. Default chapter filenames still use the legacy title rules.
+In `auto` mode, a unique table of contents label takes priority over a heading, a distinct document title, and the opening text, in that order. Chapter order follows the EPUB spine. Display titles appear in previews, audio tags and M4B chapter lists. Default chapter filenames combine a zero-padded chapter number with the sanitized display title, for example `0001_Chapter_1_Adventurers.mp3`.
 
 Use `--filename_template` to name both audio and text files. The program adds the extension. Include `{idx}` for a chapter number, optionally padded to a width of 1–12 digits. The other fields are `{title}`, `{book_title}` and `{author}`.
 
@@ -383,7 +383,7 @@ Use `--filename_template` to name both audio and text files. The program adds th
 python3 main.py book.epub output_folder --filename_template '{idx:03d} - {title}'
 ```
 
-The rendered name must be a single filename without path separators, `..` or Windows device names. Names must be unique across the whole book, even for a partial conversion. Check existing output before resuming if cleanup removed empty chapters and shifted the numbering.
+Template literals cannot contain path separators, `..` or control characters. The program sanitizes field values before substitution and rejects Windows device names. Names must be unique across the whole book, even for a partial conversion. When resuming, only matching filenames are eligible for reuse.
 
 HTML headings, blocks and line breaks create pauses independently of `--newline_mode`, which controls source newlines within a block. Azure and Edge use the configured pause duration. OpenAI and Piper use paragraph breaks and sentence punctuation, so timing depends on the voice.
 
