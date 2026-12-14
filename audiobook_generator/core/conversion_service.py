@@ -136,12 +136,14 @@ def _plan_outputs(config, provider, chapters, book_title, author):
 
 def _process_chapter(
     config: GeneralConfig, provider: BaseTTSProvider | None, tags: AudioTags, text: str,
-    cancel_event: threading.Event | None = None, *, paths: ChapterPaths, skip: bool,
+    cancel_event: threading.Event | None = None, *, paths: ChapterPaths, skip: bool, on_text=None,
 ) -> tuple[str, str | None]:
     if config.output_text:
         with _staged_output(paths.text) as staged_path:
             with open(staged_path, "w", encoding="utf-8") as text_file:
                 text_file.write(text)
+        if on_text is not None:
+            on_text(paths.text)
     if config.preview:
         return "chapter_completed", None
 
@@ -261,19 +263,8 @@ class ConversionService:
             return self._inspect(parser.get_book_title(), parser.get_book_author(), parser.get_book_cover(),
                                  provider, chapters, range(1, len(chapters) + 1))
 
-    def convert(
-        self,
-        config: GeneralConfig,
-        *,
-        chapter_indices: Sequence[int] | None = None,
-        on_event: Callable[[ConversionEvent], None] | None = None,
-        cancel_event: threading.Event | None = None,
-        confirm_callback: Callable[[BookInspection], bool] | None = None,
-    ) -> ConversionResult:
-        """Convert selected chapters, delivering progress callbacks serially across threads."""
-        if cancel_event is None:
-            cancel_event = threading.Event()
-
+    def plan(self, config, chapter_indices=None, *, run_id: str | None = None):
+        """Read-only snapshot shared by quotes and conversion."""
         config = copy(config) if isinstance(config, GeneralConfig) else GeneralConfig(config)
         hashes = input_hashes(config)
         with self._read_book(config) as (parser, provider, chapters):
@@ -288,9 +279,33 @@ class ConversionService:
             prepare = getattr(provider, "prepare_worker_config", None)
             if prepare is not None:
                 prepare(worker_template)
-            job = JobManifest(worker_template, hashes, chapters, planned, indices)
+            job = JobManifest(worker_template, hashes, chapters, planned, indices, run_id=run_id)
             inspection = self._inspect(title, author, parser.get_book_cover(), provider, chapters,
                                        indices, job.skips)
+
+        return config, chapters, planned, m4b_filename, worker_template, job, inspection
+
+    def convert(
+        self,
+        config: GeneralConfig,
+        *,
+        chapter_indices: Sequence[int] | None = None,
+        on_event: Callable[[ConversionEvent], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        run_id: str | None = None,
+        on_plan: Callable[[JobManifest, BookInspection], None] | None = None,
+        confirm_callback: Callable[[BookInspection], bool] | None = None,
+    ) -> ConversionResult:
+        """Convert selected chapters, delivering progress callbacks serially across threads."""
+        if cancel_event is None:
+            cancel_event = threading.Event()
+
+        config, chapters, planned, m4b_filename, worker_template, job, inspection = self.plan(
+            config, chapter_indices, run_id=run_id,
+        )
+        indices = job.indices
+        if on_plan is not None:
+            on_plan(job, inspection)
 
         result = ConversionResult(
             output_folder=os.fspath(config.output_folder),
@@ -325,6 +340,10 @@ class ConversionService:
                     return
                 emit("chapter_started", chapter_idx=idx, chapter_title=title)
 
+            def published_text(path):
+                with event_lock:
+                    job.record_file(path, "text", idx)
+
             tags = AudioTags(title, result.book_author, result.book_title, idx, inspection.cover)
             output_file = error = None
             try:
@@ -332,6 +351,7 @@ class ConversionService:
                 chapter_provider = None if config.preview or skip else get_worker_provider()
                 event_type, output_file = _process_chapter(
                     config, chapter_provider, tags, text, cancel_event, paths=planned[idx], skip=skip,
+                    on_text=published_text if run_id else None,
                 )
             except Exception as exc:
                 if cancel_event.is_set():
@@ -404,6 +424,8 @@ class ConversionService:
                     with _staged_output(result.cover_path) as staged_path:
                         with open(staged_path, "wb") as cover_file:
                             cover_file.write(inspection.cover.data)
+                    if run_id:
+                        job.record_file(result.cover_path, "cover")
 
                 emit("started")
                 if not cancel_event.is_set():

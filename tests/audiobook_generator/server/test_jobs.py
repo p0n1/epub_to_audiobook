@@ -1,0 +1,513 @@
+import io
+import os
+import tempfile
+import time
+import unittest
+import wave
+import zipfile
+from pathlib import Path
+
+from ebooklib import epub
+from fastapi.testclient import TestClient
+
+from audiobook_generator.server.app import create_app
+from audiobook_generator.server.config import ServerConfig
+from audiobook_generator.tts_providers.base_tts_provider import CostEstimate
+
+
+def synthetic():
+    book = epub.EpubBook()
+    book.set_identifier("fake")
+    book.set_title("测试 Book")
+    book.set_language("en")
+    book.add_author("Example")
+    chapters = []
+    for i in range(1, 4):
+        c = epub.EpubHtml(title=f"Chapter {i}", file_name=f"{i}.xhtml", lang="en")
+        c.content = f"<h1>Chapter {i}</h1><p>Read chapter {i} aloud.</p>"
+        book.add_item(c)
+        chapters.append(c)
+    book.toc = chapters
+    book.spine = chapters
+    book.add_item(epub.EpubNcx())
+    book.add_item(epub.EpubNav())
+    stream = io.BytesIO()
+    epub.write_epub(stream, book)
+    return stream.getvalue()
+
+
+def controlled_parser(config):
+    """Synchronize at real core boundaries in the child process only."""
+    from audiobook_generator.book_parsers.base_book_parser import get_book_parser
+    from audiobook_generator.core import conversion_service
+
+    root = Path(config.input_file).parents[2]
+    if config.output_folder and Path(config.output_folder, ".eta_owner").is_file():
+        if (root / "hold_parse").exists():
+            (root / "parsing").touch()
+            while (root / "hold_parse").exists():
+                time.sleep(0.01)
+        if (root / "control_package").exists():
+
+            def package(files, destination, **kwargs):
+                (root / "packaging").write_text(
+                    ",".join(str(item[0]) for item in files)
+                )
+                if (root / "control_package").read_text() == "fail":
+                    raise RuntimeError("sk-CANARY")
+                if not kwargs["cancel_event"].wait(10):
+                    raise AssertionError("expected cancellation")
+
+            conversion_service.package_m4b = package
+    return get_book_parser(config)
+
+
+class Fake:
+    def __init__(self, config):
+        self.config = config
+        self.root = Path(config.input_file).parents[2]
+
+    def get_break_string(self):
+        return ""
+
+    def get_output_file_extension(self):
+        return "wav"
+
+    def get_cost_estimate(self, count):
+        if (self.root / "paid").exists():
+            return CostEstimate("estimated", count * 0.01)
+        return CostEstimate("free")
+
+    def text_to_speech(self, text, path, tags):
+        with (self.root / "calls").open("a") as f:
+            print(tags.idx, file=f)
+        if (self.root / "crash").exists():
+            os._exit(1)
+        while (self.root / "hold").exists() and not self.config._cancel_event.is_set():
+            time.sleep(0.02)
+        if (self.root / f"fail{tags.idx}").exists():
+            raise ValueError("sk-CANARY /private/path")
+        with wave.open(path, "wb") as audio:
+            audio.setparams((1, 2, 16000, 0, "NONE", ""))
+            audio.writeframes(bytes([tags.idx, 0]) * 3200)
+
+    def close(self):
+        (self.root / "closed").touch()
+
+
+def setup_config(root, **kw):
+    return ServerConfig(
+        output_root=Path(root), provider_factory_path=__name__ + ":Fake", **kw
+    )
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.config = setup_config(self.temp.name)
+        self.root = self.config.data_dir
+        self.app = create_app(self.config)
+        self.client = self.enterContext(
+            TestClient(self.app, base_url="http://127.0.0.1:7860")
+        )
+        self.client.headers.update(
+            {
+                "Origin": "http://127.0.0.1:7860",
+                "X-ETA-CSRF": self.client.get("/api/auth/status").json()["csrf_token"],
+            }
+        )
+
+    def upload(self):
+        response = self.client.post(
+            "/api/books", files={"file": ("../../bad.epub", synthetic())}
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        self.bid = response.json()["book_id"]
+        self.book = "/api/books/" + self.bid
+        return response.json()
+
+    def submit(self, body, key="one", url="/api/jobs", expected=202):
+        response = self.client.post(url, json=body, headers={"Idempotency-Key": key})
+        self.assertEqual(response.status_code, expected, response.text)
+        return response.json()
+
+    def wait(self, url, statuses=("succeeded",)):
+        for _ in range(400):
+            result = self.client.get(url).json()
+            if result["status"] in statuses:
+                return result
+            if result["status"] not in ("queued", "running", "cancelling"):
+                self.fail(result)
+            time.sleep(0.05)
+        self.fail(result)
+
+
+class JobTests(Base):
+    def test_inspect_and_convert(self):
+        self.upload()
+        response = self.client.post(self.book + "/inspect", json={})
+        self.assertEqual(response.status_code, 200, response.text)
+        info = response.json()
+        self.assertEqual(info["total_chapters"], 3)
+        self.assertFalse((self.root / "calls").exists())
+        selected = dict(inspection_id=info["inspection_id"], chapter_indices=[3, 1, 1])
+        quote = self.client.post(self.book + "/quote", json=selected).json()
+        self.assertEqual(quote["billable_count"], 2)
+        job = self.submit(
+            dict(
+                book_id=self.bid,
+                **selected,
+                output={"output_text": True},
+                worker_count=2,
+            )
+        )
+        detail = self.wait(job["detail_url"])
+        self.assertEqual(len(detail["artifacts"]), 4)
+        self.assertFalse(detail["book_ready"])
+        self.assertEqual([c["idx"] for c in detail["chapters"]], [1, 3])
+        self.assertTrue((self.root / "closed").exists())
+        self.assertEqual(
+            self.client.delete(job["detail_url"] + "?delete_files=true").status_code,
+            204,
+        )
+        self.assertFalse((self.config.output_root / detail["output_subdir"]).exists())
+
+    def test_partial_retry(self):
+        self.upload()
+        (self.root / "fail2").touch()
+        parent = self.submit(dict(book_id=self.bid, output={"output_m4b": True}))
+        detail = self.wait(parent["detail_url"], ["partial"])
+        self.assertNotIn("CANARY", str(detail))
+        (self.root / "fail2").unlink()
+        retry = self.submit({}, url=parent["detail_url"] + "/retry")
+        result = self.wait(retry["detail_url"])
+        self.assertEqual(result["counts"], {"completed": 1, "skipped": 2})
+        self.assertTrue(result["book_ready"])
+        self.assertEqual(
+            (self.root / "calls").read_text().split(), ["1", "2", "3", "2"]
+        )
+        data = self.client.get(retry["detail_url"] + "/archive.zip")
+        with zipfile.ZipFile(io.BytesIO(data.content)) as z:
+            self.assertEqual(len(z.namelist()), 4)
+            self.assertTrue(z.namelist()[-1].endswith(".m4b"))
+
+    def test_queue_cancel_and_limits(self):
+        self.upload()
+        self.config.max_queued_jobs = 1
+        (self.root / "hold").touch()
+        first = self.submit(dict(book_id=self.bid))
+        second = self.submit(dict(book_id=self.bid), "two")
+        self.submit(dict(book_id=self.bid), "three", expected=429)
+        self.assertEqual(self.client.delete(first["detail_url"]).status_code, 409)
+        for _ in range(2):
+            self.assertEqual(
+                self.client.post(second["detail_url"] + "/cancel").json()["status"],
+                "cancelled",
+            )
+        self.client.post(first["detail_url"] + "/cancel")
+        self.wait(first["detail_url"], ["cancelled"])
+        self.assertEqual(
+            self.client.get("/api/jobs?status=cancelled&limit=1").json()[0]["job_id"],
+            second["job_id"],
+        )
+        (self.root / "hold").unlink()
+        child = self.submit({}, url=first["detail_url"] + "/retry")
+        self.wait(child["detail_url"])
+
+    def test_racing_idempotency_and_ownership(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.upload()
+        req = dict(book_id=self.bid, output_subdir="single")
+        with ThreadPoolExecutor(2) as pool:
+            a, b = list(pool.map(self.submit, [req, req]))
+        self.assertEqual(a["job_id"], b["job_id"])
+        self.submit(dict(req, worker_count=2), expected=409)
+        self.submit(req, key="other", expected=409)
+        detail = self.wait(a["detail_url"])
+        self.assertEqual(len((self.root / "calls").read_text().split()), 3)
+        folder = self.config.output_root / detail["output_subdir"]
+        (folder / "extra").touch()
+        self.assertEqual(
+            self.client.delete(a["detail_url"] + "?delete_files=true").status_code, 409
+        )
+        self.assertTrue((folder / "extra").exists())
+        self.assertEqual(self.client.delete(a["detail_url"]).status_code, 204)
+        self.assertEqual(self.client.get(a["detail_url"]).status_code, 410)
+        self.submit(req, expected=410)
+        self.assertTrue(folder.is_dir())
+
+    def test_charge_retry_and_stale_inspection(self):
+        self.upload()
+        (self.root / "paid").touch()
+        info = self.client.post(self.book + "/inspect", json={}).json()
+        self.submit(
+            dict(
+                book_id=self.bid,
+                inspection_id=info["inspection_id"],
+                parse={"title_mode": "first_few"},
+            ),
+            expected=409,
+        )
+        self.submit(dict(book_id=self.bid, chapter_indices=[1]), expected=422)
+        self.submit(dict(book_id=self.bid), expected=409)
+        self.assertFalse((self.root / "calls").exists())
+        (self.root / "fail1").touch()
+        job = self.submit(dict(book_id=self.bid, acknowledge_cost=True))
+        self.wait(job["detail_url"], ["partial"])
+        url = job["detail_url"] + "/retry"
+        self.submit({}, url=url, expected=409)
+        quote = self.client.post(url + "/quote", json={}).json()
+        self.assertEqual((quote["skipped_count"], quote["billable_count"]), (2, 1))
+        (self.root / "fail1").unlink()
+        child = self.submit({"acknowledge_cost": True}, url=url)
+        self.wait(child["detail_url"])
+        replay = self.submit({"acknowledge_cost": True}, url=url)
+        self.assertEqual(replay["job_id"], child["job_id"])
+        self.assertEqual(
+            self.client.delete(job["detail_url"] + "?delete_files=true").status_code,
+            409,
+        )
+
+    def test_dead_worker_and_retry_after_crash(self):
+        self.upload()
+        (self.root / "crash").touch()
+        job = self.submit(dict(book_id=self.bid))
+        self.wait(job["detail_url"], ["interrupted"])
+        (self.root / "crash").unlink()
+        self.assertEqual(len((self.root / "calls").read_text().split()), 1)
+        child = self.submit({}, url=job["detail_url"] + "/retry")
+        self.wait(child["detail_url"])
+
+    def test_repair_and_missing_manifest(self):
+        self.upload()
+        job = self.submit(dict(book_id=self.bid))
+        result = self.wait(job["detail_url"])
+        folder = self.config.output_root / result["output_subdir"]
+        audio = result["artifacts"][0]
+        url = job["detail_url"] + "/artifacts/" + audio["artifact_id"]
+        path = folder / audio["filename"]
+        path.write_bytes(b"corrupt")
+        self.assertEqual(self.client.get(url).status_code, 410)
+        child = self.submit({}, url=job["detail_url"] + "/retry")
+        self.assertEqual(
+            self.wait(child["detail_url"])["counts"], {"completed": 1, "skipped": 2}
+        )
+        self.assertEqual(self.client.get(url).status_code, 200)
+        path.unlink()
+        path.symlink_to(self.root / "calls")
+        self.assertEqual(self.client.get(url).status_code, 410)
+        self.submit({}, url=child["detail_url"] + "/retry", expected=409)
+        path.unlink()
+        (folder / ".eta_manifest.json").unlink()
+        self.submit({}, url=child["detail_url"] + "/retry", expected=409)
+
+    def test_concurrent_attempt_isolation(self):
+        self.upload()
+        self.config.max_concurrent_jobs = 2
+        (self.root / "hold").touch()
+        jobs = [
+            self.submit(dict(book_id=self.bid, worker_count=2), key=str(i))
+            for i in range(2)
+        ]
+        for _ in range(200):
+            if (self.root / "calls").exists() and len(
+                (self.root / "calls").read_text().split()
+            ) == 4:
+                break
+            time.sleep(0.02)
+        self.assertEqual(len((self.root / "calls").read_text().split()), 4)
+        (self.root / "hold").unlink()
+        for job in jobs:
+            self.wait(job["detail_url"])
+            log = (self.root / "jobs" / job["job_id"] / "job.log").read_text()
+            self.assertTrue(log)
+            self.assertTrue(
+                all(line.startswith(job["job_id"]) for line in log.splitlines())
+            )
+            events = self.client.get(job["events_url"]).text
+            self.assertIn(job["job_id"], events)
+            self.assertNotIn(next(j["job_id"] for j in jobs if j != job), events)
+
+    def test_restart_reconciles_publication_and_uncertain_attempt(self):
+        from audiobook_generator.server.job_manager import JobManager
+
+        self.upload()
+        job = self.submit(dict(book_id=self.bid))
+        self.wait(job["detail_url"])
+        manager = self.app.state.manager
+        manager.db.execute("UPDATE jobs SET status='running',book_ready=0")
+        manager.db.execute("UPDATE outputs SET manifest=NULL")
+        manager.db.execute("DELETE FROM artifacts")
+        self.client.__exit__(None, None, None)
+        manager = JobManager(self.config).start()
+        try:
+            self.assertTrue(manager.detail(job["job_id"])["book_ready"])
+            manager.db.execute("UPDATE jobs SET status='cancelling',run_id='different'")
+        finally:
+            manager.close()
+        manager = JobManager(self.config).start()
+        try:
+            self.assertEqual(manager.detail(job["job_id"])["status"], "interrupted")
+            self.assertEqual(len((self.root / "calls").read_text().split()), 3)
+        finally:
+            manager.close()
+
+    def test_timeout_releases_lane(self):
+        self.upload()
+        self.config.inspect_timeout_seconds = 0.001
+        error = self.client.post(self.book + "/inspect", json={})
+        self.assertEqual(error.json()["error"]["code"], "inspection_timeout")
+        self.config.inspect_timeout_seconds = 60
+        self.assertEqual(
+            self.client.post(self.book + "/inspect", json={}).status_code, 200
+        )
+
+    def test_subset_and_all_skips_repackaging(self):
+        self.upload()
+        first = self.submit(dict(book_id=self.bid, output={"output_m4b": True}))
+        self.wait(first["detail_url"])
+        child = self.submit(
+            {"chapter_indices": [3, 1]}, url=first["detail_url"] + "/retry"
+        )
+        subset = self.wait(child["detail_url"])
+        self.assertFalse(subset["book_ready"])
+        self.assertEqual(subset["counts"], {"skipped": 2})
+        self.assertIn("chapters_1-3", subset["artifacts"][-1]["filename"])
+        full = self.submit({}, url=child["detail_url"] + "/retry")
+        result = self.wait(full["detail_url"])
+        self.assertTrue(result["book_ready"])
+        self.assertEqual(result["counts"], {"skipped": 3})
+        self.assertEqual((self.root / "calls").read_text().split(), ["1", "2", "3"])
+        self.assertEqual(result["artifacts"][-1]["mime"], "audio/mp4")
+
+    def test_inspection_rules_and_collisions(self):
+        self.upload()
+        parse = dict(search_and_replace_text="Read==Narrate\r\n\r\n")
+        info = self.client.post(self.book + "/inspect", json=dict(parse=parse)).json()
+        self.assertIn("Narrate", info["chapters"][0]["text_preview"])
+        quote = self.client.post(
+            self.book + "/quote",
+            json=dict(
+                parse=parse, inspection_id=info["inspection_id"], chapter_indices=[1]
+            ),
+        )
+        self.assertEqual(quote.status_code, 200)
+        invalid = self.client.post(
+            self.book + "/inspect",
+            json={"parse": {"search_and_replace_text": "# comment\n[==oops"}},
+        )
+        self.assertEqual(invalid.status_code, 422)
+        self.assertNotIn(str(self.root), invalid.text)
+        self.assertIn("line_2", invalid.text)
+        self.submit(
+            dict(book_id=self.bid, output=dict(filename_template="same")), expected=422
+        )
+        self.submit(dict(book_id=self.bid, output_subdir=".eta_server"), expected=422)
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_admission_transaction_failure_rolls_back_reservation(self):
+        self.upload()
+        manager = self.app.state.manager
+        manager.db.execute(
+            "CREATE TRIGGER no_job BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )
+        self.submit(dict(book_id=self.bid, output_subdir="reserved"), expected=503)
+        self.assertFalse((self.config.output_root / "reserved").exists())
+        with manager.db.read() as conn:
+            for table in ("jobs", "outputs", "idempotency", "job_events"):
+                self.assertEqual(
+                    conn.execute("SELECT count(*) FROM " + table).fetchone()[0], 0
+                )
+
+    def test_queued_restart_and_stale_cost(self):
+        self.upload()
+        manager = self.app.state.manager
+        manager.stop.set()
+        manager.wake.set()
+        manager.scheduler.join()
+        first = self.submit(dict(book_id=self.bid))
+        oversized = self.submit(dict(book_id=self.bid, worker_count=2), "oversized")
+        self.config.max_worker_count = 1
+        self.assertEqual(first["status"], "queued")
+        (self.root / "paid").touch()
+        self.client.__exit__(None, None, None)
+        self.client = self.enterContext(
+            TestClient(create_app(self.config), base_url="http://127.0.0.1:7860")
+        )
+        detail = self.wait(first["detail_url"], ["interrupted"])
+        self.assertEqual(detail["error_code"], "stale_plan")
+        detail = self.wait(oversized["detail_url"], ["interrupted"])
+        self.assertEqual(detail["error_code"], "stale_plan")
+        self.assertFalse((self.root / "calls").exists())
+
+    def wait_marker(self, name):
+        for _ in range(500):
+            if (self.root / name).exists():
+                return
+            time.sleep(0.02)
+        self.fail("Worker did not reach " + name)
+
+    def test_cancel_during_parsing(self):
+        self.config.parser_factory_path = __name__ + ":controlled_parser"
+        self.upload()
+        hold = self.root / "hold_parse"
+        hold.touch()
+        try:
+            job = self.submit(dict(book_id=self.bid))
+            self.wait_marker("parsing")
+            response = self.client.post(job["detail_url"] + "/cancel")
+            self.assertEqual(response.json()["status"], "cancelling")
+        finally:
+            hold.unlink()
+        self.wait(job["detail_url"], ["cancelled"])
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_package_failure_and_cancellation_reuse_all_audio(self):
+        self.config.parser_factory_path = __name__ + ":controlled_parser"
+        self.upload()
+        control = self.root / "control_package"
+        control.write_text("fail")
+        job = self.submit(dict(book_id=self.bid, output={"output_m4b": True}))
+        failed = self.wait(job["detail_url"], ["failed"])
+        self.assertFalse(failed["book_ready"])
+        self.assertNotIn("CANARY", self.client.get(job["events_url"]).text)
+        self.assertEqual((self.root / "packaging").read_text(), "1,2,3")
+        (self.root / "packaging").unlink()
+        control.write_text("wait")
+        retry = self.submit({}, url=job["detail_url"] + "/retry")
+        self.wait_marker("packaging")
+        self.client.post(retry["detail_url"] + "/cancel")
+        self.wait(retry["detail_url"], ["cancelled"])
+        control.unlink()
+        success = self.submit({}, url=retry["detail_url"] + "/retry")
+        self.assertTrue(self.wait(success["detail_url"])["book_ready"])
+        self.assertEqual((self.root / "calls").read_text().split(), ["1", "2", "3"])
+
+    def test_late_cancel_keeps_published_success(self):
+        from threading import Event
+        from unittest.mock import patch
+
+        self.upload()
+        manager = self.app.state.manager
+        finalize = manager.finalize
+        published, release = Event(), Event()
+
+        def hold(jid, outcome):
+            published.set()
+            release.wait(10)
+            return finalize(jid, outcome)
+
+        with patch.object(manager, "finalize", hold):
+            try:
+                job = self.submit(dict(book_id=self.bid))
+                self.assertTrue(published.wait(10))
+                self.client.post(job["detail_url"] + "/cancel")
+            finally:
+                release.set()
+            self.assertTrue(self.wait(job["detail_url"])["book_ready"])
+            self.assertEqual(
+                self.client.post(job["detail_url"] + "/cancel").json()["status"],
+                "succeeded",
+            )

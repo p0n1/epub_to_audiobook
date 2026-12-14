@@ -1,0 +1,416 @@
+"""Spawn-only worker entry points. Never send exceptions or provider logs over IPC."""
+
+import importlib
+import json
+import logging
+import multiprocessing
+import os
+import queue
+import signal
+import sys
+import threading
+from contextlib import contextmanager
+from dataclasses import asdict
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+from audiobook_generator.book_parsers.base_book_parser import get_book_parser
+from audiobook_generator.core.conversion_service import ConversionService
+from audiobook_generator.core.job_manifest import fingerprint
+from audiobook_generator.tts_providers.registry import BUILTINS
+
+from .models import CreateJobRequest, Problem
+from .providers import ProfileTransport, build_general_config
+from .storage import checked_file, preflight, safe_cover, validate_previous
+
+SPAWN = multiprocessing.get_context("spawn")
+
+
+def resolve(path, default):
+    if not path:
+        return default
+    module, attr = path.replace(":", ".").rsplit(".", 1)
+    return getattr(importlib.import_module(module), attr)
+
+
+def isolate(seconds):
+    if os.name == "posix":
+        import resource
+
+        os.setsid()
+        resource.setrlimit(
+            resource.RLIMIT_CPU, (max(int(seconds) + 1, 2), max(int(seconds) + 2, 3))
+        )
+        if sys.platform == "linux":
+            resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
+
+        def watch():
+            parent = multiprocessing.parent_process()
+            while parent.is_alive():
+                parent.join(0.25)
+                if (
+                    sys.platform == "darwin"
+                    and resource.getrusage(resource.RUSAGE_SELF).ru_maxrss > 3 << 30
+                ):
+                    break
+            os.killpg(os.getpid(), signal.SIGKILL)
+
+        threading.Thread(target=watch, daemon=True).start()
+    with open(os.devnull, "wb") as sink:
+        os.dup2(sink.fileno(), 2)
+        os.dup2(sink.fileno(), 1)
+    logging.basicConfig(handlers=[logging.NullHandler()], force=True)
+
+
+def stop_process(process):
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    if process.is_alive():
+        process.kill()
+    process.join()
+    process.close()
+
+
+def parser_for(config, general):
+    parser = resolve(config.parser_factory_path, get_book_parser)(general)
+    cover = safe_cover(parser.get_book_cover())
+    parser.get_book_cover = lambda: cover
+    return parser
+
+
+def provider_for(config, general):
+    provider = resolve(config.provider_factory_path, BUILTINS[general.tts].factory)(
+        general
+    )
+    if (
+        not config.provider_factory_path
+        and general.tts == "openai"
+        and hasattr(general, "_cancel_event")
+    ):
+        import httpx
+        from openai import OpenAI
+
+        ep = general._openai_endpoint
+        client = httpx.Client(
+            transport=ProfileTransport(general._profile),
+            trust_env=False,
+            follow_redirects=False,
+        )
+        try:
+            provider._client = OpenAI(
+                base_url=ep.url,
+                api_key=ep.key,
+                http_client=client,
+                max_retries=4,
+                organization="",
+                project="",
+            )
+        except BaseException:
+            client.close()
+            raise
+    if hasattr(general, "_wyoming_port"):
+        provider.docker_port = general._wyoming_port
+        provider.docker_values_checked = True
+    return provider
+
+
+def prepare(config, spec):
+    req = CreateJobRequest.model_validate(spec["request"])
+    folder = Path(spec["folder"])
+    source = Path(spec["source"])
+    try:
+        with checked_file(source.parent, source.name, spec["source_sha256"]):
+            pass
+    except Problem:
+        raise Problem(409, "source_changed") from None
+    if spec.get("nonce"):
+        validate_previous(folder, spec["nonce"], spec["previous"])
+    general = build_general_config(
+        config,
+        req,
+        spec["source"],
+        folder,
+        spec.get("rules"),
+        skip_existing=spec["retry"],
+    )
+    if general.worker_count > config.max_worker_count:
+        raise Problem(409, "worker_limit")
+    service = ConversionService(
+        lambda c: parser_for(config, c), lambda c: provider_for(config, c)
+    )
+    return service, general, req
+
+
+def snapshot(job, inspection):
+    if not 1 <= len(job.expected) <= 5000 or inspection.total_chars > 24000000:
+        raise Problem(413, "book_too_large")
+    skipped = job.skips
+    billable = sum(c.char_count for c in inspection.chapters if c.idx not in skipped)
+    quote = dict(
+        selected_count=len(job.indices),
+        skipped_count=len(skipped),
+        billable_count=len(job.indices) - len(skipped),
+        total_chars=inspection.total_chars,
+        billable_chars=billable,
+        cost_estimate=asdict(inspection.cost_estimate),
+    )
+    synthesis = job.data["synthesis"].copy()
+    synthesis.pop("use_pydub_merge")
+    identity = fingerprint(
+        [
+            job.hashes,
+            synthesis,
+            getattr(job.config, "_profile", None),
+            os.getenv("ETA_PROVIDER_REVISION"),
+            [
+                [c["boundary_sha256"], c["text_sha256"], c["display_title"]]
+                for c in job.expected.values()
+            ],
+        ]
+    )
+    return dict(
+        source=job.hashes[0],
+        identity=identity,
+        quote=quote,
+        selection=job.indices,
+        digest=fingerprint(
+            [
+                identity,
+                job.expected,
+                job.indices,
+                skipped,
+                quote,
+                job.data["synthesis_fingerprint"],
+                job.config.m4b_bitrate,
+            ]
+        ),
+        synthesis=job.data["synthesis_fingerprint"],
+    )
+
+
+def inspect(config, spec):
+    if spec.get("upload"):
+        from audiobook_generator.config.general_config import GeneralConfig
+
+        preflight(spec["source"])
+        parser = parser_for(
+            config,
+            GeneralConfig(
+                input_file=spec["source"],
+                language="en-US",
+                title_mode="auto",
+                newline_mode="double",
+            ),
+        )
+        cover = parser.get_book_cover()
+        if cover:
+            Path(spec["source"]).with_name("cover.jpg").write_bytes(cover.data)
+        return dict(
+            book_title=(parser.get_book_title() or "")[:512],
+            book_author=(parser.get_book_author() or "")[:512],
+            cover=bool(cover),
+        )
+    service, general, req = prepare(config, spec)
+    *_, job, inspection = service.plan(general, req.chapter_indices)
+    return dict(
+        plan=snapshot(job, inspection),
+        chapters=[
+            dict(
+                idx=c.idx,
+                title=c.title[:256],
+                char_count=c.char_count,
+                text_preview=c.text_preview[:200],
+            )
+            for c in inspection.chapters
+        ],
+    )
+
+
+def run_inspection_worker(config, spec, pipe):
+    isolate(config.inspect_timeout_seconds)
+    try:
+        result = inspect(config, spec)
+        message = [200, result]
+    except Problem as exc:
+        message = [exc.status, exc.code]
+    except Exception as exc:
+        if spec.get("rules") and str(exc).startswith(spec["rules"] + ":"):
+            number = str(exc)[len(spec["rules"]) + 1 :].partition(":")[0]
+            message = [
+                422,
+                "invalid_rule_line_" + number
+                if number.isdecimal()
+                else "invalid_rules",
+            ]
+        elif spec.get("retry") and str(exc).startswith("Manifest conflict"):
+            message = [409, "manifest_conflict"]
+        else:
+            message = [422, "invalid_epub" if spec.get("upload") else "invalid_plan"]
+    with pipe:
+        pipe.send_bytes(json.dumps(message, ensure_ascii=False).encode())
+
+
+def supervised_inspection(config, spec):
+    reader, sender = SPAWN.Pipe(False)
+    process = SPAWN.Process(target=run_inspection_worker, args=(config, spec, sender))
+    with reader, sender:
+        process.start()
+        sender.close()
+        try:
+            if not reader.poll(config.inspect_timeout_seconds):
+                raise Problem(422, "inspection_timeout")
+            status, data = json.loads(reader.recv_bytes(16 << 20))
+            if status != 200:
+                raise Problem(status, data)
+            return data
+        except (EOFError, OSError):
+            raise Problem(422, "inspection_failed") from None
+        finally:
+            process.join(0.1)
+            stop_process(process)
+
+
+class JobLog(logging.Handler):
+    """Only structured events from our fixed logger can become public log lines."""
+
+    def __init__(self, jid, pipe, path):
+        super().__init__()
+        self.jid = jid
+        self.pipe = pipe
+        self.file = RotatingFileHandler(
+            path, maxBytes=1 << 20, backupCount=2, encoding="utf8"
+        )
+        self.messages = queue.Queue(512)
+        self.thread = threading.Thread(target=self.send, daemon=True)
+        self.thread.start()
+
+    def emit(self, record):
+        if record.name == "eta.progress" and record.msg in (
+            "started",
+            "chapter_started",
+            "chapter_skipped",
+            "chapter_completed",
+            "chapter_failed",
+        ):
+            self.messages.put_nowait((record.msg, record.idx))
+
+    def send(self):
+        seq = 0
+        while True:
+            event, value = self.messages.get()
+            seq += 1
+            if event != "final":
+                self.file.emit(
+                    logging.LogRecord(
+                        "progress",
+                        logging.INFO,
+                        "",
+                        0,
+                        f"{self.jid} {event} {value or ''}",
+                        (),
+                        None,
+                    )
+                )
+            self.pipe.send_bytes(json.dumps([self.jid, seq, event, value]).encode())
+            if event == "final":
+                return
+
+
+def cleanup_piper(run_id):
+    """A detached container survives a killed worker and its process group."""
+    from audiobook_generator.utils.docker_helper import get_docker_client
+
+    try:
+        containers = get_docker_client().containers.list(
+            all=True, filters={"label": f"eta.run={run_id}"}
+        )
+        for container in containers:
+            if (container.labels or {}).get("eta.run") == run_id:
+                container.remove(force=True)
+    except Exception:
+        logging.getLogger(__name__).warning("Piper cleanup unavailable for %s", run_id)
+
+
+@contextmanager
+def managed_piper(config, general, spec, cancel):
+    """Use an isolated loopback port and container per opted-in conversion."""
+    if not general.piper_docker_image or config.provider_factory_path:
+        yield
+        return
+    from audiobook_generator.utils.docker_helper import (
+        get_docker_client,
+        wait_until_initialised,
+    )
+
+    environment = {"PIPER_VOICE": general.model_name}
+    for key in (
+        "piper_speaker",
+        "piper_noise_scale",
+        "piper_noise_w_scale",
+        "piper_length_scale",
+        "piper_sentence_silence",
+    ):
+        value = getattr(general, key)
+        if value is not None:
+            environment[key.upper()] = str(value)
+    client = get_docker_client()
+    container = client.containers.run(
+        general.piper_docker_image,
+        detach=True,
+        environment=environment,
+        labels={"eta.run": spec["run_id"]},
+        ports={"10200/tcp": ("127.0.0.1", None)},
+    )
+    try:
+        wait_until_initialised(container, "done.", cancel_event=cancel)
+        container.reload()
+        general._wyoming_port = int(
+            container.attrs["NetworkSettings"]["Ports"]["10200/tcp"][0]["HostPort"]
+        )
+        yield
+    finally:
+        container.remove(force=True)
+
+
+def run_conversion_worker(config, spec, cancel, pipe):
+    isolate(config.conversion_timeout_seconds)
+    log = JobLog(spec["job_id"], pipe, Path(spec["job_dir"]) / "job.log")
+    logger = logging.getLogger("eta.progress")
+    logger.handlers = [log]
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    outcome = "failed"
+
+    def event(e):
+        logger.info(e.event_type, extra={"idx": e.chapter_idx})
+
+    def check(job, inspection):
+        validate_previous(Path(spec["folder"]), spec["nonce"], spec["previous"])
+        if snapshot(job, inspection)["digest"] != spec["plan"]["digest"]:
+            raise Problem(409, "stale_plan")
+
+    try:
+        service, general, req = prepare(config, spec)
+        with managed_piper(config, general, spec, cancel):
+            result = service.convert(
+                general,
+                chapter_indices=req.chapter_indices,
+                on_event=event,
+                cancel_event=cancel,
+                run_id=spec["run_id"],
+                on_plan=check,
+                confirm_callback=lambda _: req.acknowledge_cost,
+            )
+        outcome = result.status
+    except Problem:
+        outcome = "stale_plan"
+    except Exception:
+        outcome = "failed"
+    finally:
+        log.messages.put(("final", outcome), timeout=5)
+        log.thread.join()
+        log.file.close()
+        pipe.close()

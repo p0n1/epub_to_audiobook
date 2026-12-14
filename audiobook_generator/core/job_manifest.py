@@ -147,12 +147,13 @@ class JobManifest:
 
     def __init__(
         self, config: GeneralConfig, hashes: tuple[str, str | None], chapters: list[ParsedChapter],
-        paths: dict[int, ChapterPaths], indices: list[int], *, standalone: bool = False,
+        paths: dict[int, ChapterPaths], indices: list[int], *, standalone: bool = False, run_id: str | None = None,
     ):
         self.config = config
         self.hashes = hashes
         self.path = Path(config.output_folder) / ".eta_manifest.json"
         self.indices = indices
+        self.track_publication = run_id is not None
         self.standalone = standalone
         self.expected = {
             str(ch.idx): dict(idx=ch.idx, filename=Path(paths[ch.idx].audio).name,
@@ -163,7 +164,7 @@ class JobManifest:
         options = synthesis_options(config, hashes[1])
         self.data = dict(schema_version=SCHEMA_VERSION, source_fingerprint=hashes[0],
                          synthesis_fingerprint=fingerprint(options), synthesis=options,
-                         packaging_fingerprint=None, run_id=uuid4().hex, selected_chapters=indices,
+                         packaging_fingerprint=None, run_id=run_id or uuid4().hex, selected_chapters=indices,
                          status="running", completed_at=None, book_ready=False, chapters={})
         self.previous = _load(self.path)
         self.skips = self._plan(self.previous)
@@ -241,6 +242,12 @@ class JobManifest:
             else:
                 self.finish(result)
 
+    def record_file(self, path, kind, idx=None):
+        self.data.setdefault("published_files", []).append(
+            dict(filename=Path(path).name, kind=kind, idx=idx, sha256=file_digest(path))
+        )
+        self._write()
+
     def record(self, idx: int, event: str) -> None:
         if self.config.preview:
             return
@@ -257,6 +264,8 @@ class JobManifest:
         else:
             details = dict(audio_sha256=None, size_bytes=0, verified=False, origin=None)
         self.data["chapters"][key] = dict(**expected, **details, status=status)
+        if self.track_publication:
+            self.data["chapters"][key]["run_id"] = self.data["run_id"]
         self._write()
 
     def finish(self, result: "ConversionResult") -> None:
@@ -276,6 +285,8 @@ class JobManifest:
                 )
                 self.data.update(m4b_filename=package.name, packaging=packaging,
                                  packaging_fingerprint=fingerprint(packaging))
+                if self.track_publication:
+                    self.data["m4b_sha256"] = file_digest(package)
                 ready = len(self.indices) == len(self.expected) and bool(audio_info(package))
         if ready:
             ready = all(self._matches(records.get(key), expected,

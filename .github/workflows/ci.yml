@@ -30,7 +30,11 @@ jobs:
       - name: Ensure FFmpeg is available
         run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - name: Run unit tests
-        run: python -m unittest discover -s tests -p "*test*.py" -t .
+        shell: bash
+        run: |
+          python -m unittest discover -v -s tests -p "*test*.py" -t . 2>&1 | tee "$RUNNER_TEMP/tests.log"
+          grep -q 'tests.audiobook_generator.server.test_live' "$RUNNER_TEMP/tests.log"
+          if grep -E 'tests.audiobook_generator.server.*skipped|^OK .*skipped=' "$RUNNER_TEMP/tests.log"; then exit 1; fi
       - name: Run Ruff
         run: ruff check audiobook_generator tests main.py main_ui.py
 
