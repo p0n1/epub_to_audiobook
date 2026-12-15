@@ -73,9 +73,14 @@ class TestPackaging(unittest.TestCase):
 
     def test_container_context_and_ci(self):
         root = Path(__file__).resolve().parents[1]
+        self.assertFalse((root / "requirements.txt").exists())
+        export = "uv export --locked --extra ui --no-dev --no-emit-project -o /tmp/requirements.txt"
         dockerfile = (root / "Dockerfile").read_text()
         self.assertIn("FROM --platform=$BUILDPLATFORM node:22-slim AS frontend", dockerfile)
         self.assertIn("FROM python:3.11-slim-trixie", dockerfile)
+        self.assertIn("COPY pyproject.toml uv.lock ./", dockerfile)
+        self.assertIn(export, dockerfile)
+        self.assertIn("COPY --from=deps /tmp/requirements.txt ./", dockerfile)
         self.assertIn("USER appuser", dockerfile)
         self.assertLess(
             dockerfile.index("COPY --from=frontend /audiobook_generator/server/static/ ./audiobook_generator/server/static/"),
@@ -86,7 +91,8 @@ class TestPackaging(unittest.TestCase):
         ci = (root / ".github/workflows/ci.yml").read_text()
         self.assertIn("ruff check audiobook_generator tests main.py main_ui.py", ci)
         self.assertIn("uv lock --check", ci)
-        self.assertIn("uv export --locked --extra ui --no-dev --no-emit-project", ci)
+        self.assertEqual(ci.count(export), 2)
+        self.assertEqual(ci.count("python -m pip install -r /tmp/requirements.txt"), 2)
         for command in ("ci", "run typecheck", "test", "run build"):
             self.assertIn(f"npm --prefix frontend {command}", ci)
         self.assertIn("ETA_REQUIRE_BUILT_SPA=1", ci)

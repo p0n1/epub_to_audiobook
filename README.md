@@ -60,10 +60,13 @@ When you import the generated MP3 files into Audiobookshelf, the chapter titles 
     source venv/bin/activate
     ```
 
-3. Install the required dependencies:
+3. Choose an editable install:
 
     ```bash
-    pip install -r requirements.txt
+    pip install -e .          # CLI only
+    pip install -e '.[ui]'    # CLI and WebUI
+    pip install -e '.[zh]'    # CLI and OpenCC for Chinese text conversion
+    pip install -e '.[ui,zh]' # CLI, WebUI, and OpenCC
     ```
 
 4. Set the following environment variables with your Azure Text-to-Speech API credentials, or your OpenAI API key if you're using OpenAI TTS:
@@ -74,15 +77,9 @@ When you import the generated MP3 files into Audiobookshelf, the chapter titles 
     export OPENAI_API_KEY=<your_openai_api_key> # for OpenAI
     ```
 
-For an editable package install, replace step 3 with one of these commands. With
-`uv`, use `uv pip install` in place of `pip install`.
-
-```bash
-pip install -e .         # CLI only
-pip install -e '.[ui]'   # CLI and WebUI
-pip install -e '.[zh]'   # CLI and OpenCC for Chinese text conversion
-pip install -e '.[ui,zh]' # CLI, WebUI, and OpenCC
-```
+For a locked install with the WebUI, run `uv sync --locked --extra ui` from the
+repository root instead of steps 2–3 (add `--extra dev` to include `pytest` and
+`ruff`). Activate the resulting environment with `source .venv/bin/activate`.
 
 Run the installed commands with `epub-to-audiobook` or, with the `ui` extra,
 `epub-to-audiobook-ui`.
@@ -116,14 +113,22 @@ python3 main_ui.py
 Both commands serve [http://127.0.0.1:7860](http://127.0.0.1:7860) by default.
 Use `--host` and `--port` to change the address. Stop the server with Ctrl+C.
 
-For Docker, set your provider credentials in the shell or a local `.env` file
-and run the supplied Compose example. It publishes the same loopback address
-and stores files under the current directory, which must be writable by the
-container user (UID 1000 by default).
+For Docker, set your provider credentials in the shell or a local `.env` file,
+create `./audiobook_output` writable by the container user (UID 1000 by
+default), and run the supplied Compose example. It publishes the same loopback
+address, writes audiobooks to `./audiobook_output`, and stores server state
+(SQLite database and saved credentials) in the `eta_data` Docker volume.
 
 ```bash
+mkdir -p audiobook_output
 docker compose -f docker-compose.webui.yml up
 ```
+
+If you override `user:` (for example `user: "99:100"` on a NAS) or upgrade from
+an older Compose setup that stored state in `./.eta_server`, replace the named
+`eta_data` volume with a writable host directory outside the repository owned
+by that UID (for example `/path/to/eta_server:/app/.eta_server`) or copy your
+existing `.eta_server` contents into the volume.
 
 ### Output and self-hosting
 

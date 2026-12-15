@@ -35,11 +35,16 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+          cache-dependency-path: uv.lock
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.21"
       - name: Validate pyproject.toml
         run: python -c "import tomllib; tomllib.load(open('pyproject.toml', 'rb'))"
       - name: Install dependencies
         run: |
-          python -m pip install -r requirements.txt
+          uv export --locked --extra ui --no-dev --no-emit-project -o /tmp/requirements.txt
+          python -m pip install -r /tmp/requirements.txt
           python -m pip install ruff
       - name: Ensure FFmpeg is available
         run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
@@ -65,10 +70,7 @@ jobs:
       - name: Check locked dependencies and requirements export
         run: |
           uv lock --check
-          uv export --locked --extra ui --no-dev --no-emit-project -o /tmp/req.txt
-          # uv includes the destination in its generated command header.
-          sed -i 's|^#    \(uv export .*\)/tmp/req.txt$|#    \1requirements.txt|' /tmp/req.txt
-          diff -u requirements.txt /tmp/req.txt
+          uv export --locked --extra ui --no-dev --no-emit-project -o /tmp/requirements.txt
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -81,7 +83,7 @@ jobs:
       - name: Verify production SPA
         shell: bash
         run: |
-          python -m pip install -r requirements.txt
+          python -m pip install -r /tmp/requirements.txt
           python -m pip install build
           ETA_REQUIRE_BUILT_SPA=1 python -m unittest discover -v -s tests/audiobook_generator/server -t . 2>&1 | tee "$RUNNER_TEMP/server.log"
           grep -q 'test_shell_and_assets .*test_spa_integration' "$RUNNER_TEMP/server.log"
@@ -148,7 +150,7 @@ jobs:
           docker run --rm eta-smoke epub-to-audiobook-ui --help
           docker run --rm --entrypoint sh eta-smoke -ec '
             test -s /app_src/audiobook_generator/server/static/index.html
-            if command -v node; then exit 1; fi
+            if command -v node || command -v uv; then exit 1; fi
           '
           for user in 1000:1000 99:100; do
             data=$(mktemp -d)
