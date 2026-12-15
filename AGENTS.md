@@ -1,5 +1,18 @@
 # EPUB to Audiobook
 
+## Design Principles
+
+Keep this project simple to use and easy to maintain (KISS, first principles,
+and the 5-step algorithm):
+
+- **Question and delete first**: Before adding code, options, or dependencies,
+  verify the real user need and remove redundant code or steps when possible.
+- **Prefer minimal, direct solutions**: Avoid premature abstractions, speculative
+  config knobs, and heavy core dependencies (prefer OpenAI-compatible endpoints
+  or CLI plugins for niche TTS providers).
+- **Optimize for clarity**: Choose readable, boring implementations that both
+  normal users and AI agents can run, debug, and change without extra setup.
+
 ## Architecture
 
 Python code lives under `audiobook_generator/`.
@@ -32,6 +45,13 @@ Run frontend tests and build the production SPA with installed dependencies.
 
 ```sh
 npm --prefix frontend test && npm --prefix frontend run build
+```
+
+After building the SPA, run the Chromium E2E smoke test (requires localhost
+sockets and installed Playwright Chromium) with:
+
+```sh
+PYTHON=$(command -v python) npm --prefix frontend run test:e2e
 ```
 
 For the full Python suite, activate the environment and allow localhost
