@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import {
   AudioLines,
+  Languages,
+  Monitor,
   Moon,
   Sun,
   TriangleAlert,
@@ -15,6 +17,14 @@ import { Studio } from "./Studio";
 import { Jobs, JobDetail } from "./Jobs";
 import { I18nProvider, read, save, useI18n } from "./i18n";
 
+type ThemeMode = "system" | "light" | "dark";
+
+const themes = {
+  system: { icon: Monitor, label: ["Theme: System", "主题：跟随系统"], next: "light" },
+  light: { icon: Sun, label: ["Theme: Light", "主题：浅色"], next: "dark" },
+  dark: { icon: Moon, label: ["Theme: Dark", "主题：深色"], next: "system" },
+} as const;
+
 export function App() {
   return (
     <I18nProvider>
@@ -23,7 +33,7 @@ export function App() {
   );
 }
 function Workspace() {
-  const { lang, toggle, t, error } = useI18n();
+  const { toggle, t, error } = useI18n();
   const [settings, openSettings] = useState<SetupProvider | null>();
   const [providersVersion, refreshProviders] = useState(0);
   const [path, setPath] = useState(location.pathname);
@@ -31,17 +41,29 @@ function Workspace() {
   const [auth, setAuth] = useState<Auth>();
   const [issue, warn] = useState("");
   const [busy, setBusy] = useState(false);
-  const [dark, setDark] = useState(() => {
+  const languageLabel = t("Switch to 中文", "切换到 English");
+  const [theme, setTheme] = useState<ThemeMode>(() => {
     const pref = read("eta_theme");
-    return (
-      pref === "dark" ||
-      (pref !== "light" &&
-        !!window.matchMedia?.("(prefers-color-scheme: dark)").matches)
-    );
+    return pref === "light" || pref === "dark" ? pref : "system";
   });
+  const [media] = useState(() =>
+    window.matchMedia?.("(prefers-color-scheme: dark)"),
+  );
+  const [systemDark, setSystemDark] = useState(!!media?.matches);
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", dark);
-  }, [dark]);
+    if (!media) return;
+    const sync = () => setSystemDark(media.matches);
+    media.addEventListener("change", sync);
+    sync();
+    return () => media.removeEventListener("change", sync);
+  }, [media]);
+  const isDark = theme === "dark" || (theme === "system" && systemDark);
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", isDark);
+  }, [isDark]);
+  const { icon: ThemeIcon, label, next } = themes[theme];
+  const themeLabel = t(label[0], label[1]);
+
   async function authenticate(action: () => Promise<Auth>) {
     setBusy(true);
     warn("");
@@ -87,7 +109,7 @@ function Workspace() {
         ? t("Missing ", "缺少 ") + missing.join(", ")
         : "";
   return (
-    <div className={dark ? "app dark" : "app"}>
+    <div className={isDark ? "app dark" : "app"}>
       <header>
         <div className="bar">
           <strong className="brand">
@@ -127,16 +149,22 @@ function Workspace() {
                 <Settings size={18} />
               </button>
             )}
-            <button onClick={toggle}>{lang === "en" ? "中文" : "EN"}</button>
             <button
-              aria-label={t("Toggle theme", "切换主题")}
-              title={dark ? t("Light", "浅色") : t("Dark", "深色")}
+              aria-label={languageLabel}
+              title={languageLabel}
+              onClick={toggle}
+            >
+              <Languages size={18} />
+            </button>
+            <button
+              aria-label={themeLabel}
+              title={themeLabel}
               onClick={() => {
-                save("eta_theme", dark ? "light" : "dark");
-                setDark(!dark);
+                save("eta_theme", next);
+                setTheme(next);
               }}
             >
-              {dark ? <Sun size={18} /> : <Moon size={18} />}
+              <ThemeIcon size={18} />
             </button>
             {signed && auth.auth_required && (
               <button

@@ -440,10 +440,9 @@ it("starts playback with the new track already bound", async () => {
   ]);
 });
 
-it("uses responsive branding and remembers theme and language across remounts", async () => {
+it("uses responsive branding and remembers language across remounts", async () => {
   vi.spyOn(api, "status").mockResolvedValue(auth);
   vi.spyOn(navigator, "language", "get").mockReturnValue("zh-CN");
-  vi.stubGlobal("matchMedia", () => ({ matches: true }));
   const first = render(<App />);
   await screen.findByText("转换工作室");
   expect(screen.getByText("EPUB to Audiobook")).toBeInTheDocument();
@@ -451,22 +450,65 @@ it("uses responsive branding and remembers theme and language across remounts", 
   expect(document.querySelector(".brand")?.textContent).toBe(
     "EPUB to AudiobookEtA",
   );
-  expect(document.documentElement).toHaveClass("dark");
-  await click("切换主题");
-  await click("EN");
-  expect(localStorage.getItem("eta_theme")).toBe("light");
+  expect(screen.getByTitle("主题：跟随系统")).toBeInTheDocument();
+  await click("切换到 English");
   expect(localStorage.getItem("eta_lang")).toBe("en");
   first.unmount();
   const second = render(<App />);
   await screen.findByText("Conversion studio");
-  expect(document.documentElement).not.toHaveClass("dark");
-  await click("Toggle theme");
-  await click("中文");
+  await click("Switch to 中文");
   second.unmount();
   render(<App />);
   await screen.findByText("转换工作室");
-  expect(document.documentElement).toHaveClass("dark");
   expect(localStorage.getItem("eta_lang")).toBe("zh");
+});
+
+it("follows system changes and remembers each theme mode across remounts", async () => {
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  const media = Object.assign(new EventTarget(), { matches: false });
+  const remove = vi.spyOn(media, "removeEventListener");
+  const matchMedia = vi.fn(() => media);
+  vi.stubGlobal("matchMedia", matchMedia);
+  function changeSystem(matches: boolean) {
+    act(() => {
+      media.matches = matches;
+      media.dispatchEvent(new Event("change"));
+    });
+  }
+  function checkTheme(name: string, dark: boolean) {
+    const button = screen.getByRole("button", { name });
+    expect(button).toHaveAttribute("title", name);
+    expect(document.documentElement.classList.contains("dark")).toBe(dark);
+    expect(document.querySelector(".app")?.classList.contains("dark")).toBe(dark);
+  }
+
+  let app = render(<App />);
+  await screen.findByText("Conversion studio");
+  expect(matchMedia).toHaveBeenCalledWith("(prefers-color-scheme: dark)");
+  checkTheme("Theme: System", false);
+  changeSystem(true);
+  checkTheme("Theme: System", true);
+
+  for (const [current, next, dark] of [
+    ["System", "Light", false],
+    ["Light", "Dark", true],
+    ["Dark", "System", false],
+  ] as const) {
+    await click("Theme: " + current);
+    expect(localStorage.getItem("eta_theme")).toBe(next.toLowerCase());
+    checkTheme("Theme: " + next, dark);
+    app.unmount();
+    expect(remove).toHaveBeenCalledWith("change", expect.any(Function));
+    app = render(<App />);
+    await screen.findByText("Conversion studio");
+    checkTheme("Theme: " + next, dark);
+    if (next === "Dark") {
+      changeSystem(false);
+      checkTheme("Theme: Dark", true);
+    }
+  }
+  changeSystem(true);
+  checkTheme("Theme: System", true);
 });
 
 it("loads recent books from the API and inspects a selection without uploading", async () => {
@@ -807,7 +849,7 @@ it.each([
       providers: [{ ...provider, id: "azure", available: false }],
     });
     render(<App />);
-    await click("中文");
+    await click("Switch to 中文");
     expect(await screen.findByText("环境变量示例")).toBeInTheDocument();
     await click("配置密钥");
     const modal = within(
