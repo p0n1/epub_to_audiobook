@@ -191,7 +191,7 @@ class GeminiTTSProvider(BaseTTSProvider):
             raise ValueError("Unsupported Gemini output format")
         if self.config.voice_name not in VOICES:
             logger.warning("Unrecognized Gemini voice %s. Trying it as supplied.", self.config.voice_name)
-        if not self._key:
+        if not self.config.preview and not self._key:
             raise ValueError("Set GOOGLE_API_KEY or GEMINI_API_KEY for Gemini TTS")
 
     @property

@@ -8,7 +8,6 @@ from tempfile import TemporaryDirectory
 from time import sleep
 
 import edge_tts
-from edge_tts import list_voices
 
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core import audio_io
@@ -26,23 +25,6 @@ MAX_RETRIES = 6  # Total attempts per chunk
 # edge-tts' receive_timeout does not cover a stalled websocket, so a dropped
 # connection can hang forever; cap each chunk so it fails and gets retried.
 CHUNK_TIMEOUT_SECONDS = 300
-
-
-async def get_supported_voices():
-    # List all available voices and their attributes.
-    # This pulls data from the URL used by Microsoft Edge to return a list of
-    # all available voices.
-    # Returns:
-    #     dict: A dictionary of voice attributes.
-    voices = await list_voices()
-    voices = sorted(voices, key=lambda voice: voice["ShortName"])
-
-    result = {}
-
-    for voice in voices:
-        result[voice["ShortName"]] = voice["Locale"]
-
-    return result
 
 
 # Credit: https://gist.github.com/moha-abdi/8ddbcb206c38f592c65ada1e5479f2bf
@@ -178,7 +160,6 @@ class EdgeTTSProvider(BaseTTSProvider):
 
     def validate_config(self):
         # no need to send request to edge-tts to get supported voices, just use the hardcoded list.
-        # supported_voices = asyncio.run(get_supported_voices())
         supported_voices = get_edge_tts_supported_voices()
         # logger.debug(f"Supported voices: {supported_voices}")
         if self.config.voice_name not in supported_voices:
@@ -288,10 +269,6 @@ class EdgeTTSProvider(BaseTTSProvider):
         Edge TTS only supports MP3; use 48 kbps to match edge-tts stream quality.
         """
         return "48k"
-
-
-def get_edge_tts_supported_output_formats():
-    return ["mp3"]
 
 
 def get_edge_tts_supported_language():

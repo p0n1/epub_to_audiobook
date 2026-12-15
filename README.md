@@ -1,4 +1,4 @@
-# EPUB to Audiobook Converter [![Discord](https://img.shields.io/discord/1177631634724491385?label=Discord&logo=discord&logoColor=white)](https://discord.com/invite/pgp2G8zhS7) [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/p0n1/epub_to_audiobook)
+# EPUB to Audiobook Converter [![Discord](https://img.shields.io/discord/1177631634724491385?label=Discord&logo=discord&logoColor=white)](https://discord.com/invite/pgp2G8zhS7)
 
 *Join our [Discord](https://discord.com/invite/pgp2G8zhS7) server for any questions or discussions. You can also ask questions about this project on [DeepWiki](https://deepwiki.com/p0n1/epub_to_audiobook).*
 
@@ -90,6 +90,9 @@ The FastAPI server ships with a React interface. Upload an EPUB, inspect the
 chapters, choose a voice and review the cost estimate before starting a job.
 You can follow progress, listen to completed chapters and download the audio
 or a ZIP archive.
+
+On Windows, run the WebUI with Docker using `docker-compose.webui.yml`.
+The native server uses Unix file locking through `fcntl`.
 
 ### Start the Web UI
 
@@ -186,6 +189,7 @@ To convert an EPUB ebook to an audiobook, run the following command, specifying 
 
 ```bash
 python3 main.py <input_file> <output_folder> [options]
+python3 main.py <input_file> [output_folder] --preview [--json]
 ```
 
 To check the latest option descriptions for this script, you can run the following command in the terminal:
@@ -195,36 +199,40 @@ python3 main.py -h
 ```
 
 ```bash
-usage: main.py [-h] [--tts {azure,openai,edge,piper,gemini}]
+usage: main.py [-h] [--tts {azure,openai,edge,piper,gemini}] [--list_voices]
+               [--openai_base_url OPENAI_BASE_URL]
+               [--openai_preset {kokoro,localai,chatterbox}]
                [--log {DEBUG,INFO,WARNING,ERROR,CRITICAL}] [--preview]
-               [--no_prompt] [--skip_existing] [--language LANGUAGE]
+               [--json] [--no_prompt] [--skip_existing] [--language LANGUAGE]
                [--newline_mode {single,double,none}]
                [--filename_template FILENAME_TEMPLATE]
                [--title_mode {auto,tag_text,first_few}]
                [--chapter_start CHAPTER_START] [--chapter_end CHAPTER_END]
-               [--output_text] [--output_m4b] [--remove_endnotes]
-               [--remove_reference_numbers]
+               [--output_text] [--m4b_bitrate M4B_BITRATE] [--output_m4b]
+               [--remove_endnotes] [--remove_reference_numbers]
                [--remove_urls] [--footnote_mode {keep,remove,inline}]
                [--zh_convert {none,t2s,s2t}]
                [--search_and_replace_file SEARCH_AND_REPLACE_FILE]
-               [--worker_count WORKER_COUNT]
+               [--worker_count WORKER_COUNT] [--use_pydub_merge]
                [--voice_name VOICE_NAME] [--output_format OUTPUT_FORMAT]
-               [--model_name MODEL_NAME] [--voice_rate VOICE_RATE]
+               [--model_name MODEL_NAME] [--speed SPEED]
+               [--instructions INSTRUCTIONS] [--voice_rate VOICE_RATE]
                [--voice_volume VOICE_VOLUME] [--voice_pitch VOICE_PITCH]
-               [--proxy PROXY] [--break_duration BREAK_DURATION]
-               [--piper_path PIPER_PATH] [--piper_speaker PIPER_SPEAKER]
+               [--break_duration BREAK_DURATION] [--proxy PROXY]
+               [--piper_path PIPER_PATH]
+               [--piper_docker_image PIPER_DOCKER_IMAGE]
+               [--piper_speaker PIPER_SPEAKER]
                [--piper_noise_scale PIPER_NOISE_SCALE]
                [--piper_noise_w_scale PIPER_NOISE_W_SCALE]
                [--piper_sentence_silence PIPER_SENTENCE_SILENCE]
                [--piper_length_scale PIPER_LENGTH_SCALE]
-               [--list_voices] [--openai_preset {kokoro,localai,chatterbox}]
-               [--openai_base_url OPENAI_BASE_URL] [input_file] [output_folder]
+               [input_file] [output_folder]
 
 Convert text book to audiobook
 
 positional arguments:
   input_file            Path to the EPUB file
-  output_folder         Path to the output folder
+  output_folder         Optional for preview without text export.
 
 options:
   -h, --help            show this help message and exit
@@ -238,9 +246,8 @@ options:
   --log {DEBUG,INFO,WARNING,ERROR,CRITICAL}
                         Log level (default: INFO), can be DEBUG, INFO,
                         WARNING, ERROR, CRITICAL
-  --preview             Enable preview mode. In preview mode, the script will
-                        not convert the text to speech. Instead, it will print
-                        the chapter index, titles, and character counts.
+  --preview             Show chapters, character counts and cost without API keys or synthesis.
+  --json                Write a single JSON object to stdout (requires --preview).
   --no_prompt           Don't ask the user if they wish to continue after
                         estimating the cloud cost for TTS. Useful for
                         scripting.
@@ -312,6 +319,7 @@ options:
                         not be processed in sequential order, but this will 
                         not affect the final audiobook.
 
+  --use_pydub_merge     Force decode and re-encode when merging OpenAI or Azure audio.
   --voice_name VOICE_NAME
                         Various TTS providers has different voice names, look
                         up for your provider settings.
@@ -349,6 +357,8 @@ edge specific:
 piper specific:
   --piper_path PIPER_PATH
                         Path to the Piper TTS executable
+  --piper_docker_image PIPER_DOCKER_IMAGE
+                        Piper Docker image name (if using Docker)
   --piper_speaker PIPER_SPEAKER
                         Piper speaker id, used for multi-speaker models
   --piper_noise_scale PIPER_NOISE_SCALE
@@ -373,13 +383,20 @@ Add `--output_m4b` to create a single `.m4b` audiobook with chapter markers and 
 
 ## Preview Mode
 
-Before converting your epub file to an audiobook, you can use the `--preview` option to get a summary of each chapter. This will provide you with the character count of each chapter and the total count, instead of converting the text to speech.
-
-**Example**:
+Use `--preview` to see chapter titles, character counts and the selected provider’s
+cost estimate. All five providers work without API keys, a Piper executable or
+a Docker daemon. You can omit the output folder unless you also use `--output_text`.
 
 ```bash
-python3 main.py examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub output_folder --preview
+python3 main.py examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub --preview
+python3 main.py book.epub --tts gemini --chapter_start 2 --preview --json
+python3 main.py book.epub output_folder --preview --output_text
 ```
+
+`--json` requires `--preview`. It writes one JSON object to stdout and sends logs
+to stderr without creating a log file. The object includes book metadata, the
+selected chapter range, per-chapter counts, total characters and a cost estimate
+(`free`, `estimated` or `unknown`). An unknown cost has a null amount.
 
 ## Chapter titles and filenames
 
@@ -629,7 +646,7 @@ You can also specify speed (piper_length_scale) and pause duration (piper_senten
 python3 main.py "path/to/book.epub" "path/to/output/folder" --tts piper --model_name en_US-libritts_r-medium --piper_path /path/to/piper --piper_speaker 256 --piper_length_scale 1.5 --piper_sentence_silence 0.5
 ```
 
-Piper TTS outputs `wav` format files (or raw) by default you should be able to specify any reasonable format via the `--output_format` parameter. The `opus` and `mp3` are good choices for size and compatibility.
+Piper defaults to `mp3`. Use `--output_format` to select another supported format such as `wav` or `opus`.
 
 ```sh
 python3 main.py "path/to/book.epub" "path/to/output/folder" --tts piper --model_name en_US-libritts_r-medium --piper_path /path/to/piper --piper_speaker 256 --piper_length_scale 1.5 --piper_sentence_silence 0.5 --output_format opus
@@ -680,10 +697,6 @@ Kokoro chooses the synthesis language from the voice prefix. For example, `af_be
 For more information on the image used for kokoro tts, visit this [repo](https://github.com/remsky/Kokoro-FastAPI).
 
 ## Troubleshooting
-
-### ModuleNotFoundError: No module named 'importlib_metadata'
-
-This may be because the Python version you are using is [less than 3.8](https://stackoverflow.com/questions/73165636/no-module-named-importlib-metadata). You can try to manually install it by `pip3 install importlib-metadata`, or use a higher Python version.
 
 ### FileNotFoundError: [Errno 2] No such file or directory: 'ffmpeg'
 

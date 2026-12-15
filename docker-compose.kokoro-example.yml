@@ -37,7 +37,7 @@ services:
     container_name: epub_to_audiobook
     environment:
       - OPENAI_BASE_URL=http://kokoro:8880/v1
-      - OPENAI_API_KEY=nope
+      - OPENAI_COMPATIBLE_API_KEY=not-needed
     volumes:
       - ./:/app
       - "${PATH_TO_EPUB_FILE:?Set PATH_TO_EPUB_FILE to a host EPUB file}:/epub_src/book.epub:ro"

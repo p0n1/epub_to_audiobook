@@ -32,15 +32,6 @@ def get_openai_supported_voices():
 def get_openai_supported_models():
     return ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"]
 
-def get_openai_instructions_example():
-    return """Voice Affect: Calm, composed, and reassuring. Competent and in control, instilling trust.
-Tone: Sincere, empathetic, with genuine concern for the customer and understanding of the situation.
-Pacing: Slower during the apology to allow for clarity and processing. Faster when offering solutions to signal action and resolution.
-Emotions: Calm reassurance, empathy, and gratitude.
-Pronunciation: Clear, precise: Ensures clarity, especially with key details. Focus on key words like 'refund' and 'patience.' 
-Pauses: Before and after the apology to give space for processing the apology."""
-
-
 @dataclass(frozen=True)
 class Preset:
     url: str
@@ -162,7 +153,7 @@ class OpenAITTSProvider(BaseTTSProvider):
         config.output_format = config.output_format or "mp3"
         self._client = None
         super().__init__(config)
-        if (self.endpoint.official and not self.endpoint.key
+        if (not config.preview and self.endpoint.official and not self.endpoint.key
                 and config.openai_base_url is None and not preset):
             raise OpenAIError("Set OPENAI_API_KEY for OpenAI synthesis")
 

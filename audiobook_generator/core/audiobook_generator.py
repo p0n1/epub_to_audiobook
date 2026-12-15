@@ -1,6 +1,8 @@
+import json
 import logging
 import threading
 from copy import copy
+from dataclasses import asdict
 
 from audiobook_generator.book_parsers.base_book_parser import (
     ParsedChapter,
@@ -32,13 +34,6 @@ def confirm_conversion():
     if answer.lower() != "y":
         logger.info("Aborted.")
         exit(0)
-
-
-def get_total_chars(chapters):
-    total_characters = 0
-    for _title, text in chapters:
-        total_characters += len(text)
-    return total_characters
 
 
 def _log_chapter_event(event: ConversionEvent) -> None:
@@ -100,11 +95,6 @@ class AudiobookGenerator:
             logger.exception("Error processing chapter %s, error: %s", idx, e)
             return False
 
-    def process_chapter_wrapper(self, args):
-        """Unpack the chapter arguments and return its index and success status."""
-        idx, title, text = args
-        return idx, self.process_chapter(idx, title, text)
-
     def run(self, cancel_event=None) -> int:
         if cancel_event is None:
             cancel_event = threading.Event()
@@ -129,6 +119,24 @@ class AudiobookGenerator:
             price = "unknown" if amount is None else f"${amount:.2f}"
             logger.info("Estimated voiceover cost: %s%s", price,
                         f" ({estimate.note})" if estimate and estimate.note else "")
+
+            if self.config.preview and self.config.json:
+                print(json.dumps({
+                    "book_title": inspection.book_title,
+                    "book_author": inspection.book_author,
+                    "tts": self.config.tts,
+                    "chapter_start": self.config.chapter_start,
+                    "chapter_end": self.config.chapter_end,
+                    "total_chapters": chapter_count,
+                    "selected_chapters": len(inspection.chapters),
+                    "total_chars": inspection.total_chars,
+                    "cost_estimate": asdict(estimate),
+                    "chapters": [
+                        {"idx": ch.idx, "title": ch.title, "char_count": ch.char_count}
+                        for ch in inspection.chapters
+                    ],
+                }, ensure_ascii=True))
+                return
 
             if inspection.is_free:
                 logger.info("Skipping confirmation because the TTS provider is free.")

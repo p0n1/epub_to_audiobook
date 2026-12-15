@@ -75,6 +75,9 @@ class AzureTTSProvider(BaseTTSProvider):
         self.token_expiry_time = datetime.now(UTC)
         super().__init__(config)
 
+        if config.preview:
+            return
+
         subscription_key = os.environ.get("MS_TTS_KEY")
         region = os.environ.get("MS_TTS_REGION")
 

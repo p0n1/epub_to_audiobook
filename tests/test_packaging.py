@@ -93,9 +93,11 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("uv lock --check", ci)
         self.assertEqual(ci.count(export), 2)
         self.assertEqual(ci.count("python -m pip install -r /tmp/requirements.txt"), 2)
-        for command in ("ci", "run typecheck", "test", "run build"):
+        for command in ("ci", "test", "run build"):
             self.assertIn(f"npm --prefix frontend {command}", ci)
-        self.assertIn("ETA_REQUIRE_BUILT_SPA=1", ci)
+        self.assertNotIn("npm --prefix frontend run typecheck", ci)
+        self.assertIn("ETA_REQUIRE_BUILT_SPA=1 python -m unittest -v "
+                      "tests.audiobook_generator.server.test_spa_integration ", ci)
         self.assertIn("import audiobook_generator.server.app", ci)
         self.assertIn("from importlib.metadata import distributions", ci)
         self.assertIn("forbidden-distributions.txt", ci)

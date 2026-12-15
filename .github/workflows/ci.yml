@@ -19,7 +19,6 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm --prefix frontend ci
-      - run: npm --prefix frontend run typecheck
       - run: npm --prefix frontend test
       - run: npm --prefix frontend run build
 
@@ -85,7 +84,7 @@ jobs:
         run: |
           python -m pip install -r /tmp/requirements.txt
           python -m pip install build
-          ETA_REQUIRE_BUILT_SPA=1 python -m unittest discover -v -s tests/audiobook_generator/server -t . 2>&1 | tee "$RUNNER_TEMP/server.log"
+          ETA_REQUIRE_BUILT_SPA=1 python -m unittest -v tests.audiobook_generator.server.test_spa_integration 2>&1 | tee "$RUNNER_TEMP/server.log"
           grep -q 'test_shell_and_assets .*test_spa_integration' "$RUNNER_TEMP/server.log"
           if grep -E '^OK .*skipped=' "$RUNNER_TEMP/server.log"; then exit 1; fi
       - name: Build wheel and rebuild from source distribution

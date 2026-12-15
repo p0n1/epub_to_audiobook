@@ -1,6 +1,9 @@
 import argparse
+import logging
 import sys
+from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from audiobook_generator.config.general_config import (
     GeneralConfig,
@@ -20,7 +23,7 @@ from audiobook_generator.utils.log_handler import (
 def handle_args():
     parser = argparse.ArgumentParser(description="Convert text book to audiobook")
     parser.add_argument("input_file", nargs="?", help="Path to the EPUB file")
-    parser.add_argument("output_folder", nargs="?", help="Path to the output folder")
+    parser.add_argument("output_folder", nargs="?", help="Path to the output folder (optional for preview without text export)")
     parser.add_argument(
         "--tts",
         choices=get_supported_tts_providers(),
@@ -39,7 +42,11 @@ def handle_args():
     parser.add_argument(
         "--preview",
         action="store_true",
-        help="Enable preview mode. In preview mode, the script will not convert the text to speech. Instead, it will print the chapter index, titles, and character counts.",
+        help="Show chapters, character counts and cost without API keys or synthesis.",
+    )
+    parser.add_argument(
+        "--json", action="store_true",
+        help="Write a single JSON object to stdout (requires --preview).",
     )
     parser.add_argument(
         "--no_prompt",
@@ -255,8 +262,13 @@ def handle_args():
     )
 
     args = parser.parse_args()
-    if not args.list_voices and not (args.input_file and args.output_folder):
-        parser.error("input_file and output_folder are required unless --list_voices is set")
+    if args.json and (not args.preview or args.list_voices):
+        parser.error("--json requires --preview and cannot be used with --list_voices")
+    if not args.list_voices:
+        if not args.input_file:
+            parser.error("input_file is required")
+        if not args.output_folder and (not args.preview or args.output_text):
+            parser.error("output_folder is required for conversion or --output_text")
     return GeneralConfig(args)
 
 
@@ -277,6 +289,26 @@ def main(config=None, log_file=None, cancel_event=None) -> int:
         except Exception as exc:
             print(f"Cannot list voices: {exc}", file=sys.stderr)
             return 1
+
+    if config.preview and not config.output_folder:
+        # Isolate filename and manifest planning from any output in the current directory.
+        with TemporaryDirectory() as folder:
+            config = replace(config, output_folder=folder)
+            return _run(config, log_file, cancel_event)
+    return _run(config, log_file, cancel_event)
+
+
+def _run(config, log_file, cancel_event):
+    if config.preview and config.json:
+        root = logging.getLogger()
+        handlers, level = root.handlers, root.level
+        try:
+            root.handlers = [logging.StreamHandler(sys.stderr)]
+            root.setLevel(config.log or logging.INFO)
+            return AudiobookGenerator(config).run(cancel_event)
+        finally:
+            root.handlers = handlers
+            root.setLevel(level)
 
     if log_file:
         # If log_file is provided (e.g., from UI), use it directly as a Path object.

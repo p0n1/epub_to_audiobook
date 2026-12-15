@@ -18,6 +18,7 @@ class GeneralConfig:
     input_file: str | None = None
     output_folder: str | None = None
     preview: bool | None = None
+    json: bool = False
     output_text: bool | None = None
     output_m4b: bool = False
     m4b_bitrate: str = "64k"

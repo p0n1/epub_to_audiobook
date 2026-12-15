@@ -51,10 +51,6 @@ class BaseBookParser:  # Base interface for books parsers
 
 # Common support methods for all book parsers
 
-def get_supported_book_parsers() -> list[str]:
-    return [EPUB]
-
-
 def get_book_parser(config) -> BaseBookParser:
     if config.input_file.lower().endswith(f".{EPUB}"):
         from audiobook_generator.book_parsers.epub_book_parser import EpubBookParser

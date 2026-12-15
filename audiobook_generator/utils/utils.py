@@ -69,11 +69,6 @@ def split_text(text: str, max_chars: int, language: str | None) -> list[str]:
     return chunks
 
 
-def split_long_sentence(sentence: str, max_chars: int) -> list[str]:
-    """Compatibility wrapper for callers splitting a single long sentence."""
-    return split_text(sentence, max_chars, None)
-
-
 def _add_id3_text_tags(tags: ID3, audio_tags: AudioTags) -> None:
     tags.add(TIT2(encoding=3, text=audio_tags.title))
     tags.add(TPE1(encoding=3, text=audio_tags.author))
@@ -127,18 +122,6 @@ def _set_non_mp3_tags(output_file, audio_tags: AudioTags) -> None:
         audio.save()
     except (mutagen.MutagenError, OSError, ValueError, KeyError) as error:
         logger.warning("Could not set audio tags for %s: %s", output_file, error)
-
-
-def is_special_char(char: str) -> bool:
-    # Check if the character is a English letter, number or punctuation or a punctuation in Chinese, never split these characters.
-    ord_char = ord(char)
-    result = (
-        (ord_char >= 33 and ord_char <= 126)
-        or (char in "。，、？！：；“”‘’（）《》【】…—～·「」『』〈〉〖〗〔〕")
-        or (char in "∶")
-    )  # special unicode punctuation
-    logger.debug(f"is_special_char> char={char}, ord={ord_char}, result={result}")
-    return result
 
 
 def save_segment_tmp(segment: io.BytesIO, output_format: str, prefix: str = None) -> str:
