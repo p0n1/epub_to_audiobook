@@ -31,6 +31,13 @@ from .registry import BUILTINS
 logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "gemini-3.8-flash-tts"
+MODELS = (
+    DEFAULT_MODEL,
+    "gemini-3.8-flash-lite-tts",
+    "gemini-3.1-flash-tts-preview",
+    "gemini-2.5-flash-preview-tts",
+    "gemini-2.5-pro-preview-tts",
+)
 MAX_RETRIES = 5
 MAX_DEPTH = 5
 CHUNK_TIMEOUT = 300
@@ -38,6 +45,10 @@ VOICES = """Zephyr Puck Charon Kore Fenrir Leda Orus Aoede Callirrhoe Autonoe
 Enceladus Iapetus Umbriel Algieba Despina Erinome Algenib Rasalgethi Laomedeia
 Achernar Alnilam Schedar Gacrux Pulcherrima Achird Zubenelgenubi Vindemiatrix
 Sadachbia Sadaltager Sulafat""".split()
+
+
+def get_gemini_supported_models() -> list[str]:
+    return list(MODELS)
 
 
 def get_gemini_supported_voices():

@@ -191,3 +191,82 @@ it("never includes secret dependencies in a choice URL", () => {
   expect(screen.getByLabelText("api_key")).toHaveAttribute("type", "password");
   expect(choices).not.toHaveBeenCalled();
 });
+
+it("shows the full voice catalog, filters edits and accepts custom voices", async () => {
+  const voices = [
+    "Kore",
+    "Puck",
+    ...Array.from({ length: 28 }, (_, i) => "Voice " + i),
+  ];
+  vi.spyOn(api, "choices").mockResolvedValue({
+    items: voices.map((value) => ({ value, label: value })),
+    default: "Kore",
+    source: "catalog",
+    warning_code: null,
+    revision: "1",
+  });
+  const fields = [
+    field("voice", {
+      default: "Kore",
+      allow_custom: true,
+      choices: { source: "voices", depends_on: [] },
+    }),
+  ];
+  render(
+    <TestForm p={{ ...provider, options_schema: { version: 1, fields } }} />,
+  );
+  const input = screen.getByRole("combobox", { name: "voice" });
+  const toggle = screen.getByRole("button", { name: /Toggle voice options/ });
+  expect(input).toHaveValue("Kore");
+  fireEvent.click(toggle);
+  expect(await screen.findAllByRole("option")).toHaveLength(30);
+  expect(screen.getByRole("option", { selected: true })).toHaveTextContent(
+    "Kore",
+  );
+  change("voice", "pU");
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("option", { name: "Puck" }));
+  expect(options().voice).toBe("Puck");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  change("voice", "Custom voice");
+  expect(screen.queryByRole("option")).toBeNull();
+  fireEvent.click(toggle);
+  expect(screen.getAllByRole("option")).toHaveLength(30);
+  fireEvent.blur(input);
+  expect(input).toHaveAttribute("aria-expanded", "false");
+  expect(options().voice).toBe("Custom voice");
+});
+
+it("navigates model suggestions with the keyboard and dismisses without committing", () => {
+  const fields = [
+    field("model", {
+      default: "flash",
+      enum: ["flash", "lite", "preview"],
+      allow_custom: true,
+      required: true,
+      max_length: 128,
+    }),
+  ];
+  render(
+    <TestForm p={{ ...provider, options_schema: { version: 1, fields } }} />,
+  );
+  const input = screen.getByRole("combobox");
+  expect(input).toBeRequired();
+  expect(input).toHaveAttribute("maxlength", "128");
+  const press = (key: string) => fireEvent.keyDown(input, { key });
+  press("ArrowDown");
+  expect(input).toHaveAttribute(
+    "aria-activedescendant",
+    screen.getByRole("option", { name: "lite" }).id,
+  );
+  press("Enter");
+  expect(options().model).toBe("lite");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  press("ArrowUp");
+  press("Escape");
+  expect(options().model).toBe("lite");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  change("model", "custom");
+  change("model", "");
+  expect(screen.getAllByRole("option")).toHaveLength(3);
+});

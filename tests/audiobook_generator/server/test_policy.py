@@ -21,6 +21,7 @@ from audiobook_generator.server.providers import (
     ProfileTransport,
     build_general_config,
     choices,
+    fields,
     installed_models,
 )
 from audiobook_generator.server.security import redact_message
@@ -170,6 +171,15 @@ class PolicyTests(unittest.TestCase):
 
     def test_gemini(self):
         os.environ["GOOGLE_API_KEY"] = "secret"
+        model = next(
+            f for f in fields(self.config, "gemini") if f["key"] == "model_name"
+        )
+        self.assertTrue(model["allow_custom"])
+        self.assertIn("gemini-3.8-flash-tts", model["enum"])
+        self.assertIn("gemini-3.8-flash-lite-tts", model["enum"])
+        self.assertEqual(
+            self.build("gemini", {"model_name": "custom-tts"}).model_name, "custom-tts"
+        )
         self.assertEqual(self.build("gemini", {}).voice_name, "Kore")
         self.assertEqual(
             self.build("gemini", {"voice_name": "Custom"}).voice_name, "Custom"

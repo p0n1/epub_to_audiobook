@@ -168,11 +168,19 @@ def fields(config, name):
             ),
         ]
     elif name == "gemini":
-        from audiobook_generator.tts_providers.gemini_tts_provider import DEFAULT_MODEL
+        from audiobook_generator.tts_providers.gemini_tts_provider import (
+            DEFAULT_MODEL,
+            get_gemini_supported_models,
+        )
 
         result = [
             language,
-            field("model_name", DEFAULT_MODEL, custom=True),
+            field(
+                "model_name",
+                DEFAULT_MODEL,
+                enum=get_gemini_supported_models(),
+                custom=True,
+            ),
             field("voice_name", "Kore", source="voices", custom=True),
             field(
                 "instructions",
@@ -529,7 +537,9 @@ def normalized_options(config, tts):
     options = {k: f["default"] for k, f in schema.items() if f["default"] is not None}
     for k, v in tts.options.items():
         f = schema.get(k)
-        if not f or (f["enum"] is not None and v not in f["enum"]):
+        if not f or (
+            not f["allow_custom"] and f["enum"] is not None and v not in f["enum"]
+        ):
             raise Problem(422, "invalid_option")
         if f["type"] == "string":
             if (

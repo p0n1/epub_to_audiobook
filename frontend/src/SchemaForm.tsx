@@ -1,3 +1,4 @@
+import { ChevronDown } from "lucide-react";
 import { useI18n } from "./i18n";
 import {
   useEffect,
@@ -165,6 +166,10 @@ function Field({
   const update = (value: Value) =>
     setValues((prev) => change(p, prev, f.key, value));
   const numeric = f.type === "integer" || f.type === "number";
+  const setRaw = (raw: string) => {
+    const item = items.find((i) => String(i.value) === raw);
+    update(numeric && raw !== "" ? Number(raw) : (item?.value ?? raw));
+  };
   const common = {
     id,
     required: f.required,
@@ -174,11 +179,7 @@ function Field({
       e: React.ChangeEvent<
         HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
       >,
-    ) => {
-      const raw = e.target.value;
-      const item = items.find((i) => String(i.value) === raw);
-      update(numeric && raw !== "" ? Number(raw) : (item?.value ?? raw));
-    },
+    ) => setRaw(e.target.value),
   };
   const limits = {
     min: f.min ?? undefined,
@@ -234,13 +235,25 @@ function Field({
               onChange={(e) => update(e.target.valueAsNumber)}
             />
           )}
-          <input
-            {...common}
-            {...(numeric ? limits : { maxLength: f.max_length ?? undefined })}
-            type={numeric ? "number" : sensitive(f) ? "password" : "text"}
-            list={f.allow_custom ? id + "-list" : undefined}
-          />
-          {f.allow_custom && <datalist id={id + "-list"}>{options}</datalist>}
+          {f.allow_custom && (items.length > 0 || source) && !sensitive(f) ? (
+            <Combobox
+              id={id}
+              label={label}
+              value={String(v)}
+              required={f.required}
+              maxLength={f.max_length ?? undefined}
+              items={items}
+              onChange={setRaw}
+              numeric={numeric}
+              limits={limits}
+            />
+          ) : (
+            <input
+              {...common}
+              {...(numeric ? limits : { maxLength: f.max_length ?? undefined })}
+              type={numeric ? "number" : sensitive(f) ? "password" : "text"}
+            />
+          )}
         </div>
       )}
       {f.description && <small>{term(f.description, f.description)}</small>}
@@ -248,6 +261,154 @@ function Field({
         <small role="alert">
           {error(current?.error || data?.warning_code!)}
         </small>
+      )}
+    </div>
+  );
+}
+
+interface ComboboxProps {
+  id: string;
+  label: string;
+  value: string;
+  required: boolean;
+  maxLength?: number;
+  items: Choices["items"];
+  onChange: (value: string) => void;
+  numeric: boolean;
+  limits: Pick<
+    React.InputHTMLAttributes<HTMLInputElement>,
+    "min" | "max" | "step"
+  >;
+}
+
+function Combobox({
+  id,
+  label,
+  value,
+  required,
+  maxLength,
+  items,
+  onChange,
+  numeric,
+  limits,
+}: ComboboxProps) {
+  const { t } = useI18n();
+  const input = useRef<HTMLInputElement>(null);
+  const listId = id + "-list";
+  // The committed value never filters a freshly opened list.
+  const [filter, setFilter] = useState<string | null>(null);
+  const [cursor, setCursor] = useState<number | null>(null);
+  const open = filter !== null;
+  const matches = filter
+    ? items.filter((item) =>
+        [item.label, String(item.value)].some((text) =>
+          text.toLowerCase().includes(filter.toLowerCase()),
+        ),
+      )
+    : items;
+  const selected = matches.findIndex((item) => String(item.value) === value);
+  const active = cursor ?? selected;
+  const activeId = open && matches[active] ? listId + "-" + active : undefined;
+
+  useEffect(() => {
+    if (activeId)
+      document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
+  }, [activeId]);
+
+  function show(query: string | null) {
+    setFilter(query);
+    setCursor(null);
+  }
+  function choose(item: Choices["items"][number]) {
+    onChange(String(item.value));
+    show(null);
+  }
+
+  return (
+    <div className="combobox">
+      <input
+        ref={input}
+        id={id}
+        type={numeric ? "number" : "text"}
+        {...(numeric ? limits : { maxLength })}
+        required={required}
+        value={value}
+        autoComplete="off"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={activeId}
+        onBlur={() => show(null)}
+        onChange={(e) => {
+          show(e.target.value);
+          onChange(e.target.value);
+        }}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            if (!open) show("");
+            const down = e.key === "ArrowDown";
+            if (matches.length)
+              setCursor(
+                active < 0
+                  ? down
+                    ? 0
+                    : matches.length - 1
+                  : (active + (down ? 1 : -1) + matches.length) %
+                      matches.length,
+              );
+          } else if (open && e.key === "Escape") {
+            e.preventDefault();
+            show(null);
+          } else if (open && e.key === "Enter") {
+            e.preventDefault();
+            if (matches[active]) choose(matches[active]);
+            else show(null);
+          }
+        }}
+      />
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={t(`Toggle ${label} options`, `展开或收起${label}选项`)}
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        aria-controls={open ? listId : undefined}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          input.current?.focus();
+          show(filter === "" ? null : "");
+        }}
+      >
+        <ChevronDown size={18} aria-hidden="true" />
+      </button>
+      {open && (
+        <ul
+          id={listId}
+          role="listbox"
+          aria-label={t(`${label} options`, `${label}选项`)}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          {matches.map((item, index) => (
+            <li
+              key={item.value}
+              id={listId + "-" + index}
+              role="option"
+              aria-selected={index === selected}
+              className={index === active ? "active" : undefined}
+              onClick={() => choose(item)}
+            >
+              {item.label}
+            </li>
+          ))}
+          {!matches.length && (
+            <li role="presentation">
+              {t("No matching options", "没有匹配的选项")}
+            </li>
+          )}
+        </ul>
       )}
     </div>
   );

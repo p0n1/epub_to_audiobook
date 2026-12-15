@@ -648,3 +648,50 @@ body:has(.credentials[open]) {
 .setup details[open] summary {
   margin-bottom: 8px;
 }
+.combobox {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  margin-top: 5px;
+}
+.fields .combobox input[role="combobox"] {
+  margin-top: 0;
+  padding-right: 40px;
+}
+.combobox button {
+  position: absolute;
+  inset: 1px 1px 1px auto;
+  width: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.combobox ul {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 4px);
+  width: 100%;
+  max-height: min(16rem, 40vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow: 0 6px 18px #0f172a24;
+}
+.combobox li {
+  padding: 7px 9px;
+  border-radius: 5px;
+}
+.combobox [role="option"] {
+  cursor: pointer;
+}
+.combobox [aria-selected="true"] {
+  font-weight: 600;
+}
+.combobox li:hover,
+.combobox li.active {
+  background: var(--wash);
+  color: var(--accent);
+}
