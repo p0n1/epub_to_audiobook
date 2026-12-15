@@ -87,6 +87,10 @@ jobs:
           ETA_REQUIRE_BUILT_SPA=1 python -m unittest -v tests.audiobook_generator.server.test_spa_integration 2>&1 | tee "$RUNNER_TEMP/server.log"
           grep -q 'test_shell_and_assets .*test_spa_integration' "$RUNNER_TEMP/server.log"
           if grep -E '^OK .*skipped=' "$RUNNER_TEMP/server.log"; then exit 1; fi
+      - name: Run Chromium smoke test
+        run: |
+          npx --prefix frontend playwright install --with-deps chromium
+          PYTHON=$(command -v python) npm --prefix frontend run test:e2e
       - name: Build wheel and rebuild from source distribution
         run: |
           python -m pip wheel --no-deps . -w /tmp/wheels
