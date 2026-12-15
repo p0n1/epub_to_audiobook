@@ -9,6 +9,7 @@ import {
   type JobEvent,
   type Status,
   type Artifact,
+  type Value,
 } from "./api/types";
 import {
   Cover,
@@ -608,15 +609,17 @@ function Snapshot({ job }: { job: Detail }) {
     .split("\n")
     .filter((line) => line.indexOf("==") > 0 && !line.startsWith("#"));
   const yes = (flag: boolean) => (flag ? t("Yes", "是") : t("No", "否"));
-  const entries = [
-    [t("Provider", "语音服务"), providerName(tts.id)],
-    [t("Voice", "声音"), options.voice_name ?? job.voice_name],
+  type Entry = [key: string, label: string, value: Value | null | undefined];
+  const entries: Entry[] = [
+    ["provider", t("Provider", "语音服务"), providerName(tts.id)],
+    ["voice", t("Voice", "声音"), options.voice_name ?? job.voice_name],
     [
+      "model",
       t("Model", "模型"),
       options.model_name ?? options.model_id ?? job.model_name,
     ],
-    [t("Language", "语言"), options.language],
-    [t("Format", "格式"), options.output_format ?? job.output_format],
+    ["language", t("Language", "语言"), options.language],
+    ["format", t("Format", "格式"), options.output_format ?? job.output_format],
     ...Object.entries({
       voice_rate: "%",
       voice_volume: "%",
@@ -633,34 +636,48 @@ function Snapshot({ job }: { job: Detail }) {
       endpoint_id: "",
     })
       .filter(([key]) => options[key] != null)
-      .map(([key, unit]) => [term(key), String(options[key]) + unit]),
+      .map<Entry>(([key, unit]) => [key, term(key), String(options[key]) + unit]),
     [
+      "output_m4b",
       "M4B",
       o.output_m4b ? t("On", "开启") + " · " + o.m4b_bitrate : t("Off", "关闭"),
     ],
-    [t("Save text", "保存文本"), yes(o.output_text)],
-    [t("Workers", "并发数"), worker_count],
+    ["output_text", t("Save text", "保存文本"), yes(o.output_text)],
+    ["worker_count", t("Workers", "并发数"), worker_count],
     [
+      "filename_template",
       t("Filename template", "文件名模板"),
       o.filename_template ?? t("Automatic", "自动"),
     ],
-    [t("Re-encode on merge", "合并时重新编码"), yes(o.force_reencode_merge)],
-    [t("Chapter titles", "章节标题"), term(p.title_mode)],
-    [t("Line breaks", "换行方式"), term(p.newline_mode)],
-    [t("Footnotes", "脚注"), term(p.footnote_mode)],
-    [t("Chinese conversion", "中文转换"), term(p.zh_convert)],
-    [term("remove_endnotes"), yes(p.remove_endnotes)],
-    [term("remove_reference_numbers"), yes(p.remove_reference_numbers)],
-    [term("remove_urls"), yes(p.remove_urls)],
-    [t("Replacement rules", "替换规则"), rules.length],
+    [
+      "force_reencode_merge",
+      t("Re-encode on merge", "合并时重新编码"),
+      yes(o.force_reencode_merge),
+    ],
+    ["title_mode", t("Chapter titles", "章节标题"), term(p.title_mode)],
+    ["newline_mode", t("Line breaks", "换行方式"), term(p.newline_mode)],
+    ["footnote_mode", t("Footnotes", "脚注"), term(p.footnote_mode)],
+    ["zh_convert", t("Chinese conversion", "中文转换"), term(p.zh_convert)],
+    ["remove_endnotes", term("remove_endnotes"), yes(p.remove_endnotes)],
+    [
+      "remove_reference_numbers",
+      term("remove_reference_numbers"),
+      yes(p.remove_reference_numbers),
+    ],
+    ["remove_urls", term("remove_urls"), yes(p.remove_urls)],
+    [
+      "search_and_replace_text",
+      t("Replacement rules", "替换规则"),
+      rules.length,
+    ],
   ];
   return (
     <details className="panel">
       <summary>{t("Configuration snapshot", "配置快照")}</summary>
       <div className="stack mt-4">
         <dl className="snapshot">
-          {entries.map(([label, value]) => (
-            <div key={String(label)}>
+          {entries.map(([key, label, value]) => (
+            <div key={key}>
               <dt>{label}</dt>
               <dd>{value ?? "—"}</dd>
             </div>

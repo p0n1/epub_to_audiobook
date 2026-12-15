@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AudioLines,
+  Check,
+  type LucideIcon,
   Languages,
   Monitor,
   Moon,
@@ -15,15 +17,127 @@ import { Link, useRequest } from "./shared";
 import { CredentialsModal, type SetupProvider } from "./CredentialsModal";
 import { Studio } from "./Studio";
 import { Jobs, JobDetail } from "./Jobs";
-import { I18nProvider, read, save, useI18n } from "./i18n";
+import { I18nProvider, type Lang, read, save, useI18n } from "./i18n";
 
 type ThemeMode = "system" | "light" | "dark";
 
-const themes = {
-  system: { icon: Monitor, label: ["Theme: System", "主题：跟随系统"], next: "light" },
-  light: { icon: Sun, label: ["Theme: Light", "主题：浅色"], next: "dark" },
-  dark: { icon: Moon, label: ["Theme: Dark", "主题：深色"], next: "system" },
-} as const;
+type MenuName = "language" | "theme";
+
+const languages = [
+  { value: "en", label: "English" },
+  { value: "zh", label: "中文" },
+] as const;
+
+function IconMenu<T extends string>({
+  label,
+  icon: Icon,
+  options,
+  value,
+  onSelect,
+  name,
+  activeMenu,
+  setMenu,
+}: {
+  label: string;
+  icon: LucideIcon;
+  options: readonly { value: T; label: string; icon?: LucideIcon }[];
+  value: T;
+  onSelect: (value: T) => void;
+  name: MenuName;
+  activeMenu: MenuName | null;
+  setMenu: (name: MenuName | null) => void;
+}) {
+  const open = activeMenu === name;
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    menu.current
+      ?.querySelector<HTMLButtonElement>('[aria-checked="true"]')
+      ?.focus();
+    function dismiss(event: Event) {
+      if (!root.current?.contains(event.target as Node)) setMenu(null);
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setMenu(null);
+        trigger.current?.focus();
+      }
+    }
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open, setMenu]);
+
+  return (
+    <div className="icon-menu" ref={root}>
+      <button
+        ref={trigger}
+        type="button"
+        title={label}
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setMenu(open ? null : name)}
+      >
+        <Icon size={18} />
+      </button>
+      {open && (
+        <div
+          ref={menu}
+          role="menu"
+          aria-label={label}
+          className="menu-pop"
+          onKeyDown={(event) => {
+            const items = Array.from(
+              event.currentTarget.querySelectorAll("button"),
+            );
+            const index = items.indexOf(
+              document.activeElement as HTMLButtonElement,
+            );
+            const count = items.length;
+            const positions: Record<string, number> = {
+              ArrowDown: (index + 1) % count,
+              ArrowUp: (index + count - 1) % count,
+              Home: 0,
+              End: count - 1,
+            };
+            if (Object.hasOwn(positions, event.key)) {
+              event.preventDefault();
+              items[positions[event.key]].focus();
+            }
+          }}
+        >
+          {options.map(({ value: option, label, icon: ItemIcon }) => (
+            <button
+              type="button"
+              key={option}
+              role="menuitemradio"
+              aria-checked={option === value}
+              tabIndex={-1}
+              onClick={() => {
+                onSelect(option);
+                setMenu(null);
+                trigger.current?.focus();
+              }}
+            >
+              {ItemIcon && <ItemIcon size={16} />}
+              {label}
+              {option === value && <Check size={15} />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function App() {
   return (
@@ -33,7 +147,7 @@ export function App() {
   );
 }
 function Workspace() {
-  const { toggle, t, error } = useI18n();
+  const { lang, setLang, t, error } = useI18n();
   const [settings, openSettings] = useState<SetupProvider | null>();
   const [providersVersion, refreshProviders] = useState(0);
   const [path, setPath] = useState(location.pathname);
@@ -41,7 +155,7 @@ function Workspace() {
   const [auth, setAuth] = useState<Auth>();
   const [issue, warn] = useState("");
   const [busy, setBusy] = useState(false);
-  const languageLabel = t("Switch to 中文", "切换到 English");
+  const [menu, setMenu] = useState<MenuName | null>(null);
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const pref = read("eta_theme");
     return pref === "light" || pref === "dark" ? pref : "system";
@@ -61,8 +175,12 @@ function Workspace() {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
   }, [isDark]);
-  const { icon: ThemeIcon, label, next } = themes[theme];
-  const themeLabel = t(label[0], label[1]);
+  const themes = [
+    { value: "system", icon: Monitor, label: t("System", "跟随系统") },
+    { value: "light", icon: Sun, label: t("Light", "浅色") },
+    { value: "dark", icon: Moon, label: t("Dark", "深色") },
+  ] as const;
+  const activeTheme = themes.find((item) => item.value === theme)!;
 
   async function authenticate(action: () => Promise<Auth>) {
     setBusy(true);
@@ -149,23 +267,29 @@ function Workspace() {
                 <Settings size={18} />
               </button>
             )}
-            <button
-              aria-label={languageLabel}
-              title={languageLabel}
-              onClick={toggle}
-            >
-              <Languages size={18} />
-            </button>
-            <button
-              aria-label={themeLabel}
-              title={themeLabel}
-              onClick={() => {
+            <IconMenu<Lang>
+              label={t("Language", "语言")}
+              icon={Languages}
+              options={languages}
+              value={lang}
+              onSelect={setLang}
+              name="language"
+              activeMenu={menu}
+              setMenu={setMenu}
+            />
+            <IconMenu<ThemeMode>
+              label={t("Theme: ", "主题：") + activeTheme.label}
+              icon={activeTheme.icon}
+              options={themes}
+              value={theme}
+              name="theme"
+              activeMenu={menu}
+              setMenu={setMenu}
+              onSelect={(next) => {
                 save("eta_theme", next);
                 setTheme(next);
               }}
-            >
-              <ThemeIcon size={18} />
-            </button>
+            />
             {signed && auth.auth_required && (
               <button
                 disabled={busy}

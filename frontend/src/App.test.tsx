@@ -440,6 +440,49 @@ it("starts playback with the new track already bound", async () => {
   ]);
 });
 
+function checkMenu(labels: string[], selected: string) {
+  const menu = within(screen.getByRole("menu"));
+  expect(menu.getAllByRole("menuitemradio")).toHaveLength(labels.length);
+  for (const name of labels) {
+    const item = menu.getByRole("menuitemradio", {
+      name,
+      checked: name === selected,
+    });
+    expect(!!item.querySelector(".lucide-check")).toBe(name === selected);
+  }
+}
+
+function selectOption(name: string) {
+  fireEvent.click(screen.getByRole("menuitemradio", { name }));
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+}
+
+it("switches header menus and dismisses them with Escape or an outside press", async () => {
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  render(<App />);
+  await screen.findByText("Conversion studio");
+  const language = screen.getByRole("button", { name: "Language" });
+  const theme = screen.getByRole("button", { name: "Theme: System" });
+  fireEvent.click(language);
+  expect(language).toHaveAttribute("aria-expanded", "true");
+  fireEvent.click(theme);
+  expect(language).toHaveAttribute("aria-expanded", "false");
+  checkMenu(["System", "Light", "Dark"], "System");
+  fireEvent.click(language);
+  expect(theme).toHaveAttribute("aria-expanded", "false");
+  checkMenu(["English", "中文"], "English");
+  const english = screen.getByRole("menuitemradio", { name: "English" });
+  expect(english).toHaveFocus();
+  fireEvent.keyDown(english, { key: "ArrowUp" });
+  expect(screen.getByRole("menuitemradio", { name: "中文" })).toHaveFocus();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  expect(language).toHaveFocus();
+  fireEvent.click(theme);
+  fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+});
+
 it("uses responsive branding and remembers language across remounts", async () => {
   vi.spyOn(api, "status").mockResolvedValue(auth);
   vi.spyOn(navigator, "language", "get").mockReturnValue("zh-CN");
@@ -451,12 +494,19 @@ it("uses responsive branding and remembers language across remounts", async () =
     "EPUB to AudiobookEtA",
   );
   expect(screen.getByTitle("主题：跟随系统")).toBeInTheDocument();
-  await click("切换到 English");
+  await click("主题：跟随系统");
+  checkMenu(["跟随系统", "浅色", "深色"], "跟随系统");
+  await click("语言");
+  checkMenu(["English", "中文"], "中文");
+  selectOption("English");
+  expect(document.documentElement.lang).toBe("en");
   expect(localStorage.getItem("eta_lang")).toBe("en");
   first.unmount();
   const second = render(<App />);
   await screen.findByText("Conversion studio");
-  await click("Switch to 中文");
+  await click("Language");
+  checkMenu(["English", "中文"], "English");
+  selectOption("中文");
   second.unmount();
   render(<App />);
   await screen.findByText("转换工作室");
@@ -478,8 +528,17 @@ it("follows system changes and remembers each theme mode across remounts", async
   function checkTheme(name: string, dark: boolean) {
     const button = screen.getByRole("button", { name });
     expect(button).toHaveAttribute("title", name);
+    const icon =
+      name === "Theme: System"
+        ? "monitor"
+        : name === "Theme: Light"
+          ? "sun"
+          : "moon";
+    expect(button.querySelector(".lucide-" + icon)).toBeInTheDocument();
     expect(document.documentElement.classList.contains("dark")).toBe(dark);
-    expect(document.querySelector(".app")?.classList.contains("dark")).toBe(dark);
+    expect(document.querySelector(".app")?.classList.contains("dark")).toBe(
+      dark,
+    );
   }
 
   let app = render(<App />);
@@ -495,6 +554,8 @@ it("follows system changes and remembers each theme mode across remounts", async
     ["Dark", "System", false],
   ] as const) {
     await click("Theme: " + current);
+    checkMenu(["System", "Light", "Dark"], current);
+    selectOption(next);
     expect(localStorage.getItem("eta_theme")).toBe(next.toLowerCase());
     checkTheme("Theme: " + next, dark);
     app.unmount();
@@ -849,7 +910,8 @@ it.each([
       providers: [{ ...provider, id: "azure", available: false }],
     });
     render(<App />);
-    await click("Switch to 中文");
+    await click("Language");
+    selectOption("中文");
     expect(await screen.findByText("环境变量示例")).toBeInTheDocument();
     await click("配置密钥");
     const modal = within(
@@ -1107,6 +1169,7 @@ it("keeps cover downloads outside thumbnail styling and places playback before s
       Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   fireEvent.click(snapshot);
+  expect(screen.getAllByText("语速")).toHaveLength(2);
   for (const value of [
     "关闭",
     "15%",

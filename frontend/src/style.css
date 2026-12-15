@@ -125,6 +125,45 @@ nav a:hover {
   min-width: 34px;
   padding: 6px;
 }
+.icon-menu {
+  position: relative;
+  display: flex;
+}
+.menu-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 40;
+  display: grid;
+  gap: 2px;
+  min-width: 148px;
+  padding: 4px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  box-shadow:
+    0 8px 24px rgb(0 0 0 / 14%),
+    0 2px 4px rgb(0 0 0 / 6%);
+}
+.tools .menu-pop button {
+  justify-content: flex-start;
+  padding-inline: 9px;
+  color: var(--ink);
+}
+.icon-menu button[aria-expanded="true"],
+.menu-pop button:hover:enabled,
+.menu-pop button:focus-visible {
+  background: var(--control);
+  border-color: transparent;
+  color: var(--ink);
+}
+.tools .menu-pop button[aria-checked="true"] {
+  color: var(--accent);
+  background: var(--wash);
+}
+.menu-pop .lucide-check {
+  margin-left: auto;
+}
 h1,
 h2 {
   font-weight: 650;
@@ -605,9 +644,7 @@ button.danger:hover:enabled {
   .bar {
     justify-content: space-between;
   }
-  .tools {
-    margin-left: 0;
-  }
+
   .tools button {
     min-width: 28px;
   }

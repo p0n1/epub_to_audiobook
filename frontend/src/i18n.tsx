@@ -6,7 +6,7 @@ import {
   type ReactNode,
 } from "react";
 
-type Lang = "en" | "zh";
+export type Lang = "en" | "zh";
 type Preference = "eta_lang" | "eta_theme" | "eta_studio_prefs_v1";
 export function read(key: Preference) {
   try {
@@ -22,8 +22,13 @@ export function save(key: Preference, value: string) {
     /* Private browsing may disable storage. */
   }
 }
-const Language = createContext<{ lang: Lang; toggle: () => void }>({
+const Language = createContext<{
+  lang: Lang;
+  setLang: (next: Lang) => void;
+  toggle: () => void;
+}>({
   lang: "en",
+  setLang: () => {},
   toggle: () => {},
 });
 export function I18nProvider({ children }: { children: ReactNode }) {
@@ -38,13 +43,17 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
   }, [lang]);
-  function toggle() {
-    const next = lang === "zh" ? "en" : "zh";
+  function setLang(next: Lang) {
     save("eta_lang", next);
     set(next);
   }
+  function toggle() {
+    setLang(lang === "zh" ? "en" : "zh");
+  }
   return (
-    <Language.Provider value={{ lang, toggle }}>{children}</Language.Provider>
+    <Language.Provider value={{ lang, setLang, toggle }}>
+      {children}
+    </Language.Provider>
   );
 }
 
@@ -338,7 +347,7 @@ problem(
 );
 
 export function useI18n() {
-  const { lang, toggle } = useContext(Language);
+  const { lang, setLang, toggle } = useContext(Language);
   const t = (en: string, zh: string) => (lang === "zh" ? zh : en);
   function term(key: string, fallback?: string) {
     const dictionary = lang === "zh" ? terms : english;
@@ -359,5 +368,5 @@ export function useI18n() {
       (field ? " · " + term(field) : "")
     );
   }
-  return { lang, toggle, t, term, error };
+  return { lang, setLang, toggle, t, term, error };
 }
