@@ -19,6 +19,7 @@ from audiobook_generator.core.conversion_service import ConversionService
 from audiobook_generator.core.job_manifest import fingerprint
 from audiobook_generator.tts_providers.registry import BUILTINS
 
+from . import credentials
 from .models import CreateJobRequest, Problem
 from .providers import ProfileTransport, build_general_config
 from .storage import checked_file, preflight, safe_cover, validate_previous
@@ -135,6 +136,7 @@ def prepare(config, spec):
         raise Problem(409, "source_changed") from None
     if spec.get("nonce"):
         validate_previous(folder, spec["nonce"], spec["previous"])
+    credentials.apply_to_child_env(config.data_dir, req.tts)
     general = build_general_config(
         config,
         req,
@@ -302,7 +304,10 @@ class JobLog(logging.Handler):
             "chapter_completed",
             "chapter_failed",
         ):
-            self.messages.put_nowait((record.msg, record.idx))
+            # Never forward arbitrary log arguments or exception text to IPC.
+            idx = getattr(record, "idx", None)
+            if idx is None or type(idx) is int:
+                self.messages.put_nowait((record.msg, idx))
 
     def send(self):
         seq = 0

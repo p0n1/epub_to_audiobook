@@ -574,3 +574,77 @@ progress::-moz-progress-bar {
     padding: 3px;
   }
 }
+
+body:has(.credentials[open]) {
+  overflow: hidden;
+}
+.credentials {
+  width: min(620px, 94vw);
+  max-height: 90dvh;
+  margin: auto;
+  padding: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 24px 70px #02061740;
+}
+.credentials[open] {
+  display: flex;
+  flex-direction: column;
+}
+.credentials::backdrop {
+  background: #02061780;
+}
+.credentials-heading {
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+  padding: 12px 18px;
+}
+.credentials-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: clamp(14px, 3vw, 24px);
+}
+.credentials .panel,
+.credentials form,
+.setup {
+  gap: 12px;
+}
+.credentials .panel:focus-within {
+  border-color: var(--accent);
+}
+.credentials p,
+.setup p {
+  color: var(--muted);
+  font-size: 13px;
+}
+.credentials p.notice {
+  color: var(--accent);
+}
+.credentials .primary,
+.setup .primary {
+  padding: 8px 14px;
+}
+.setup,
+.snippet {
+  padding: 14px;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.snippet {
+  background: var(--control);
+  padding: 10px;
+}
+.snippet code {
+  white-space: pre-wrap;
+  color: var(--ink);
+}
+.snippet button {
+  font-size: 12px;
+  padding: 5px 8px;
+}
+.setup details[open] summary {
+  margin-bottom: 8px;
+}

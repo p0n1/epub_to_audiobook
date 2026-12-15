@@ -148,7 +148,16 @@ a unique folder name.
 
 ### Configure providers on the server
 
-Set credentials before starting the server. Azure uses `MS_TTS_KEY` and
+Open **Settings** in the Web UI to save or clear write-only API keys for
+Azure, Gemini and official OpenAI. Studio refreshes immediately. The server
+stores entries in `ETA_DATA_DIR/credentials.json` (mode `0600`) and never
+returns keys to the browser. Environment variables take precedence. By default,
+editing requires a loopback bind or an `ETA_AUTH_TOKEN`. Set
+`ETA_UI_CREDENTIALS=0` to disable editing or `ETA_UI_CREDENTIALS=1` to allow
+it even without that protection. Anyone with UI access can then change saved keys.
+
+To configure credentials in the server environment, set them before startup.
+Azure uses `MS_TTS_KEY` and
 `MS_TTS_REGION`. Gemini accepts `GOOGLE_API_KEY` or `GEMINI_API_KEY`.
 Use `OPENAI_API_KEY` for the official OpenAI service.
 

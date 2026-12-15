@@ -16,8 +16,8 @@ from starlette.exceptions import HTTPException
 from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse
 from starlette.staticfiles import StaticFiles
 
+from . import credentials, providers, streaming
 from . import models as m
-from . import providers, streaming
 from .config import ServerConfig
 from .job_manager import JobManager, book
 from .security import AuthManager, SecurityMiddleware, error_response
@@ -63,9 +63,11 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         return error_response(
             m.Problem(
                 exc.status_code,
-                {404: "not_found", 405: "method_not_allowed"}.get(
-                    exc.status_code, "invalid_request"
-                ),
+                {
+                    404: "not_found",
+                    405: "method_not_allowed",
+                    413: "body_too_large",
+                }.get(exc.status_code, "invalid_request"),
             )
         )
 
@@ -119,6 +121,26 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     @app.post("/api/auth/logout")
     def logout(request: Request, response: Response) -> m.AuthStatusResponse:
         return app.state.auth.logout(request, response)
+
+    @app.get("/api/settings/credentials")
+    def credential_status() -> m.CredentialsStatusResponse:
+        return credentials.status(config)
+
+    @app.put("/api/settings/credentials")
+    def update_credentials(
+        body: m.UpdateCredentialsRequest,
+    ) -> m.CredentialsStatusResponse:
+        result = credentials.update(config, body.provider, body.values)
+        if body.provider == "openai":
+            cache.clear("openai")
+        return result
+
+    @app.delete("/api/settings/credentials/{provider_id}")
+    def clear_credentials(provider_id: str) -> m.CredentialsStatusResponse:
+        result = credentials.clear(config, provider_id)
+        if provider_id == "openai":
+            cache.clear("openai")
+        return result
 
     @app.get("/api/providers")
     def catalog() -> m.ProviderCatalogResponse:

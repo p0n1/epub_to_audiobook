@@ -1,8 +1,16 @@
 import { useEffect, useState } from "react";
-import { AudioLines, Moon, Sun, TriangleAlert, LogOut } from "lucide-react";
+import {
+  AudioLines,
+  Moon,
+  Sun,
+  TriangleAlert,
+  LogOut,
+  Settings,
+} from "lucide-react";
 import { api, message } from "./api/client";
 import type { Auth } from "./api/types";
 import { Link, useRequest } from "./shared";
+import { CredentialsModal, type SetupProvider } from "./CredentialsModal";
 import { Studio } from "./Studio";
 import { Jobs, JobDetail } from "./Jobs";
 import { I18nProvider, read, save, useI18n } from "./i18n";
@@ -16,6 +24,8 @@ export function App() {
 }
 function Workspace() {
   const { lang, toggle, t, error } = useI18n();
+  const [settings, openSettings] = useState<SetupProvider | null>();
+  const [providersVersion, refreshProviders] = useState(0);
   const [path, setPath] = useState(location.pathname);
   const [, page, id] = path.split("/");
   const [auth, setAuth] = useState<Auth>();
@@ -45,6 +55,7 @@ function Workspace() {
   }
   useEffect(() => {
     function bootstrap() {
+      openSettings(undefined);
       setAuth(undefined);
       void authenticate(api.status);
     }
@@ -105,6 +116,16 @@ function Workspace() {
                 <TriangleAlert size={15} />
                 <span className="hidden lg:inline">{warning}</span>
               </span>
+            )}
+            {signed && (
+              <button
+                aria-label={t("Settings", "凭据设置")}
+                title={t("Settings", "凭据设置")}
+                aria-haspopup="dialog"
+                onClick={() => openSettings(null)}
+              >
+                <Settings size={18} />
+              </button>
             )}
             <button onClick={toggle}>{lang === "en" ? "中文" : "EN"}</button>
             <button
@@ -174,9 +195,21 @@ function Workspace() {
             <Jobs />
           )
         ) : (
-          <Studio id={id} opencc={h?.opencc} />
+          <Studio
+            id={id}
+            opencc={h?.opencc}
+            providersVersion={providersVersion}
+            configure={openSettings}
+          />
         )}
       </main>
+      {signed && settings !== undefined && (
+        <CredentialsModal
+          initialProvider={settings ?? undefined}
+          onClose={() => openSettings(undefined)}
+          onUpdated={() => refreshProviders((n) => n + 1)}
+        />
+      )}
     </div>
   );
 }

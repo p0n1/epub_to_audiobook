@@ -1,5 +1,11 @@
 import { initialOutput, initialParse } from "./Settings";
-import type { OptionField, Provider, Quote, Detail } from "./api/types";
+import type {
+  OptionField,
+  Provider,
+  Quote,
+  Detail,
+  CredentialsStatusResponse,
+} from "./api/types";
 
 export function field(
   key: string,
@@ -124,3 +130,32 @@ export const job: Detail = {
     },
   ],
 };
+
+export function credentials(): CredentialsStatusResponse {
+  const unset = {
+    configured: false,
+    source: "unset" as const,
+    env_alias_configured: false,
+  };
+  const key = {
+    configured: false,
+    source: "unset" as const,
+    secret: true,
+    value: null,
+  };
+  return {
+    editable: true,
+    readonly_reason: null,
+    providers: {
+      azure: {
+        ...unset,
+        fields: {
+          MS_TTS_KEY: { ...key },
+          MS_TTS_REGION: { ...key, secret: false },
+        },
+      },
+      gemini: { ...unset, fields: { GEMINI_API_KEY: { ...key } } },
+      openai: { ...unset, fields: { OPENAI_API_KEY: { ...key } } },
+    },
+  };
+}

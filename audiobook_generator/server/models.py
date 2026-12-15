@@ -37,6 +37,31 @@ class LoginRequest(Model):
     token: str = Field(min_length=1, max_length=4096)
 
 
+class CredentialFieldStatus(Model):
+    configured: bool
+    source: Literal["unset", "stored", "env"]
+    secret: bool
+    value: str | None
+
+
+class ProviderCredentialStatus(Model):
+    configured: bool
+    source: Literal["unset", "stored", "env", "mixed"]
+    env_alias_configured: bool
+    fields: dict[str, CredentialFieldStatus]
+
+
+class CredentialsStatusResponse(Model):
+    editable: bool
+    readonly_reason: str | None
+    providers: dict[str, ProviderCredentialStatus]
+
+
+class UpdateCredentialsRequest(Model):
+    provider: Literal["azure", "gemini", "openai"]
+    values: dict[str, str] = Field(min_length=1, max_length=4, repr=False)
+
+
 class ParseOptions(Model):
     title_mode: Literal["auto", "tag_text", "first_few"] = "auto"
     newline_mode: Literal["single", "double", "none"] = "double"

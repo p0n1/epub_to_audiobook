@@ -133,6 +133,21 @@ function problem(codes: string, en: string, zh: string) {
   for (const code of codes.split(" ")) errors[code] = [en, zh];
 }
 problem(
+  "ui_credentials_disabled",
+  "This server disables credential editing. Set credentials in the server environment.",
+  "服务器已禁用凭据编辑，请通过服务器环境变量配置凭据。",
+);
+problem(
+  "env_managed",
+  "This field is managed by the server environment. Reopen Settings to refresh it.",
+  "此项由服务器环境变量管理，请重新打开凭据设置以刷新状态。",
+);
+problem(
+  "invalid_region",
+  "Enter an Azure region code such as eastus or eastasia.",
+  "请输入 Azure 区域代码，例如 eastus 或 eastasia。",
+);
+problem(
   "invalid_token invalid_bearer",
   "Invalid token. Check it and try again.",
   "令牌无效，请核对后重试。",

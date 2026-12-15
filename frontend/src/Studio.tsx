@@ -1,3 +1,4 @@
+import { ProviderSetup, type SetupProvider } from "./CredentialsModal";
 import { useI18n } from "./i18n";
 import { remember, restore, reuse } from "./preferences";
 import { useEffect, useState } from "react";
@@ -25,10 +26,27 @@ function BookCard({ book, bytes }: { book: Book; bytes?: number }) {
     </div>
   );
 }
-export function Studio({ id, opencc }: { id?: string; opencc?: boolean }) {
+type Configure = (provider: SetupProvider) => void;
+
+export function Studio({
+  id,
+  opencc,
+  providersVersion,
+  configure,
+}: {
+  id?: string;
+  opencc?: boolean;
+  providersVersion: number;
+  configure: Configure;
+}) {
   const { t, error: describe } = useI18n();
   const recent = useRequest(!id ? "books" : "", api.books);
-  const catalog = useRequest("providers", api.providers);
+  const catalog = useRequest("providers:" + providersVersion, api.providers);
+  // Keep the editor mounted while a credential change refreshes the catalog.
+  const [providers, setProviders] = useState<Provider[]>([]);
+  useEffect(() => {
+    if (catalog.data) setProviders(catalog.data.providers);
+  }, [catalog.data]);
   const [upload, setUpload] = useState<Upload | BookSummary>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -135,9 +153,10 @@ export function Studio({ id, opencc }: { id?: string; opencc?: boolean }) {
           {t("No providers configured.", "尚未配置语音服务。")}
         </p>
       )}
-      {!!catalog.data?.providers.length && (
+      {!!providers.length && (
         <Editor
-          providers={catalog.data.providers}
+          providers={providers}
+          configure={configure}
           id={id}
           upload={book}
           opencc={opencc}
@@ -147,11 +166,13 @@ export function Studio({ id, opencc }: { id?: string; opencc?: boolean }) {
   );
 }
 function Editor({
+  configure,
   providers,
   id,
   upload,
   opencc,
 }: {
+  configure: Configure;
   providers: Provider[];
   id?: string;
   upload?: Upload | BookSummary;
@@ -162,6 +183,13 @@ function Editor({
   const [banner, show] = useState(initial.reused);
   const [provider, choose] = useState(initial.provider);
   const [values, setValues] = useState(initial.values);
+  // Adopt the refreshed schema before rendering choices or inspecting a book.
+  if (!providers.includes(provider)) {
+    const next = providers.find((p) => p.id === provider.id) ?? providers[0];
+    choose(next);
+    if (next.id !== provider.id || !provider.available)
+      setValues(defaults(next));
+  }
   const [parse, setParse] = useState(initial.parse);
   const [output, setOutput] = useState(initial.output);
   const [workers, setWorkers] = useState(initial.workers);
@@ -283,12 +311,16 @@ function Editor({
                 </button>
               ))}
             </div>
-            <SchemaForm
-              key={revision}
-              provider={provider}
-              values={values}
-              setValues={setValues}
-            />
+            {provider.available ? (
+              <SchemaForm
+                key={revision}
+                provider={provider}
+                values={values}
+                setValues={setValues}
+              />
+            ) : (
+              <ProviderSetup provider={provider} configure={configure} />
+            )}
           </section>
           <Parsing value={parse} set={setParse} opencc={opencc} />
           <Output

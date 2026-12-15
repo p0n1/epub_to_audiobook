@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import threading
@@ -10,6 +11,7 @@ from collections import defaultdict, deque
 
 from starlette._utils import get_route_path
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -19,10 +21,15 @@ COOKIE = "eta_session"
 
 
 def redact_message(text):
+    text = str(text)
+    # Child workers have the exact active values, including unprefixed keys.
+    for key in ("MS_TTS_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"):
+        if secret := os.getenv(key):
+            text = text.replace(secret, "[redacted]")
     return re.sub(
         r"(?i)https?://\S+|(?:bearer|(?:[\w-]*key|token|password)[\"']?\s*[:=])\s*[\"']?[^\s,]+|sk-[\w-]+|(?:[a-z]:[\\/]|/)[^\s]*",
         "[redacted]",
-        str(text),
+        text,
     )[:512]
 
 
@@ -174,11 +181,11 @@ class AuthManager:
                 allowed = (
                     {"status", "limit", "offset"} if request.method == "GET" else set()
                 )
-            elif path.endswith("/events"):
+            elif re.fullmatch(r"/api/jobs/[^/]+/events", path):
                 allowed = {"after_seq"}
             elif "/artifacts/" in path:
                 allowed = {"download"}
-            elif request.method == "DELETE":
+            elif request.method == "DELETE" and re.fullmatch(r"/api/jobs/[^/]+", path):
                 allowed = {"delete_files"}
             elif path.startswith("/api/providers/"):
                 allowed = {
@@ -239,7 +246,8 @@ class SecurityMiddleware:
                     msg = await receive()
                     length += len(msg.get("body", b""))
                     if length > 262144:
-                        raise Problem(413, "body_too_large")
+                        # FastAPI wraps other receive errors as malformed JSON.
+                        raise HTTPException(413)
                     return msg
 
                 return await self.app(scope, bounded, secured)

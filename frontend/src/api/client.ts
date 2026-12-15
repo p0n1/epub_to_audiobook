@@ -1,5 +1,8 @@
 import type {
   Auth,
+  CredentialProviderId,
+  CredentialsStatusResponse,
+  UpdateCredentialsRequest,
   Health,
   Problem,
   Provider,
@@ -116,6 +119,21 @@ export const api = {
   login: (token: string) => session("login", token),
   logout: () => session("logout"),
   health: () => request<Health>("/health"),
+  credentials: (signal?: AbortSignal) =>
+    request<CredentialsStatusResponse>(
+      "/settings/credentials",
+      "GET",
+      undefined,
+      undefined,
+      signal,
+    ),
+  saveCredentials: (body: UpdateCredentialsRequest) =>
+    request<CredentialsStatusResponse>("/settings/credentials", "PUT", body),
+  clearCredentials: (provider: CredentialProviderId) =>
+    request<CredentialsStatusResponse>(
+      "/settings/credentials/" + provider,
+      "DELETE",
+    ),
   providers: () =>
     request<{ providers: Provider[]; version: number }>("/providers"),
   choices: (

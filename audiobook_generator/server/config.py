@@ -21,6 +21,16 @@ def enabled(value):
     return value.lower() in ("true", "yes", "1")
 
 
+def optional_bool(value):
+    if not value:
+        return None
+    if enabled(value):
+        return True
+    if value.lower() in ("false", "no", "0"):
+        return False
+    raise ValueError("Invalid ETA_UI_CREDENTIALS")
+
+
 def profiles(extra):
     result = {
         "official": {"url": "https://api.openai.com/v1", "key_env": "OPENAI_API_KEY"}
@@ -89,6 +99,18 @@ class ServerConfig:
     session_seconds: int = 86400
     shutdown_grace_seconds: float = 10
     conversion_timeout_seconds: float = 86400
+    ui_credentials: bool | None = env("UI_CREDENTIALS", "", optional_bool)
+
+    def ui_credentials_policy(self) -> tuple[bool, str | None]:
+        if self.ui_credentials is False:
+            return False, "disabled_by_policy"
+        if (
+            self.ui_credentials
+            or self.auth_token
+            or self.host.lower() in ("127.0.0.1", "localhost", "::1")
+        ):
+            return True, None
+        return False, "non_loopback_without_auth"
 
     def __post_init__(self):
         self.openai_endpoints = profiles(self.openai_endpoints)

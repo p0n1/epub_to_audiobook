@@ -222,3 +222,30 @@ export type JobEvent = { job_id: string; seq: number } & (
   | { type: "log"; message: string; chapter_idx: number | null }
 );
 export type Reset = { action: "refetch" };
+
+export type CredentialProviderId = "azure" | "gemini" | "openai";
+
+export interface CredentialFieldStatus {
+  configured: boolean;
+  source: "unset" | "stored" | "env";
+  secret: boolean;
+  value: string | null;
+}
+
+export interface ProviderCredentialStatus {
+  configured: boolean;
+  source: CredentialFieldStatus["source"] | "mixed";
+  env_alias_configured: boolean;
+  fields: Record<string, CredentialFieldStatus>;
+}
+
+export interface CredentialsStatusResponse {
+  editable: boolean;
+  readonly_reason: string | null;
+  providers: Record<CredentialProviderId, ProviderCredentialStatus>;
+}
+
+export interface UpdateCredentialsRequest {
+  provider: CredentialProviderId;
+  values: Record<string, string>;
+}

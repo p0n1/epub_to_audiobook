@@ -19,6 +19,7 @@ from audiobook_generator.core.audio_io import RAW_FORMATS
 from audiobook_generator.core.job_manifest import fingerprint
 from audiobook_generator.tts_providers.registry import BUILTINS
 
+from . import credentials
 from .models import OutputOptions, Problem
 
 
@@ -56,17 +57,28 @@ def installed_models():
     return models
 
 
+def _profile_key(config, identifier):
+    key_env = profile(config, identifier).get("key_env")
+    if key_env == "OPENAI_API_KEY":
+        if identifier != "official":
+            return None
+        return credentials.effective_value(config, key_env)
+    return os.getenv(key_env) if key_env else None
+
+
 def available(config, name):
     if name == "azure":
-        return bool(os.getenv("MS_TTS_KEY") and os.getenv("MS_TTS_REGION"))
+        return bool(
+            credentials.effective_value(config, "MS_TTS_KEY")
+            and credentials.effective_value(config, "MS_TTS_REGION")
+        )
     if name == "piper":
         return bool(deployment(config))
     if name == "gemini":
-        return bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
+        return bool(credentials.effective_value(config, "GEMINI_API_KEY"))
     if name == "openai":
         return any(
-            os.getenv(p.get("key_env", ""))
-            or (k != "official" and not p.get("key_env"))
+            _profile_key(config, k) or (k != "official" and not p.get("key_env"))
             for k, p in config.openai_endpoints.items()
         )
     return True
@@ -267,7 +279,7 @@ def endpoint(config, identifier):
 
     item = profile(config, identifier)
     official = identifier == "official"
-    key = os.getenv(item["key_env"]) if item.get("key_env") else None
+    key = _profile_key(config, identifier)
     local = (
         httpx.URL(item["url"]).host in ("localhost", "127.0.0.1", "::1", "kokoro")
         or item.get("allow_private") is True
@@ -398,10 +410,16 @@ class VoiceCache:
         self.locks = {key: threading.Lock() for key in config.openai_endpoints}
         self.cache = {}
 
+    def clear(self, provider_id=None):
+        if provider_id in (None, "openai"):
+            for identifier, lock in self.locks.items():
+                with lock:
+                    self.cache.pop(identifier, None)
+
     def get(self, identifier):
         item = profile(self.config, identifier)
-        revision = fingerprint([item, os.getenv(item.get("key_env", ""))])
         with self.locks[identifier]:
+            revision = fingerprint([item, _profile_key(self.config, identifier)])
             saved = self.cache.get(identifier)
             if saved and saved[0] == revision and saved[1] > time.monotonic():
                 return saved[2]
