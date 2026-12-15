@@ -219,6 +219,10 @@ function JobCard({ job, reload }: { job: Job; reload: () => void }) {
     </article>
   );
 }
+function jobsInterval(jobs: Job[] | undefined) {
+  return !jobs || jobs.some((job) => active(job.status)) ? 5000 : 0;
+}
+
 export function Jobs() {
   const { t, term } = useI18n();
   const [query, search] = useState("");
@@ -228,7 +232,7 @@ export function Jobs() {
     JSON.stringify([status, offset]),
     () => api.jobs(status, offset),
     0,
-    5000,
+    jobsInterval,
   );
   const results = data?.filter((j) =>
     [
@@ -274,7 +278,12 @@ export function Jobs() {
           </button>
         ))}
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <div className="row">
+          <p role="alert">{error}</p>
+          <button onClick={reload}>{t("Retry", "重试")}</button>
+        </div>
+      )}
       {results?.length === 0 && (
         <p className="panel">
           {t("No jobs in this view.", "没有符合条件的任务。")}

@@ -69,7 +69,7 @@ export function useRequest<T>(
   key: string,
   load: (signal: AbortSignal) => Promise<T>,
   delay = 0,
-  interval = 0,
+  interval: number | ((data: T | undefined) => number) = 0,
 ) {
   const { error: describe } = useI18n();
   const [state, setState] = useState<{
@@ -84,13 +84,16 @@ export function useRequest<T>(
     let timer: number;
     setState(undefined);
     async function run() {
+      let data: T | undefined;
       try {
-        const data = await load(signal);
+        data = await load(signal);
         if (!signal.aborted) setState({ key, data });
       } catch (error) {
         if (!signal.aborted) setState({ key, error: message(error) });
       }
-      if (interval && !signal.aborted) timer = window.setTimeout(run, interval);
+      if (signal.aborted) return;
+      const poll = typeof interval === "function" ? interval(data) : interval;
+      if (poll) timer = window.setTimeout(run, poll);
     }
     if (key) timer = window.setTimeout(run, delay);
     return () => {

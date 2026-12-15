@@ -7,6 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { Jobs } from "./Jobs";
 import { App } from "./App";
 import { api, intent } from "./api/client";
 import { credentials, field, job, provider, quote } from "./fixtures";
@@ -639,6 +640,66 @@ it("restores schema-validated settings and resets the Studio", async () => {
   expect(screen.getByLabelText("output_format")).toHaveValue("mp3");
 });
 
+it.each(["automatic", "manual"])(
+  "recovers from a jobs error on %s retry and stops polling terminal jobs",
+  async (mode) => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(api.jobs).mockRejectedValueOnce(new Error("Offline"));
+      render(<Jobs />);
+      const advance = async (ms: number) => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      };
+      await advance(0);
+      expect(screen.getByRole("alert")).toBeVisible();
+      if (mode === "manual") {
+        fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+        await advance(0);
+      } else {
+        await advance(4999);
+        expect(api.jobs).toHaveBeenCalledTimes(1);
+        await advance(1);
+      }
+      expect(api.jobs).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByText(job.book_title)).toBeVisible();
+      await advance(15000);
+      expect(api.jobs).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("polls active jobs every five seconds and stops on terminal results", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(api.jobs)
+      .mockResolvedValueOnce([{ ...job, status: "running" }])
+      .mockResolvedValueOnce([{ ...job, status: "running" }])
+      .mockResolvedValue([job]);
+    render(<Jobs />);
+    const advance = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    };
+    await advance(4999);
+    expect(api.jobs).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(api.jobs).toHaveBeenCalledTimes(2);
+    await advance(5000);
+    expect(api.jobs).toHaveBeenCalledTimes(3);
+    await advance(15000);
+    expect(api.jobs).toHaveBeenCalledTimes(3);
+    expect(screen.getByText(job.book_title)).toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("shows rich job cards with searchable metadata and skipped progress", async () => {
   history.replaceState(null, "", "/jobs");
   vi.spyOn(api, "status").mockResolvedValue(auth);
@@ -988,6 +1049,52 @@ function inspectBook() {
   });
   return vi.spyOn(api, "quote").mockResolvedValue(quote);
 }
+
+it("uses the inspection quote for default output and all chapters", async () => {
+  history.replaceState(null, "", "/books/b");
+  const price = inspectBook();
+  const create = vi.spyOn(api, "create").mockResolvedValue(job);
+  vi.mocked(api.inspect).mockResolvedValue({
+    ...book,
+    ...quote,
+    chapters,
+    total_chapters: 3,
+    inspection_id: "i",
+    selected_count: 3,
+    billable_count: 3,
+    total_chars: 120,
+    billable_chars: 120,
+  });
+  render(<App />);
+  await screen.findByLabelText("Chapter range");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  });
+  expect(api.inspect).toHaveBeenCalledTimes(1);
+  expect(price).not.toHaveBeenCalled();
+  expect(screen.getByText(/120 of 120 characters billable/)).toBeInTheDocument();
+  expect(screen.getByText("Prices vary")).toBeInTheDocument();
+  expect(screen.getByText("Create audiobook")).toBeDisabled();
+
+  fireEvent.click(screen.getByText("Output settings"));
+  const save = screen.getByLabelText("Save text");
+  fireEvent.click(save);
+  await waitFor(() => expect(price).toHaveBeenCalledTimes(1));
+  expect(price.mock.calls[0][1].output.output_text).toBe(true);
+  fireEvent.click(save);
+  fireEvent.click(screen.getByLabelText("2"));
+  await waitFor(() => expect(price).toHaveBeenCalledTimes(2));
+  expect(price.mock.calls[1][1].chapter_indices).toEqual([1, 3]);
+  fireEvent.click(screen.getByLabelText("2"));
+  expect(screen.getByText(/120 of 120 characters billable/)).toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText(/I accept/));
+  await click("Create audiobook");
+  expect(create.mock.calls[0][0]).toMatchObject({
+    inspection_id: "i",
+    chapter_indices: [1, 2, 3],
+    acknowledge_cost: true,
+  });
+});
 
 it("requires reselection when parsing shifts A/B/C to B/C", async () => {
   history.replaceState(null, "", "/books/b");

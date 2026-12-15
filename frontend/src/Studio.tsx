@@ -264,13 +264,22 @@ function Editor({
     chapter_indices: indices,
     output: submittedOutput,
   };
-  const quote = useRequest(
-    info && !rangeInvalid && indices.length
-      ? JSON.stringify([id, request])
-      : "",
+  const canQuote = info && !rangeInvalid && indices.length > 0;
+  const reuseInspection =
+    canQuote &&
+    indices.length === info.chapters.length &&
+    indices.every((idx, i) => idx === info.chapters[i].idx) &&
+    submittedOutput.output_m4b === initialOutput.output_m4b &&
+    submittedOutput.output_text === initialOutput.output_text &&
+    submittedOutput.m4b_bitrate === initialOutput.m4b_bitrate &&
+    submittedOutput.filename_template === initialOutput.filename_template &&
+    submittedOutput.force_reencode_merge === initialOutput.force_reencode_merge;
+  const customQuote = useRequest(
+    canQuote && !reuseInspection ? JSON.stringify([id, request]) : "",
     (signal) => api.quote(id!, request, signal),
     220,
   );
+  const quote = reuseInspection ? inspection : customQuote;
   const job = {
     ...request,
     book_id: id!,
