@@ -15,6 +15,7 @@ class UiCliTests(unittest.TestCase):
         self.assertIs(main_ui.handle_args, cli.handle_args)
         self.assertIs(main_ui.main, cli.main)
 
+    @patch.dict(os.environ, clear=True)
     def test_args(self):
         for args, expected in (
             ([], ("127.0.0.1", 7860)),
@@ -25,7 +26,28 @@ class UiCliTests(unittest.TestCase):
                 self.assertIsInstance(config, UiConfig)
                 self.assertEqual((config.host, config.port), expected)
 
-    @patch.dict(os.environ, {"ETA_TRUST_PROXY_HEADERS": "1"})
+    @patch.dict(os.environ, {"ETA_HOST": "localhost", "ETA_PORT": "9000"})
+    def test_environment_and_independent_overrides(self):
+        from audiobook_generator.server import __main__ as server
+
+        self.assertIs(server.main, cli.main)
+        for args, host, port in (
+            ([], "localhost", 9000),
+            (["--host", "::1"], "::1", 9000),
+            (["--port", "9001"], "localhost", 9001),
+        ):
+            with (
+                self.subTest(args=args),
+                patch.object(sys, "argv", ["ui", *args]),
+                patch("uvicorn.run") as run,
+                patch("audiobook_generator.server.app.create_app") as create,
+            ):
+                server.main()
+                create.assert_called_once_with(ServerConfig(host=host, port=port))
+                self.assertEqual(run.call_args.kwargs["host"], host)
+                self.assertEqual(run.call_args.kwargs["port"], port)
+
+    @patch.dict(os.environ, {"ETA_TRUST_PROXY_HEADERS": "1", "ETA_HOST": "::1", "ETA_PORT": "9999"})
     @patch.object(sys, "argv", ["ui", "--host", "localhost", "--port", "8123"])
     def test_launch(self):
         with patch("uvicorn.run") as run, patch("audiobook_generator.server.app.create_app") as create:

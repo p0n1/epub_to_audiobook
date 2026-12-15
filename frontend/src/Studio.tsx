@@ -1,7 +1,7 @@
 import { ProviderSetup, type SetupProvider } from "./CredentialsModal";
 import { useI18n } from "./i18n";
 import { remember, restore, reuse } from "./preferences";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { BookOpen, UploadCloud, AudioLines } from "lucide-react";
 import { api, message } from "./api/client";
 import type { Provider, Upload, Book, BookSummary } from "./api/types";
@@ -219,12 +219,16 @@ function Editor({
   }
   const [submitting, setSubmitting] = useState(false);
   const [folder, setFolder] = useState("");
-  const [selection, select] = useState<{ id: string; indices: number[] }>();
+  const [selection, select] = useState<{
+    id: string;
+    indices: number[];
+    table: string | null;
+  }>();
   const [draft, setDraft] = useState({ id, range: "", invalid: false });
   const rangeInvalid = draft.id === id && draft.invalid;
   function chooseChapters(indices: number[], range = "") {
-    if (!id) return;
-    select({ id, indices });
+    if (!id || !table) return;
+    select({ id, indices, table });
     setDraft({ id, range, invalid: false });
   }
   const options = submitted(provider, values);
@@ -243,10 +247,17 @@ function Editor({
     350,
   );
   const info = inspection.data;
-  const indices =
-    selection && selection.id === id
-      ? selection.indices.filter((i) => i <= (info?.total_chapters ?? 0))
-      : (info?.chapters.map((c) => c.idx) ?? []);
+  const table = useMemo(
+    () => info && JSON.stringify([info.total_chapters, info.chapters]),
+    [info],
+  );
+  const manual = selection?.id === id ? selection : undefined;
+  // Latch invalidation even if a later inspection restores the original table.
+  if (manual?.table && table && manual.table !== table) {
+    select({ id: manual.id, indices: [], table: null });
+    setDraft({ id, range: "", invalid: false });
+  }
+  const indices = manual?.indices ?? info?.chapters.map((c) => c.idx) ?? [];
   const request = {
     ...inspect,
     inspection_id: info?.inspection_id,
@@ -458,6 +469,13 @@ function Editor({
                       {t(
                         "Fix or clear the invalid chapter range before starting.",
                         "请先修正或清空无效的章节范围。",
+                      )}
+                    </p>
+                  ) : manual?.table === null ? (
+                    <p role="alert">
+                      {t(
+                        "Parsing changed the chapter list. Please reselect chapters.",
+                        "重新解析后章节列表已更改，请重新选择章节。",
                       )}
                     </p>
                   ) : !indices.length ? (

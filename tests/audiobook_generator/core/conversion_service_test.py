@@ -16,6 +16,7 @@ from audiobook_generator.core.conversion_service import (
 from audiobook_generator.core.cover_image import CoverImage
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.utils.filename_sanitizer import make_safe_filename
+from tests.test_utils import wav_tone
 
 
 class TestConversionService(unittest.TestCase):
@@ -51,7 +52,9 @@ class TestConversionService(unittest.TestCase):
         provider.estimate_cost.side_effect = lambda chars: chars / 1000
         provider.get_break_string.return_value = "<break>"
         provider.get_output_file_extension.return_value = "mp3"
-        provider.text_to_speech.side_effect = lambda text, path, tags: Path(path).write_bytes(text.encode())
+        provider.text_to_speech.side_effect = lambda text, path, tags: Path(path).write_bytes(
+            wav_tone(80, 440 + len(text)).getvalue()
+        )
         return provider
 
     def chapter_path(self, idx, ext=".mp3"):
@@ -106,7 +109,8 @@ class TestConversionService(unittest.TestCase):
         self.assertEqual(result.cover_path, str(self.output / "cover.png"))
         self.assertEqual(Path(result.cover_path).read_bytes(), self.cover.data)
         for idx in (2, 4):
-            self.assertEqual(self.chapter_path(idx).read_text(), self.chapters[idx - 1][1])
+            self.assertEqual(self.chapter_path(idx).read_bytes(),
+                             wav_tone(80, 440 + len(self.chapters[idx - 1][1])).getvalue())
         self.assertFalse(self.chapter_path(1).exists())
         self.assertFalse(self.chapter_path(3).exists())
         self.assertEqual(self.worker_provider.text_to_speech.call_args.args[2],
@@ -144,11 +148,11 @@ class TestConversionService(unittest.TestCase):
         self.config.output_text = True
         self.output.mkdir()
         self.chapter_path(1).touch()
-        self.chapter_path(2).write_bytes(b"existing")
+        self.chapter_path(2).write_bytes(wav_tone(80, 220).getvalue())
 
         def synthesize(text, path, tags):
             self.assertEqual(Path(path).parent.parent, self.output)
-            Path(path).write_bytes(b"audio")
+            Path(path).write_bytes(wav_tone(80, 440).getvalue())
             if tags.idx == 3:
                 raise OSError("export failed")
 
@@ -174,8 +178,8 @@ class TestConversionService(unittest.TestCase):
         self.assertEqual(result.output_files, [
             (1, "First", str(self.chapter_path(1))), (2, "Second", str(self.chapter_path(2))),
         ])
-        self.assertEqual(self.chapter_path(1).read_bytes(), b"audio")
-        self.assertEqual(self.chapter_path(2).read_bytes(), b"existing")
+        self.assertEqual(self.chapter_path(1).read_bytes(), wav_tone(80, 440).getvalue())
+        self.assertEqual(self.chapter_path(2).read_bytes(), wav_tone(80, 220).getvalue())
         self.assertFalse(self.chapter_path(3).exists())
         self.assertFalse(any(path.is_dir() for path in self.output.iterdir()))
         for idx in (1, 2, 3):
@@ -194,7 +198,7 @@ class TestConversionService(unittest.TestCase):
     def test_skipped_chapter_and_failure_emits_partial(self):
         self.config.skip_existing = True
         self.output.mkdir()
-        self.chapter_path(1).write_bytes(b"existing")
+        self.chapter_path(1).write_bytes(wav_tone(80, 220).getvalue())
         self.worker_provider.text_to_speech.side_effect = OSError("export failed")
         events = []
         result = self.service.convert(self.config, chapter_indices=[1, 2], on_event=events.append)
@@ -272,7 +276,7 @@ class TestConversionService(unittest.TestCase):
         self.config.skip_existing = True
         cancel = threading.Event()
         self.output.mkdir()
-        self.chapter_path(2).write_bytes(b"existing audio")
+        self.chapter_path(2).write_bytes(wav_tone(80, 220).getvalue())
         expected_path = str(self.output / "The_Book_chapters_1-2_49a64717.m4b")
         self.config.m4b_bitrate = "96k"
         package.return_value = expected_path
@@ -449,7 +453,7 @@ class TestConversionService(unittest.TestCase):
                 both_running.wait()
                 if tags.idx == 1:
                     self.assertTrue(release_first.wait(timeout=5))
-                Path(path).write_bytes(b"audio")
+                Path(path).write_bytes(wav_tone(80, 440).getvalue())
 
             provider.text_to_speech.side_effect = synthesize
             return provider
@@ -486,7 +490,7 @@ class TestConversionService(unittest.TestCase):
         def synthesize(text, path, tags):
             running.set()
             self.assertTrue(cancel.wait(timeout=5))
-            Path(path).write_bytes(b"audio")
+            Path(path).write_bytes(wav_tone(80, 440).getvalue())
 
         def interrupt(*args, **kwargs):
             self.assertTrue(running.wait(timeout=5))
@@ -544,8 +548,8 @@ class TestConversionService(unittest.TestCase):
         audio = self.output / "0001_Chapter_1_Adventurers.mp3"
         self.assertEqual(result.output_files, [(1, title, str(audio))])
         self.assertEqual(package.call_args.args[0], result.output_files)
-        self.assertEqual(audio.read_text(), "1\n\nText")
-        self.assertEqual(audio.with_suffix(".txt").read_text(), audio.read_text())
+        self.assertEqual(self.worker_provider.text_to_speech.call_args.args[0], "1\n\nText")
+        self.assertEqual(audio.with_suffix(".txt").read_text(), self.worker_provider.text_to_speech.call_args.args[0])
 
     def test_custom_template_uses_display_title_and_original_index(self):
         self.config.filename_template = "{idx:03d} - {title}"
@@ -553,7 +557,7 @@ class TestConversionService(unittest.TestCase):
         result = self.service.convert(self.config, chapter_indices=[3])
         audio = self.output / "003 - Third.mp3"
         self.assertEqual(result.output_files, [(3, "Third", str(audio))])
-        self.assertEqual(audio.with_suffix(".txt").read_text(), audio.read_text())
+        self.assertEqual(audio.with_suffix(".txt").read_text(), self.worker_provider.text_to_speech.call_args.args[0])
 
     def test_full_book_preflight_precedes_selection_side_effects(self):
         self.provider_factory.side_effect = None
@@ -578,7 +582,7 @@ class TestConversionService(unittest.TestCase):
         result = self.service.convert(self.config, chapter_indices=[1])
         self.assertEqual(result.completed_chapters, [1])
         self.assertEqual(old.read_bytes(), b"unrelated")
-        self.assertEqual(self.chapter_path(1).read_text(), self.chapters[0][1])
+        self.assertEqual(self.chapter_path(1).read_bytes(), wav_tone(80, 440 + len(self.chapters[0][1])).getvalue())
 
     def test_provider_defaults_and_runtime_state_are_private(self):
         def factory(config):

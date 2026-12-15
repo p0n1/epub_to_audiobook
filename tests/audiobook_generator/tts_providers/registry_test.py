@@ -17,6 +17,7 @@ from audiobook_generator.tts_providers.base_tts_provider import (
     get_supported_tts_providers,
     get_tts_provider,
 )
+from tests.test_utils import wav_tone
 
 
 class RegistryTests(unittest.TestCase):
@@ -108,7 +109,7 @@ class LifecycleTests(unittest.TestCase):
     def provider(self, config):
         provider = Mock()
         provider.get_break_string.return_value = " "
-        provider.get_output_file_extension.return_value = "mp3"
+        provider.get_output_file_extension.return_value = "wav"
         provider.get_cost_estimate.return_value = CostEstimate("unknown", note="Metered")
         provider.owner = threading.get_ident()
         provider.close.side_effect = lambda: self.assertEqual(provider.owner, threading.get_ident())
@@ -145,7 +146,7 @@ class LifecycleTests(unittest.TestCase):
                         cancel.set()
                     if mode == "error":
                         raise ValueError("failed")
-                    Path(path).write_bytes(b"audio")
+                    Path(path).write_bytes(wav_tone(80, 440).getvalue())
 
                 provider.text_to_speech.side_effect = speak
                 return provider

@@ -678,7 +678,7 @@ class TestMissingAssets(unittest.TestCase):
         self.config = get_azure_config()
         self.config.input_file = str(Path(directory.name) / "book.epub")
 
-    def archive(self, extra="", spine="", chapter=True):
+    def archive(self, extra="", spine="", chapter=True, title="Raw title", body="Spoken.", prefixed=False):
         from zipfile import ZipFile
         with ZipFile(self.config.input_file, "w") as archive:
             archive.writestr("META-INF/container.xml", """
@@ -692,10 +692,21 @@ class TestMissingAssets(unittest.TestCase):
                 <item id="body" href="chapter.xhtml" media-type="application/xhtml+xml"/>
                 </manifest><spine><itemref idref="body"/>{spine}</spine></package>""")
             if chapter:
-                archive.writestr("OEBPS/chapter.xhtml", "<html><head><title>Raw title</title></head>"
-                                 "<body><p>Spoken.</p></body></html>")
+                tag = "x:title" if prefixed else "title"
+                namespace = ' xmlns:x="http://www.w3.org/1999/xhtml"' if prefixed else ""
+                archive.writestr("OEBPS/chapter.xhtml", f"<html><head><{tag}{namespace}>{title}</{tag}></head>"
+                                 f"<body><p>{body}</p></body></html>")
 
     css = '<item id="css" href="pgepub.css" media-type="text/css"/>'
+
+    def test_named_entities_in_fallback_title_and_body(self):
+        encoded = "A&nbsp;B&mdash;&ldquo;Jos&eacute;&rdquo; &amp; C"
+        for prefixed in (False, True):
+            with self.subTest(prefixed=prefixed):
+                self.archive(title=encoded, body="Body " + encoded, prefixed=prefixed)
+                chapter, = EpubBookParser(self.config).get_parsed_chapters(" ")
+                self.assertEqual(chapter.display_title, "A B—“José” & C")
+                self.assertEqual(chapter.text, "Body A B—“José” & C")
 
     def test_missing_stylesheet_and_font_retry_without_changing_archive(self):
         self.archive(self.css + '<item id="font" href="fonts/a%20b.woff2" media-type="font/woff2"/>')

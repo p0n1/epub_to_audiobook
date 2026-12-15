@@ -15,6 +15,8 @@ from audiobook_generator.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     CostEstimate,
 )
+from audiobook_generator.tts_providers.openai_tts_provider import OpenAITTSProvider
+from tests.test_utils import wav_tone
 
 
 class ManifestTests(unittest.TestCase):
@@ -39,7 +41,7 @@ class ManifestTests(unittest.TestCase):
         self.provider.get_cost_estimate.side_effect = lambda n: CostEstimate("estimated", n / 100)
         self.provider.get_output_file_extension.return_value = "mp3"
         self.speak = self.provider.text_to_speech
-        self.speak.side_effect = lambda text, path, tags: Path(path).write_bytes(text.encode())
+        self.speak.side_effect = lambda text, path, tags: Path(path).write_bytes(wav_tone(80, 440).getvalue())
         self.service = ConversionService(lambda _: self.parser, lambda _: self.provider)
 
     def convert(self, **kwargs):
@@ -153,10 +155,86 @@ class ManifestTests(unittest.TestCase):
                 self.convert()
             self.assertEqual(self.snapshot(), before)
 
+    @patch.dict("os.environ", {"OPENAI_API_KEY": "test", "OPENAI_BASE_URL": "https://api.openai.com/v1"})
+    @patch.object(OpenAITTSProvider, "client")
+    def test_openai_bad_response_preserves_audio_and_retries_only_failure(self, client):
+        self.config.tts = "openai"
+        self.config.output_format = "wav"
+        self.config.proxy = None
+        self.service = ConversionService(lambda _: self.parser, OpenAITTSProvider)
+        create = client.audio.speech.create
+        create.return_value.content = wav_tone(800, 440).getvalue()
+        self.assertTrue(self.convert().book_ready)
+        path = self.folder / "0002_B.wav"
+        original = path.read_bytes()
+
+        create.return_value.content = b'{"error":"not audio"}'
+        failed = self.convert(chapter_indices=[2])
+        self.assertEqual(failed.status, "failed")
+        self.assertFalse(failed.book_ready)
+        self.assertFalse(self.manifest()["book_ready"])
+        self.assertEqual(self.manifest()["chapters"]["2"]["status"], "failed")
+        self.assertEqual(path.read_bytes(), original)
+
+        self.config.skip_existing = True
+        create.reset_mock()
+        create.return_value.content = wav_tone(800, 220).getvalue()
+        retry = self.convert()
+        self.assertEqual(retry.skipped_chapters, [1, 3])
+        self.assertEqual(retry.completed_chapters, [2])
+        self.assertTrue(retry.book_ready)
+        self.assertNotEqual(path.read_bytes(), original)
+        create.assert_called_once()
+
+    def test_matching_old_hash_does_not_certify_corrupt_audio(self):
+        self.convert()
+        data = self.manifest()
+        record = data["chapters"]["1"]
+        record.pop("audio_validated")
+        bad = b'{"error":"not audio"}'
+        (self.folder / record["filename"]).write_bytes(bad)
+        record.update(audio_sha256=hashlib.sha256(bad).hexdigest(), size_bytes=len(bad))
+        self.path.write_text(json.dumps(data))
+        self.config.skip_existing = True
+        result = self.convert()
+        self.assertEqual(result.completed_chapters, [1])
+        self.assertTrue(result.book_ready)
+
+    def test_custom_provider_cannot_publish_empty_wav_stream(self):
+        self.convert()
+        path = self.folder / "0001_A.mp3"
+        original = path.read_bytes()
+        self.speak.side_effect = lambda text, path, tags: Path(path).write_bytes(wav_tone(0, 440).getvalue())
+        result = self.convert(chapter_indices=[1])
+        self.assertEqual(result.status, "failed")
+        self.assertFalse(result.book_ready)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_cancel_legacy_validation_before_publication(self):
+        self.folder.mkdir()
+        audio = self.folder / "0001_A.mp3"
+        original = wav_tone(80, 440).getvalue()
+        audio.write_bytes(original)
+        self.config.skip_existing = True
+        for phase, outcomes in (("planning", [InterruptedError]), ("locked", [None, InterruptedError])):
+            with self.subTest(phase=phase), patch(
+                "audiobook_generator.core.job_manifest.validate_playable_audio", side_effect=outcomes,
+            ) as validate:
+                events = []
+                result = self.convert(on_event=events.append)
+                self.assertEqual(validate.call_count, len(outcomes))
+                self.assertTrue(result.cancelled)
+                self.assertEqual(result.status, "cancelled")
+                self.assertEqual([e.event_type for e in events], ["cancelled"])
+                self.assertIsNone(result.manifest_path)
+                self.assertFalse(self.path.exists())
+                self.assertEqual(audio.read_bytes(), original)
+                self.speak.assert_not_called()
+
     def test_legacy_audio_is_never_certified(self):
         self.folder.mkdir()
-        (self.folder / "0001_A.mp3").write_bytes(b"old")
-        (self.folder / "0002_B.mp3").touch()
+        (self.folder / "0001_A.mp3").write_bytes(wav_tone(80, 440).getvalue())
+        (self.folder / "0002_B.mp3").write_bytes(b"garbage")
         self.config.skip_existing = True
         with self.assertLogs("audiobook_generator.core.job_manifest", "WARNING") as logs:
             result = self.convert()
@@ -341,7 +419,7 @@ class ManifestTests(unittest.TestCase):
         def fail_first(text, path, tags):
             if tags.idx == 1:
                 raise OSError("failure")
-            Path(path).write_bytes(b"ok")
+            Path(path).write_bytes(wav_tone(80, 440).getvalue())
 
         self.speak.side_effect = fail_first
         self.assertEqual(self.convert().status, "partial")

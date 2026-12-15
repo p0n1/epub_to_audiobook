@@ -60,8 +60,19 @@ class TestAudioIO(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), b"old")
         self.assertEqual(list(self.root.iterdir()), [self.output])
 
-    def test_raw_formats_are_never_decoded(self):
-        for fmt in ("alaw", "mulaw", "g722", "pcm", "amr", "silk"):
+    def test_amr_requires_a_decodable_frame(self):
+        path = self.output.with_suffix(".amr")
+        header = b"#!AMR-WB\n"
+        for payload in (b'{"error":"not audio"}', header):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                path.write_bytes(payload)
+                audio_io.validate_playable_audio(path)
+        # AMR-WB mode 0, good quality, 132 speech bits padded to 17 bytes.
+        path.write_bytes(header + b"\x04" + bytes(17))
+        audio_io.validate_playable_audio(path)
+
+    def test_headerless_formats_are_never_decoded(self):
+        for fmt in ("alaw", "mulaw", "g722", "pcm", "silk"):
             with self.subTest(fmt=fmt), patch.object(subprocess, "Popen") as spawn:
                 audio_io.merge_audio_segments([io.BytesIO(b"ab"), io.BytesIO(b"cd")], self.output,
                                               fmt, ["a", "b"], force_decode_merge=True)

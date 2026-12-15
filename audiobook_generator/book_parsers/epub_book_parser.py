@@ -275,9 +275,10 @@ class EpubBookParser(BaseBookParser):
             # EbookLib rebuilds the head and usually discards the original title.
             title = doc.title
             if doc.item.content:
-                original = BeautifulSoup(doc.item.content, "lxml-xml")
-                if original.title:
-                    title = original.title.get_text()
+                original = BeautifulSoup(doc.item.content, "html.parser")
+                title_node = original.find(re.compile(r"^(?:[^:]+:)?title$"))
+                if title_node:
+                    title = title_node.get_text()
                 original.decompose()
             title = _label(title)
             if (_effective(title) and title.casefold() not in _GENERIC_TITLES

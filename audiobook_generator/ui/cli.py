@@ -1,4 +1,5 @@
 import argparse
+import os
 import sys
 
 from audiobook_generator.config.ui_config import UiConfig
@@ -6,8 +7,8 @@ from audiobook_generator.config.ui_config import UiConfig
 
 def handle_args():
     parser = argparse.ArgumentParser(description="Start the EPUB to Audiobook Web UI")
-    parser.add_argument("--host", default="127.0.0.1", help="Host address")
-    parser.add_argument("--port", default=7860, type=int, help="Port number")
+    parser.add_argument("--host", default=os.getenv("ETA_HOST", "127.0.0.1"), help="Host address")
+    parser.add_argument("--port", default=os.getenv("ETA_PORT", "7860"), type=int, help="Port number")
 
     ui_args = parser.parse_args()
     return UiConfig(ui_args)

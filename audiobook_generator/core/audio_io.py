@@ -77,6 +77,26 @@ def run_ffmpeg(command: Sequence[str], cancel_event: Event | None = None,
     return _run(command, cancel_event, FFMPEG_TIMEOUT if timeout is None else timeout)
 
 
+def validate_playable_audio(file_path, cancel_event=None, timeout=60.0, *, output_format=None):
+    """Require one decoded frame. Headerless streams only support structural checks."""
+    check_cancelled(cancel_event)
+    path = Path(file_path).absolute()
+    fmt = output_format or path.suffix[1:].lower()
+    # AMR is passed through by the merger but has framed audio that FFmpeg can decode.
+    if fmt in RAW_FORMATS and fmt != "amr":
+        _validate_pcm_size(path.stat().st_size, 1, 2 if fmt == "pcm" else 1)
+        return
+    command = FFMPEG + [
+        "-format_whitelist", "amr" if fmt == "amr" else "wav,mp3,ogg,flac,aac,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm",
+        "-i", str(path), "-map", "0:a:0", "-frames:a", "1", "-abort_on", "empty_output",
+        "-f", "null", "-",
+    ]
+    try:
+        run_ffmpeg(command, cancel_event, timeout)
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(f"No decodable audio in {path.name}") from exc
+
+
 def probe_audio_stream(file_path: str, cancel_event: Event | None = None, timeout: float = 60.0) -> dict:
     """Read stream compatibility fields and container duration (which may include padding)."""
     command = [
@@ -294,7 +314,9 @@ def merge_audio_segments(audio_segments, output_file, output_format, chunk_ids,
             if not size or (output_format == "pcm" and size % 2):
                 raise ValueError(f"Empty or incomplete audio chunk {index}")
             files.append(str(path))
-        if not direct:
+        if direct:
+            validate_playable_audio(staged, cancel_event, output_format=output_format)
+        else:
             try:
                 _merge_containers(files, staged, output_format, force_decode_merge, cancel_event)
             except subprocess.CalledProcessError as exc:

@@ -17,7 +17,11 @@ from audiobook_generator.book_parsers.base_book_parser import (
     get_book_parser,
 )
 from audiobook_generator.config.general_config import GeneralConfig
-from audiobook_generator.core.audio_io import FORMATS, RAW_FORMATS
+from audiobook_generator.core.audio_io import (
+    FORMATS,
+    RAW_FORMATS,
+    validate_playable_audio,
+)
 from audiobook_generator.core.audio_packager import package_m4b
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.cover_image import CoverImage
@@ -159,6 +163,7 @@ def _process_chapter(
             raise InterruptedError("Conversion cancelled")
         if os.path.islink(staged_file) or not os.path.isfile(staged_file) or not os.path.getsize(staged_file):
             raise ValueError("Provider produced missing or empty audio")
+        validate_playable_audio(staged_file, cancel_event)
         os.replace(staged_file, output_file)
     return "chapter_completed", output_file
 
@@ -263,7 +268,7 @@ class ConversionService:
             return self._inspect(parser.get_book_title(), parser.get_book_author(), parser.get_book_cover(),
                                  provider, chapters, range(1, len(chapters) + 1))
 
-    def plan(self, config, chapter_indices=None, *, run_id: str | None = None):
+    def plan(self, config, chapter_indices=None, *, run_id: str | None = None, cancel_event=None):
         """Read-only snapshot shared by quotes and conversion."""
         config = copy(config) if isinstance(config, GeneralConfig) else GeneralConfig(config)
         hashes = input_hashes(config)
@@ -279,7 +284,8 @@ class ConversionService:
             prepare = getattr(provider, "prepare_worker_config", None)
             if prepare is not None:
                 prepare(worker_template)
-            job = JobManifest(worker_template, hashes, chapters, planned, indices, run_id=run_id)
+            job = JobManifest(worker_template, hashes, chapters, planned, indices,
+                              run_id=run_id, cancel_event=cancel_event)
             inspection = self._inspect(title, author, parser.get_book_cover(), provider, chapters,
                                        indices, job.skips)
 
@@ -300,9 +306,18 @@ class ConversionService:
         if cancel_event is None:
             cancel_event = threading.Event()
 
-        config, chapters, planned, m4b_filename, worker_template, job, inspection = self.plan(
-            config, chapter_indices, run_id=run_id,
-        )
+        try:
+            config, chapters, planned, m4b_filename, worker_template, job, inspection = self.plan(
+                config, chapter_indices, run_id=run_id, cancel_event=cancel_event,
+            )
+        except InterruptedError:
+            if on_event is not None:
+                on_event(ConversionEvent("cancelled"))
+            return ConversionResult(
+                output_folder=os.fspath(config.output_folder), book_title="", book_author="", total_chapters=0,
+                completed_chapters=[], skipped_chapters=[], failed_chapters=[], output_files=[],
+                cancelled=True, status="cancelled",
+            )
         indices = job.indices
         if on_plan is not None:
             on_plan(job, inspection)
@@ -473,6 +488,9 @@ class ConversionService:
                     result.status = "cancelled"
                 elif result.failed_chapters:
                     result.status = "partial" if result.completed_chapters or result.skipped_chapters else "failed"
+        except InterruptedError:
+            result.cancelled = True
+            result.status = "cancelled"
         except Exception as exc:
             result.status = "failed"
             result.error = str(exc) or type(exc).__name__

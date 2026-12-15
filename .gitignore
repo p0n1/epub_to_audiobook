@@ -50,3 +50,4 @@ logs/
 frontend/node_modules/
 frontend/dist/
 audiobook_generator/server/static/
+.eta_server/

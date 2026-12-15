@@ -26,5 +26,12 @@ services:
     ports:
       - "127.0.0.1:7860:7860"
     volumes:
-      - ./:/app
+      # Before first run, create ./audiobook_output and grant write access to UID 1000 or the UID set by `user:`.
+      - ./audiobook_output:/app/audiobook_output
+      # Named volume initializes as UID 1000. For a custom `user:` (e.g. NAS 99:100) or migrating an existing
+      # ./.eta_server directory, replace this with a writable host path outside the repository.
+      - eta_data:/app/.eta_server
     command: 'python3 /app_src/main_ui.py --host 0.0.0.0 --port 7860'
+
+volumes:
+  eta_data:

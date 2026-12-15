@@ -989,6 +989,47 @@ function inspectBook() {
   return vi.spyOn(api, "quote").mockResolvedValue(quote);
 }
 
+it("requires reselection when parsing shifts A/B/C to B/C", async () => {
+  history.replaceState(null, "", "/books/b");
+  inspectBook();
+  const table = (titles: string[], inspection_id: string) => ({
+    ...book,
+    ...quote,
+    inspection_id,
+    total_chapters: titles.length,
+    chapters: titles.map((title, i) => ({ ...chapters[i], title })),
+  });
+  vi.mocked(api.inspect)
+    .mockResolvedValueOnce(table(["A", "B", "C"], "before"))
+    .mockResolvedValueOnce(table(["B", "C"], "after"));
+  const post = vi.spyOn(api, "create").mockResolvedValue(job);
+  render(<App />);
+  const range = await screen.findByLabelText("Chapter range");
+  fireEvent.change(range, { target: { value: "2" } });
+  await click("Apply range");
+  expect(screen.getByLabelText("2")).toBeChecked();
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  fireEvent.click(screen.getByText("Text & pronunciation"));
+  fireEvent.change(screen.getByLabelText(/Footnotes/), {
+    target: { value: "inline" },
+  });
+  await screen.findByText(/Please reselect chapters/);
+  expect(screen.getByLabelText("Chapter range")).toHaveValue("");
+  expect(screen.getByLabelText("1")).not.toBeChecked();
+  expect(screen.getByLabelText("2")).not.toBeChecked();
+  expect(screen.queryByText("Create audiobook")).toBeNull();
+  fireEvent.submit(screen.getByLabelText("1").closest("form")!);
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText("1"));
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  await click("Create audiobook");
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  expect(post.mock.calls[0][0]).toMatchObject({
+    inspection_id: "after",
+    chapter_indices: [1],
+  });
+});
+
 it("blocks stale submissions and discards consent after every rejected range", async () => {
   history.replaceState(null, "", "/books/b");
   inspectBook();

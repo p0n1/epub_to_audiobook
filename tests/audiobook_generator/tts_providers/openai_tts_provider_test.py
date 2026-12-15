@@ -29,6 +29,8 @@ class TestOpenAiTtsProvider(unittest.TestCase):
         tts_provider = get_tts_provider(config)
         self.assertIsInstance(tts_provider, OpenAITTSProvider)
         self.assertEqual(tts_provider.estimate_cost(1000000), 15)
+        config.model_name = "tts-1-hd"
+        self.assertEqual(get_tts_provider(config).get_cost_estimate(1000000).amount, 30)
 
     @patch.dict('os.environ', {'OPENAI_API_KEY': 'fake_key'}, clear=True)
     def test_default_args(self):
@@ -131,8 +133,8 @@ class TestOpenAiTtsProvider(unittest.TestCase):
 
     def test_custom_and_dated_models_accept_instructions_with_appropriate_pricing(self):
         for base_url, model, is_free, cost in (
-            ("https://api.openai.com/v1/", "gpt-4o-mini-tts-2025-12-15", False, 3.0),
-            ("https://API。OPENAI。COM.:443/v1", "gpt-4o-mini-tts", False, 3.0),
+            ("https://api.openai.com/v1/", "gpt-4o-mini-tts-2025-12-15", False, None),
+            ("https://API。OPENAI。COM.:443/v1", "gpt-4o-mini-tts", False, None),
             ("http://kokoro.invalid/v1", "kokoro", False, None),
             ("https://api.openai.com.example/v1", "tts-1", False, None),
         ):
@@ -148,6 +150,10 @@ class TestOpenAiTtsProvider(unittest.TestCase):
                 config.instructions = "Speak softly."
                 provider = OpenAITTSProvider(config)
                 self.assertEqual(provider.get_cost_estimate(100).kind, "unknown" if cost is None else "estimated")
+                if model.startswith("gpt-4o-mini-tts"):
+                    note = provider.get_cost_estimate(100).note
+                    self.assertIn("input text tokens", note)
+                    self.assertIn("output audio tokens", note)
                 self.assertIs(provider.is_free(), is_free)
                 self.assertEqual(provider.estimate_cost(1000000), cost)
                 create = client.return_value.audio.speech.create

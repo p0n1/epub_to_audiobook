@@ -43,10 +43,10 @@ class TestAudiobookGenerator(unittest.TestCase):
             provider = get_provider.return_value
             provider.get_output_file_extension.return_value = "mp3"
 
-            output_file.write_bytes(b"existing audio")
+            output_file.write_bytes(wav_tone(80, 220).getvalue())
             self.assertTrue(self.generator.process_chapter(*chapter))
             provider.text_to_speech.assert_not_called()
-            self.assertEqual(output_file.read_bytes(), b"existing audio")
+            self.assertEqual(output_file.read_bytes(), wav_tone(80, 220).getvalue())
 
             output_file.unlink()
 
@@ -60,9 +60,9 @@ class TestAudiobookGenerator(unittest.TestCase):
             self.assert_failed_manifest_only()
 
             output_file.touch()
-            provider.text_to_speech.side_effect = lambda text, path, tags: Path(path).write_bytes(b"complete")
+            provider.text_to_speech.side_effect = lambda text, path, tags: Path(path).write_bytes(wav_tone(80, 440).getvalue())
             self.assertTrue(self.generator.process_chapter(*chapter))
-            self.assertEqual(output_file.read_bytes(), b"complete")
+            self.assertEqual(output_file.read_bytes(), wav_tone(80, 440).getvalue())
             self.assertEqual(provider.text_to_speech.call_count, 2)
 
     def test_confirmation_depends_on_provider_and_prompt_options(self):
@@ -88,7 +88,7 @@ class TestAudiobookGenerator(unittest.TestCase):
                 provider.estimate_cost.return_value = 0.0
                 provider.get_output_file_extension.return_value = "mp3"
                 provider.text_to_speech.side_effect = (
-                    lambda text, path, tags: Path(path).write_bytes(b"audio")
+                    lambda text, path, tags: Path(path).write_bytes(wav_tone(80, 440).getvalue())
                 )
                 self.config.no_prompt = no_prompt
                 self.config.preview = preview
@@ -146,7 +146,7 @@ class TestAudiobookGenerator(unittest.TestCase):
         provider.is_free.return_value = is_free
         provider.estimate_cost.return_value = 0.0
         provider.get_output_file_extension.return_value = "mp3"
-        provider.text_to_speech.side_effect = lambda text, path, tags: Path(path).write_bytes(b"audio")
+        provider.text_to_speech.side_effect = lambda text, path, tags: Path(path).write_bytes(wav_tone(80, 440).getvalue())
         return factory
 
     def test_all_failed_returns_one(self):
@@ -169,7 +169,7 @@ class TestAudiobookGenerator(unittest.TestCase):
         with self.assertLogs(generator.__name__, level="ERROR"):
             self.assertEqual(self.generator.run(), 2)
         output, = Path(self.output_folder).glob("*.mp3")
-        self.assertEqual(output.read_bytes(), b"audio")
+        self.assertEqual(output.read_bytes(), wav_tone(80, 440).getvalue())
 
     def test_cancel_event_returns_130(self):
         factory = self.mock_conversion_dependencies()

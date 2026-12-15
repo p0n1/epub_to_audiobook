@@ -229,8 +229,8 @@ class JobManager:
                 path.mkdir(mode=0o700, exist_ok=True)
             self.db = db.Database(self.root / "jobs.db")
             self.stack.callback(self.db.close)
-            self.prune_uploads()
             self.resume_deletions()
+            self.prune_uploads()
             with self.db.read() as conn:
                 stale = [
                     r[0]
@@ -845,7 +845,7 @@ class JobManager:
                 self.readers[oid] -= 1
 
     def prune_uploads(self):
-        """Lifespan maintenance. Only unlink known private files with no output references."""
+        """Lifespan maintenance. Only unlink known private files with no live output references."""
         cutoff = time.time() - 86400
         self.db.execute("DELETE FROM inspections WHERE created_at<?", (cutoff,))
         for staging in (self.root / "staging").iterdir():
@@ -867,7 +867,10 @@ class JobManager:
                 r[0]
                 for r in conn.execute(
                     """SELECT book_id FROM books WHERE created_at<?
-                AND book_id NOT IN (SELECT book_id FROM outputs)
+                AND NOT EXISTS (
+                    SELECT 1 FROM outputs LEFT JOIN jobs USING(output_id)
+                    WHERE outputs.book_id=books.book_id AND (outputs.deleted=0 OR jobs.deleted=0)
+                )
                 AND book_id NOT IN (SELECT book_id FROM inspections)""",
                     (cutoff,),
                 )
@@ -884,7 +887,12 @@ class JobManager:
                 for p in folder.iterdir():
                     p.unlink()
                 folder.rmdir()
-            self.db.execute("DELETE FROM books WHERE book_id=?", (bid,))
+            # Deleted output history still references the book metadata.
+            self.db.execute(
+                """DELETE FROM books WHERE book_id=? AND NOT EXISTS
+                (SELECT 1 FROM outputs WHERE outputs.book_id=books.book_id)""",
+                (bid,),
+            )
 
     def resume_deletions(self):
         with self.db.read() as conn:
@@ -947,6 +955,10 @@ class JobManager:
                     raise Problem(409, "unsafe_deletion") from None
 
             def tombstone(conn):
+                if delete_files:
+                    conn.execute(
+                        "UPDATE outputs SET canonical=NULL WHERE output_id=?", (oid,)
+                    )
                 conn.execute(
                     "UPDATE jobs SET deleted=1,config=NULL,plan=NULL WHERE job_id=?",
                     (jid,),

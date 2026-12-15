@@ -147,10 +147,6 @@ def get_price(model):
         return 0.015
     elif model == "tts-1-hd": # $30 per 1 mil chars
         return 0.03
-    elif _is_mini_tts_model(model):
-        # Rough character-based estimate. Actual cost depends on token usage,
-        # including generated audio, and varies by language and speech duration.
-        return 0.003
     else:
         logger.warning(f"OpenAI: Unsupported model name: {model}, unable to retrieve the price")
         return 0.0
@@ -280,11 +276,13 @@ class OpenAITTSProvider(BaseTTSProvider):
         if not self.endpoint.official:
             return CostEstimate("unknown", note="Check pricing with the configured endpoint operator.")
         model = self.config.model_name
+        if _is_mini_tts_model(model):
+            return CostEstimate("unknown", note="gpt-4o-mini-tts bills by input text tokens and output audio tokens. "
+                                                "Character count alone cannot predict the cost.")
         price = get_price(model)
         if not price:
             return CostEstimate("unknown", note=f"No price available for {model}.")
-        note = "Rough estimate. Actual cost depends on audio tokens." if _is_mini_tts_model(model) else ""
-        return CostEstimate("estimated", math.ceil(total_chars / 1000) * price, note)
+        return CostEstimate("estimated", math.ceil(total_chars / 1000) * price)
 
     def estimate_cost(self, total_chars):
         return self.get_cost_estimate(total_chars).amount

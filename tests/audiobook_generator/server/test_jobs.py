@@ -314,6 +314,101 @@ class ApiEnrichmentTests(Base):
 
 
 class JobTests(Base):
+    def test_remote_preset_requires_cost_acknowledgement(self):
+        from audiobook_generator.server.providers import endpoint
+
+        self.upload()
+        self.config.provider_factory_path = None
+        self.config.openai_endpoints["remote"] = dict(
+            url="https://tts.example.org/v1", preset="kokoro", allow_private=True
+        )
+        self.assertFalse(endpoint(self.config, "remote").local_preset)
+        tts = dict(id="openai", options=dict(endpoint_id="remote"))
+        quote = self.client.post(self.book + "/quote", json=dict(tts=tts))
+        self.assertEqual(quote.status_code, 200, quote.text)
+        self.assertEqual(quote.json()["cost_estimate"]["kind"], "unknown")
+        error = self.submit(dict(book_id=self.bid, tts=tts), expected=409)
+        self.assertEqual(error["error"]["code"], "cost_acknowledgement_required")
+
+    def test_release_folder_and_prune_only_deleted_upload(self):
+        self.upload()
+        manager = self.app.state.manager
+        source = self.root / "books" / self.bid / "source.epub"
+        self.client.post(self.book + "/inspect", json={}).raise_for_status()
+        first = self.submit(dict(book_id=self.bid, output_subdir="reuse"))
+        url = first["detail_url"]
+        self.wait(url)
+        self.assertEqual(self.client.delete(url + "?delete_files=true").status_code, 204)
+        self.upload()
+        other = self.root / "books" / self.bid / "source.epub"
+        second = self.submit(dict(book_id=self.bid, output_subdir="reuse"), key="two")
+        self.wait(second["detail_url"])
+        manager.db.execute("UPDATE books SET created_at=0")
+        manager.prune_uploads()
+        self.assertTrue(source.exists())  # A recent inspection keeps the upload.
+        manager.db.execute("UPDATE inspections SET created_at=0")
+        manager.prune_uploads()
+        self.assertFalse(source.exists())
+        self.assertTrue(other.exists())
+        self.assertEqual(self.client.get(url).status_code, 410)
+        retry = self.submit({}, url=second["detail_url"] + "/retry")
+        self.wait(retry["detail_url"])
+        manager.prune_uploads()
+        self.assertTrue(other.exists())
+
+    def test_restart_releases_legacy_and_interrupted_deletions(self):
+        from audiobook_generator.server.job_manager import JobManager
+
+        self.upload()
+        manager = self.app.state.manager
+        first = self.submit(dict(book_id=self.bid, output_subdir="legacy"))
+        self.wait(first["detail_url"])
+        self.assertEqual(
+            self.client.delete(first["detail_url"] + "?delete_files=true").status_code, 204
+        )
+        manager.db.execute("UPDATE outputs SET canonical='legacy'")
+        pending = self.submit(dict(book_id=self.bid, output_subdir="pending"), key="two")
+        self.wait(pending["detail_url"])
+        folder = self.config.output_root / "pending"
+        source = self.root / "books" / self.bid / "source.epub"
+        # Fail the first unlink after the deletion intent has been committed.
+        with patch.object(Path, "unlink", side_effect=OSError("interrupted")):
+            response = self.client.delete(pending["detail_url"] + "?delete_files=true")
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue((folder / ".eta_manifest.json").exists())
+        with manager.db.read() as conn:
+            row = conn.execute("SELECT deleted, canonical FROM outputs WHERE folder='pending'").fetchone()
+            self.assertEqual(tuple(row), (1, "pending"))
+        conflict = self.submit(dict(book_id=self.bid, output_subdir="PENDING"), key="three", expected=409)
+        self.assertEqual(conflict["error"]["code"], "output_conflict")
+        manager.db.execute("UPDATE books SET created_at=0")
+        manager.db.execute("UPDATE inspections SET created_at=0")
+        manager.prune_uploads()
+        self.assertTrue(source.exists())
+        self.client.__exit__(None, None, None)
+        manager = JobManager(self.config)
+        with patch.object(manager, "remove_output", side_effect=OSError("still blocked")):
+            manager.start()
+        try:
+            # Startup migration must release only the completed legacy deletion.
+            with manager.db.read() as conn:
+                self.assertEqual(
+                    [r[0] for r in conn.execute("SELECT canonical FROM outputs WHERE canonical IS NOT NULL")],
+                    ["pending"],
+                )
+            self.assertTrue(source.exists())
+            manager.resume_deletions()
+            self.assertFalse(folder.exists())
+            manager.prune_uploads()
+            self.assertFalse(source.exists())
+            with manager.db.read() as conn:
+                for job in (first, pending):
+                    self.assertTrue(db.job(conn, job["job_id"], include_deleted=True)["deleted"])
+                self.assertEqual(conn.execute("SELECT count(canonical) FROM outputs").fetchone()[0], 0)
+                self.assertFalse(conn.execute("PRAGMA foreign_key_check").fetchall())
+        finally:
+            manager.close()
+
     def test_inspect_and_convert(self):
         self.upload()
         response = self.client.post(self.book + "/inspect", json={})

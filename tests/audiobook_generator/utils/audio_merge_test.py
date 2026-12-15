@@ -27,10 +27,19 @@ class TestAudioMerge(unittest.TestCase):
                 with self.subTest(force_decode=force_decode):
                     output = Path(directory) / "output.wav"
                     segment = wav_tone(800, 440)
-                    with patch("audiobook_generator.core.audio_io.run_ffmpeg") as ffmpeg:
+                    with patch("audiobook_generator.core.audio_io._merge_containers") as merge:
                         merge_audio_segments([segment], output, "wav", ["one"], force_decode)
-                    ffmpeg.assert_not_called()
+                    merge.assert_not_called()
                     self.assertEqual(output.read_bytes(), segment.getvalue())
+
+    def test_invalid_single_response_preserves_existing_audio(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output.mp3"
+            original = wav_tone(800, 440).getvalue()
+            output.write_bytes(original)
+            with self.assertRaisesRegex(ValueError, "No decodable audio"):
+                merge_audio_segments([io.BytesIO(b'{"error":"not audio"}')], output, "mp3", ["one"], False)
+            self.assertEqual(output.read_bytes(), original)
 
     def test_save_segment_tmp_sanitizes_long_prefix(self):
         segment = wav_tone(800, 440)

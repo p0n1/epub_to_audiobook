@@ -12,6 +12,7 @@ from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.audiobook_generator import _ext_for_mime
 from audiobook_generator.core.cover_image import CoverImage
 from audiobook_generator.utils.utils import set_audio_tags
+from tests.test_utils import wav_tone
 
 
 class TestExtForMime(unittest.TestCase):
@@ -130,7 +131,7 @@ class TestAudiobookGeneratorCoverSaving(unittest.TestCase):
         mock_tts.get_break_string.return_value = ' '
         mock_tts.estimate_cost.return_value = 0.0
         mock_tts.get_output_file_extension.return_value = 'mp3'
-        mock_tts.text_to_speech.side_effect = lambda text, path, tags: Path(path).write_bytes(b"audio")
+        mock_tts.text_to_speech.side_effect = lambda text, path, tags: Path(path).write_bytes(wav_tone(80, 440).getvalue())
 
         with (
             patch('audiobook_generator.core.audiobook_generator.get_book_parser', return_value=mock_parser),

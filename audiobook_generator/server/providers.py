@@ -282,20 +282,33 @@ def profile(config, identifier):
     return config.openai_endpoints[identifier]
 
 
+PRIVATE_NETWORKS = tuple(
+    ipaddress.ip_network(cidr)
+    for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+)
+
+
 def endpoint(config, identifier):
     from audiobook_generator.tts_providers.openai_tts_provider import Endpoint
 
     item = profile(config, identifier)
     official = identifier == "official"
     key = _profile_key(config, identifier)
-    local = (
-        httpx.URL(item["url"]).host in ("localhost", "127.0.0.1", "::1", "kokoro")
-        or item.get("allow_private") is True
-    )
+    host = httpx.URL(item["url"]).host
+    preset = item.get("preset")
+    # Network permissions do not establish the endpoint's billing policy.
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        local = host in ("localhost", preset)
+    else:
+        local = address.is_loopback or any(
+            address in network for network in PRIVATE_NETWORKS
+        )
     return Endpoint(
         item["url"],
         official,
-        bool(local and item.get("preset")),
+        bool(local and preset),
         key if item.get("key_env") else "not-needed",
         key,
     )

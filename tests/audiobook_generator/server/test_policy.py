@@ -21,6 +21,7 @@ from audiobook_generator.server.providers import (
     ProfileTransport,
     build_general_config,
     choices,
+    endpoint,
     fields,
     installed_models,
 )
@@ -151,6 +152,25 @@ class PolicyTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 ServerConfig(openai_endpoints={"local": value})
+
+    def test_local_billing_requires_a_local_preset_host(self):
+        for host, local in (
+            ("localhost", True),
+            ("127.0.0.1", True),
+            ("[::1]", True),
+            ("10.2.3.4", True),
+            ("172.31.0.1", True),
+            ("192.168.1.2", True),
+            ("kokoro", True),
+            ("localai", False),
+            ("172.32.0.1", False),
+            ("tts.example.org", False),
+        ):
+            with self.subTest(host=host):
+                self.config.openai_endpoints["test"] = dict(
+                    url=f"http://{host}/v1", preset="kokoro", allow_private=True
+                )
+                self.assertEqual(endpoint(self.config, "test").local_preset, local)
 
     def test_destination_policy(self):
         with ProfileTransport({"url": "https://example.org/v1"}) as transport:

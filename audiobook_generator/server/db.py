@@ -17,6 +17,7 @@ INSERT OR IGNORE INTO schema_version VALUES(1);
 CREATE TABLE IF NOT EXISTS books(book_id TEXT PRIMARY KEY,sha256 TEXT,size_bytes INTEGER,metadata TEXT,created_at REAL);
 CREATE TABLE IF NOT EXISTS inspections(inspection_id TEXT PRIMARY KEY,book_id TEXT REFERENCES books,identity TEXT,created_at REAL);
 CREATE TABLE IF NOT EXISTS outputs(output_id TEXT PRIMARY KEY,book_id TEXT REFERENCES books,folder TEXT,canonical TEXT UNIQUE,nonce TEXT,manifest TEXT,deleted INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS output_books ON outputs(book_id);
 CREATE TABLE IF NOT EXISTS jobs(
  job_id TEXT PRIMARY KEY,output_id TEXT REFERENCES outputs,parent_job_id TEXT REFERENCES jobs,
  config TEXT,selection TEXT,plan TEXT,workers INTEGER,run_id TEXT UNIQUE,status TEXT,
@@ -62,6 +63,13 @@ class Database:
                     != 1
                 ):
                     raise RuntimeError("Unsupported schema")
+                # Older databases kept the unique name after completed deletions.
+                # A live job means removal is still pending recovery.
+                conn.execute(
+                    """UPDATE outputs SET canonical=NULL
+                    WHERE deleted=1 AND canonical IS NOT NULL AND NOT EXISTS
+                    (SELECT 1 FROM jobs WHERE jobs.output_id=outputs.output_id AND deleted=0)"""
+                )
                 conn.commit()
                 self.ready.set_result(None)
                 while command := self.commands.get():
