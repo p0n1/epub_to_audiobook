@@ -401,8 +401,55 @@ class HttpPolicyTests(unittest.TestCase):
             "/api/unmatched",
             "/.eta_server/jobs.db",
             "/docs",
+            "/redoc",
+            "/openapi.json",
         ):
             self.assertEqual(c.get(url).status_code, 404)
+
+    def test_validation_fields(self):
+        c = self.setup_client(auth_token="secret")
+        c.headers["Authorization"] = "Bearer secret"
+
+        def check(response, field):
+            self.assertEqual(response.status_code, 422)
+            self.assertNotIn("CANARY", response.text)
+            error = response.json()["error"]
+            self.assertEqual(error["code"], "invalid_request")
+            self.assertEqual(error["field"], field)
+
+        check(c.post("/api/jobs", json={"book_id": "b"}), "idempotency-key")
+        c.headers["Idempotency-Key"] = "test"
+        for body, field in (
+            ({"worker_count": "CANARY"}, "worker_count"),
+            ({"chapter_indices": ["CANARY"]}, "chapter_indices"),
+            ({"output_subdir": "CANARY" * 20}, "output_subdir"),
+            ({"output": {"m4b_bitrate": "CANARY"}}, "m4b_bitrate"),
+            ({"CANARY_key": "CANARY"}, None),
+            ({"provider": "CANARY"}, None),
+            ({"parse": {"CANARY_key": 1}}, None),
+            ({"tts": {"options": {"worker_count": ["CANARY"]}}}, None),
+        ):
+            with self.subTest(field=field, body=body):
+                check(c.post("/api/jobs", json={"book_id": "b", **body}), field)
+        check(
+            c.post(
+                "/api/jobs",
+                content=b'{"CANARY":',
+                headers={"Content-Type": "application/json"},
+            ),
+            None,
+        )
+        check(
+            c.put(
+                "/api/settings/credentials",
+                json={"provider": "CANARY", "values": {"key": "CANARY"}},
+            ),
+            "provider",
+        )
+        with patch.object(
+            self.app.state.manager, "list_jobs", side_effect=ValueError("CANARY")
+        ):
+            check(c.get("/api/jobs"), None)
 
     def test_bearer(self):
         c = self.setup_client(auth_token="secret")

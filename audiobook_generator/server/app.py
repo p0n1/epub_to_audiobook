@@ -26,6 +26,32 @@ from .storage import open_verified_file, receive_upload
 DEFAULT_INSPECTION = m.InspectRequest()
 DEFAULT_RETRY = m.RetryJobRequest()
 
+BODY_FIELDS = (
+    m.LoginRequest.model_fields.keys()
+    | m.UpdateCredentialsRequest.model_fields.keys()
+    | m.CreateJobRequest.model_fields.keys()
+    | m.RetryJobRequest.model_fields.keys()
+)
+NESTED_MODELS = {"parse": m.ParseOptions, "tts": m.TTS, "output": m.OutputOptions}
+
+
+def validation_field(exc: RequestValidationError) -> str | None:
+    errors = exc.errors()
+    if not errors or any(error["type"] == "extra_forbidden" for error in errors):
+        return None
+    # Match complete locations so free-form option and credential keys stay private.
+    match errors[0]["loc"]:
+        case ("header", "idempotency-key"):
+            return "idempotency-key"
+        case ("body", name) if name in BODY_FIELDS:
+            return name
+        case ("body", "chapter_indices", int()):
+            return "chapter_indices"
+        case ("body", parent, name) if parent in NESTED_MODELS:
+            if name in NESTED_MODELS[parent].model_fields:
+                return name
+    return None
+
 
 def create_app(config: ServerConfig | None = None) -> FastAPI:
     config = config or ServerConfig()
@@ -74,7 +100,10 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     @app.exception_handler(RequestValidationError)
     @app.exception_handler(ValueError)
     async def invalid(request, exc):
-        return error_response(m.Problem(422, "invalid_request"))
+        field = (
+            validation_field(exc) if isinstance(exc, RequestValidationError) else None
+        )
+        return error_response(m.Problem(422, "invalid_request", field))
 
     @app.exception_handler(sqlite3.Error)
     @app.exception_handler(OSError)
