@@ -254,7 +254,18 @@ it("navigates model suggestions with the keyboard and dismisses without committi
   expect(input).toBeRequired();
   expect(input).toHaveAttribute("maxlength", "128");
   const press = (key: string) => fireEvent.keyDown(input, { key });
+  vi.spyOn(input, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, window.innerHeight - 65, 150, 38),
+  );
   press("ArrowDown");
+  const list = screen.getByRole("listbox");
+  expect(list).toHaveClass("combo-list-up");
+  expect(list.style.maxHeight).toContain(window.innerHeight - 73 + "px");
+  vi.mocked(input.getBoundingClientRect).mockReturnValue(
+    new DOMRect(0, 10, 150, 38),
+  );
+  fireEvent(window, new Event("resize"));
+  expect(list).not.toHaveClass("combo-list-up");
   expect(input).toHaveAttribute(
     "aria-activedescendant",
     screen.getByRole("option", { name: "lite" }).id,

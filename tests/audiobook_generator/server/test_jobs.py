@@ -367,6 +367,37 @@ class JobTests(Base):
             self.assertEqual(len(z.namelist()), 4)
             self.assertTrue(z.namelist()[-1].endswith(".m4b"))
 
+    def test_retry_history_keeps_tombstone_ownership(self):
+        self.upload()
+        parent = self.submit(dict(book_id=self.bid))
+        url = parent["detail_url"]
+        self.assertFalse(self.wait(url)["output_shared"])
+        first = self.submit({}, url=url + "/retry")
+        self.assertTrue(first["output_shared"])
+        self.assertFalse(self.wait(first["detail_url"])["parent_deleted"])
+        second = self.submit({}, key="second", url=url + "/retry")
+        self.wait(second["detail_url"])
+        self.assertEqual(
+            self.client.get(url).json()["child_job_ids"],
+            [second["job_id"], first["job_id"]],
+        )
+        self.assertEqual(self.client.delete(first["detail_url"]).status_code, 204)
+        child, original = self.client.get("/api/jobs").json()
+        self.assertEqual(original["child_job_ids"], [child["job_id"]])
+        self.assertTrue(original["output_shared"])
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        remaining = second["detail_url"]
+        for item in (
+            self.client.get(remaining).json(),
+            self.client.get("/api/jobs").json()[0],
+        ):
+            self.assertTrue(item["parent_deleted"])
+            self.assertTrue(item["output_shared"])
+            self.assertEqual(item["child_job_ids"], [])
+        self.assertEqual(
+            self.client.delete(remaining + "?delete_files=true").status_code, 409
+        )
+
     def test_queue_cancel_and_limits(self):
         self.upload()
         self.config.max_queued_jobs = 1

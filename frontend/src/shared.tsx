@@ -163,10 +163,15 @@ export function Confirm({
         )}
       </div>
       <div>
-        {t(
-          `${quote.billable_count} billable chapters · ${quote.billable_chars.toLocaleString()} of ${quote.total_chars.toLocaleString()} characters billable`,
-          `计费 ${quote.billable_count} 章 · 共 ${quote.total_chars.toLocaleString()} 字，其中 ${quote.billable_chars.toLocaleString()} 字计费`,
-        )}
+        {cost.kind === "free"
+          ? t(
+              `${quote.billable_chars.toLocaleString()} characters to synthesize`,
+              `共 ${quote.billable_chars.toLocaleString()} 字待合成`,
+            )
+          : t(
+              `${quote.billable_count} billable ${quote.billable_count === 1 ? "chapter" : "chapters"} · ${quote.billable_chars.toLocaleString()} of ${quote.total_chars.toLocaleString()} characters billable`,
+              `计费 ${quote.billable_count} 章 · 共 ${quote.total_chars.toLocaleString()} 字，其中 ${quote.billable_chars.toLocaleString()} 字计费`,
+            )}
         <small>
           {cost.note &&
             term(
@@ -203,7 +208,7 @@ export function Cover({ book }: { book: Book }) {
   const [broken, set] = useState<string>();
   const url = book.cover_url;
   return (
-    <span className="cover">
+    <span className="book-cover">
       {url && broken !== url ? (
         <img src={url} alt="" loading="lazy" onError={() => set(url)} />
       ) : (

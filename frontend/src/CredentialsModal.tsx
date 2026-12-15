@@ -222,7 +222,7 @@ export function CredentialsModal({
       element.close();
     };
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const card = target.current;
     if (!card) return;
     (card.querySelector<HTMLInputElement>("input:enabled") ?? card).focus();

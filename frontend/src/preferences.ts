@@ -5,8 +5,9 @@ import { defaults, submitted, sensitive } from "./SchemaForm";
 
 type Preferences = Omit<JobConfigSnapshot, "chapter_indices">;
 const key = "eta_studio_prefs_v1";
-let handoff: Preferences | undefined;
-export function reuse(config?: Preferences) {
+type Handoff = JobConfigSnapshot & { book_id: string };
+let handoff: Handoff | undefined;
+export function reuse(config?: Handoff) {
   handoff = config;
 }
 
@@ -124,5 +125,6 @@ export function restore(providers: Provider[], reset = false) {
     workers: count && Number.isSafeInteger(count) && count > 0 ? count : 1,
     reused: !reset && !!handoff,
     matched: !!match,
+    previous: reset ? undefined : handoff,
   };
 }

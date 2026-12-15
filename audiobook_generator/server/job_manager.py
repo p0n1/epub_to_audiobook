@@ -42,12 +42,41 @@ def book(conn, bid):
     return dict(row)
 
 
+def retry_history(conn, rows):
+    """Batch the page's output families, including tombstones for ownership."""
+    outputs = {row["output_id"] for row in rows}
+    if not outputs:
+        return {}
+    placeholders = ",".join("?" for _ in outputs)
+    counts = Counter()
+    visible = set()
+    children = {}
+    for job in conn.execute(
+        f"""SELECT job_id, parent_job_id, output_id, deleted FROM jobs
+        WHERE output_id IN ({placeholders}) ORDER BY created_at DESC, job_id DESC""",
+        tuple(outputs),
+    ):
+        counts[job["output_id"]] += 1
+        if not job["deleted"]:
+            visible.add(job["job_id"])
+            children.setdefault(job["parent_job_id"], []).append(job["job_id"])
+    return {
+        row["job_id"]: dict(
+            parent_deleted=row["parent_job_id"] is not None
+            and row["parent_job_id"] not in visible,
+            child_job_ids=children.get(row["job_id"], []),
+            output_shared=counts[row["output_id"]] > 1,
+        )
+        for row in rows
+    }
+
+
 def job_summary(conn, jid):
     row = db.job(conn, jid)
-    return summary(row, db.chapter_counts(conn, [jid])[jid])
+    return summary(row, db.chapter_counts(conn, [jid])[jid], retry_history(conn, [row]))
 
 
-def summary(row, counts, config=None):
+def summary(row, counts, history, config=None):
     metadata = json.loads(row["metadata"])
     if config is None:
         config = json.loads(row["config"])
@@ -59,6 +88,7 @@ def summary(row, counts, config=None):
         book_id=row["book_id"],
         output_id=row["output_id"],
         parent_job_id=row["parent_job_id"],
+        **history[row["job_id"]],
         status=row["status"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
@@ -733,7 +763,8 @@ class JobManager:
                 (status, status, limit, offset),
             ).fetchall()
             counts = db.chapter_counts(conn, (row["job_id"] for row in rows))
-            return [summary(row, counts[row["job_id"]]) for row in rows]
+            history = retry_history(conn, rows)
+            return [summary(row, counts[row["job_id"]], history) for row in rows]
 
     def log_text(self, jid):
         with self.db.read() as conn:
@@ -776,7 +807,7 @@ class JobManager:
                         else "parsing"
                     )
             return dict(
-                **summary(row, counts, config),
+                **summary(row, counts, retry_history(conn, [row]), config),
                 chapters=chapters,
                 artifacts=artifacts(conn, jid),
                 counts=dict(counts),

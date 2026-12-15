@@ -163,6 +163,9 @@ export interface Job extends Book {
   failed_chapters: number;
   job_id: string;
   output_id: string;
+  parent_deleted: boolean;
+  child_job_ids: string[];
+  output_shared: boolean;
   parent_job_id: string | null;
   status: Status;
   created_at: number;

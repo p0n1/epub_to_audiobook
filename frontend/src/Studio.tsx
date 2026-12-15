@@ -13,7 +13,7 @@ import { Cover, Confirm, Link, navigate, size, useRequest } from "./shared";
 function BookCard({ book, bytes }: { book: Book; bytes?: number }) {
   const { t } = useI18n();
   return (
-    <div className="row panel">
+    <div className="row panel book-card">
       <Cover book={book} />
       <div className="flex-1">
         <h2>{book.book_title || t("Untitled", "无标题")}</h2>
@@ -40,14 +40,17 @@ export function Studio({
   configure: Configure;
 }) {
   const { t, error: describe } = useI18n();
-  const recent = useRequest(!id ? "books" : "", api.books);
+  const [upload, setUpload] = useState<Upload | BookSummary>();
+  const recent = useRequest(
+    id && upload?.book_id === id ? "" : "books",
+    api.books,
+  );
   const catalog = useRequest("providers:" + providersVersion, api.providers);
   // Keep the editor mounted while a credential change refreshes the catalog.
   const [providers, setProviders] = useState<Provider[]>([]);
   useEffect(() => {
     if (catalog.data) setProviders(catalog.data.providers);
   }, [catalog.data]);
-  const [upload, setUpload] = useState<Upload | BookSummary>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [drag, setDrag] = useState(false);
@@ -67,7 +70,10 @@ export function Studio({
       setBusy(false);
     }
   }
-  const book = upload?.book_id === id ? upload : undefined;
+  const book =
+    upload?.book_id === id
+      ? upload
+      : recent.data?.find((item) => item.book_id === id);
   return (
     <div className="stack">
       <div>
@@ -106,7 +112,7 @@ export function Studio({
         </label>
       )}
       {error && <p role="alert">{describe(error)}</p>}
-      {recent.error && (
+      {!id && recent.error && (
         <p role="alert">
           {recent.error}{" "}
           <button onClick={recent.reload}>
@@ -114,7 +120,7 @@ export function Studio({
           </button>
         </p>
       )}
-      {!!recent.data?.length && (
+      {!id && !!recent.data?.length && (
         <section className="stack">
           <h2>{t("Recent books", "最近上传")}</h2>
           <div className="recent">
@@ -214,6 +220,13 @@ function Editor({
   const [submitting, setSubmitting] = useState(false);
   const [folder, setFolder] = useState("");
   const [selection, select] = useState<{ id: string; indices: number[] }>();
+  const [draft, setDraft] = useState({ id, range: "", invalid: false });
+  const rangeInvalid = draft.id === id && draft.invalid;
+  function chooseChapters(indices: number[], range = "") {
+    if (!id) return;
+    select({ id, indices });
+    setDraft({ id, range, invalid: false });
+  }
   const options = submitted(provider, values);
   const eligible = !!provider.formats.find(
     (f) => f.value === options.output_format,
@@ -241,7 +254,9 @@ function Editor({
     output: submittedOutput,
   };
   const quote = useRequest(
-    info && indices.length ? JSON.stringify([id, request]) : "",
+    info && !rangeInvalid && indices.length
+      ? JSON.stringify([id, request])
+      : "",
     (signal) => api.quote(id!, request, signal),
     220,
   );
@@ -251,7 +266,24 @@ function Editor({
     worker_count: workers,
     output_subdir: folder || null,
   };
-  const book = upload ?? info;
+  const [lastBook, cacheBook] = useState<Book>();
+  useEffect(() => {
+    if (info) {
+      const { book_id, book_title, book_author, cover_url } = info;
+      cacheBook({ book_id, book_title, book_author, cover_url });
+    }
+  }, [info]);
+  const book =
+    upload ?? info ?? (lastBook?.book_id === id ? lastBook : undefined);
+  const previous =
+    initial.previous?.book_id === id
+      ? initial.previous?.chapter_indices
+      : undefined;
+  const available = new Set(previous && info?.chapters.map((c) => c.idx));
+  const canRestore =
+    !!previous?.length &&
+    new Set(previous).size === previous.length &&
+    previous.every((i) => available.has(i));
   return (
     <form className="stack" onSubmit={(e) => e.preventDefault()}>
       {banner && (
@@ -265,6 +297,41 @@ function Editor({
                 "Parsing and output settings reused. The original provider is unavailable.",
                 "已沿用解析和输出设置，原语音服务不可用。",
               )}
+          {info && (
+            <span>
+              {indices.length === info.total_chapters
+                ? t(
+                    `All ${indices.length} chapters are selected.`,
+                    `已选中全部 ${indices.length} 章。`,
+                  )
+                : t(
+                    `${indices.length} of ${info.total_chapters} chapters selected.`,
+                    `已选中 ${indices.length} 章，共 ${info.total_chapters} 章。`,
+                  )}
+              {previous &&
+                (previous.length > 12
+                  ? t(
+                      ` Previous job used ${previous.length} chapters.`,
+                      `上次任务选中了 ${previous.length} 章。`,
+                    )
+                  : t(
+                      ` Previous job used: ${previous.join(", ")}.`,
+                      `上次任务使用的章节为 ${previous.join("、")}。`,
+                    ))}
+            </span>
+          )}
+          {canRestore && (
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => chooseChapters(previous)}
+            >
+              {t(
+                `Select previous chapters (${previous.length})`,
+                `选中上次的 ${previous.length} 章`,
+              )}
+            </button>
+          )}
           <button type="button" onClick={() => show(false)}>
             {t("Dismiss", "关闭")}
           </button>
@@ -350,6 +417,14 @@ function Editor({
               {book && (
                 <BookCard key={id} book={book} bytes={upload?.size_bytes} />
               )}
+              {!provider.available && (
+                <p role="status">
+                  {t(
+                    "Configure provider to inspect chapters.",
+                    "请先配置语音服务以解析章节。",
+                  )}
+                </p>
+              )}
               {inspection.error ? (
                 <p role="alert">
                   {inspection.error}{" "}
@@ -369,13 +444,23 @@ function Editor({
                 <Chapters
                   chapters={info.chapters}
                   selected={indices}
-                  set={(indices) => select({ id, indices })}
+                  range={draft.id === id ? draft.range : ""}
+                  error={rangeInvalid}
+                  edit={(range, invalid) => setDraft({ id, range, invalid })}
+                  set={chooseChapters}
                 />
               )}
               {info && (
                 <section className="panel stack">
                   <h2>{t("Review conversion", "确认转换")}</h2>
-                  {!indices.length ? (
+                  {rangeInvalid ? (
+                    <p role="alert">
+                      {t(
+                        "Fix or clear the invalid chapter range before starting.",
+                        "请先修正或清空无效的章节范围。",
+                      )}
+                    </p>
+                  ) : !indices.length ? (
                     <p>
                       {t(
                         "Select chapters to continue.",

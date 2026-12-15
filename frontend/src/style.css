@@ -8,6 +8,7 @@
   --line: #e2e8f0;
   --ink: #0f172a;
   --muted: #64748b;
+  --badge-ink: #475569;
   --accent: #4338ca;
   --wash: #eef2ff;
   --green: #047857;
@@ -23,6 +24,7 @@
   --line: #242c3c;
   --ink: #f1f5f9;
   --muted: #94a3b8;
+  --badge-ink: var(--muted);
   --accent: #a5b4fc;
   --wash: #20284a;
   --green: #6ee7b7;
@@ -233,7 +235,7 @@ details,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cover {
+.book-cover {
   display: grid;
   place-items: center;
   width: 60px;
@@ -247,12 +249,12 @@ details,
     inset 3px 0 #6366f125,
     0 2px 5px #0f172a12;
 }
-.cover img {
+.book-cover img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
-.recent .cover {
+.recent .book-cover {
   width: 42px;
 }
 .studio,
@@ -352,7 +354,7 @@ button,
 }
 button:hover:enabled,
 button[aria-pressed="true"],
-.m4b,
+.artifact-m4b,
 .notice {
   background: var(--wash);
   color: var(--accent);
@@ -391,7 +393,7 @@ summary {
   border-radius: 6px;
   padding: 3px 8px;
   background: var(--control);
-  color: var(--muted);
+  color: var(--badge-ink);
   font-size: 12px;
   font-weight: 550;
 }
@@ -437,7 +439,7 @@ dt:first-letter {
 .summary .stack {
   gap: 9px;
 }
-.summary .cover {
+.summary .book-cover {
   width: 92px;
 }
 .summary .quiet {
@@ -466,7 +468,7 @@ dd {
   padding: 12px 4px;
   border-top: 1px solid var(--line);
 }
-.m4b {
+.artifact-m4b {
   padding: 14px;
   border-radius: 8px;
   border: 1px solid var(--line);
@@ -521,7 +523,46 @@ progress::-moz-progress-bar {
     gap: 5px;
   }
 }
-@media (max-width: 639px) {
+.range-row {
+  flex-wrap: nowrap;
+}
+.range-input {
+  flex: 1 1 0;
+}
+.range-row button {
+  flex: none;
+}
+button.danger,
+button.danger:hover:enabled {
+  color: white;
+  background: #be123c;
+  border-color: #be123c;
+}
+@media (max-width: 640px) {
+  .book-card > a {
+    flex-basis: 100%;
+  }
+  .filters {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+  .filters button {
+    flex: none;
+  }
+  .snippet.row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .snippet button {
+    order: -1;
+    align-self: flex-end;
+  }
+  .setup .snippet code {
+    flex: none;
+    width: 100%;
+    white-space: pre;
+    overflow-x: auto;
+  }
   .brand {
     gap: 4px;
   }
@@ -538,7 +579,7 @@ progress::-moz-progress-bar {
   .summary {
     gap: 12px;
   }
-  .summary .cover {
+  .summary .book-cover {
     width: 52px;
   }
   .row {
@@ -671,7 +712,7 @@ body:has(.credentials[open]) {
   z-index: 10;
   top: calc(100% + 4px);
   width: 100%;
-  max-height: min(16rem, 40vh);
+
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 4px;
@@ -679,6 +720,10 @@ body:has(.credentials[open]) {
   border-radius: 8px;
   background: var(--card);
   box-shadow: 0 6px 18px #0f172a24;
+}
+.combobox ul.combo-list-up {
+  top: auto;
+  bottom: calc(100% + 4px);
 }
 .combobox li {
   padding: 7px 9px;

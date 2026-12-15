@@ -213,7 +213,10 @@ it("binds same-origin audio, escapes chapter titles and confirms paid failed-onl
     { chapter_indices: null },
     expect.any(AbortSignal),
   );
+  expect(screen.getByText(/2 billable chapters/)).toBeInTheDocument();
+  price.mockResolvedValue({ ...estimate, billable_count: 1 });
   await click("Failed only");
+  await screen.findByText(/1 billable chapter ·/);
   expect(
     await screen.findByRole("button", { name: "Start retry" }),
   ).toBeDisabled();
@@ -249,13 +252,16 @@ it("cancels active jobs and handles a file deletion conflict", async () => {
   render(<App />);
   await click("delete");
   fireEvent.click(screen.getByLabelText(/permanently delete/));
-  await click("Confirm deletion");
+  await click("Permanently delete record and files");
   await screen.findByText(/Files are shared/);
   expect(fetcher.mock.calls[0][0]).toBe("/api/jobs/a?delete_files=true");
-  fireEvent.click(screen.getByLabelText(/permanently delete/));
-  await click("Confirm deletion");
+  await click("delete");
+  await click("delete");
+  expect(screen.getByLabelText(/permanently delete/)).not.toBeChecked();
+  await click("Delete record only");
   await waitFor(() => expect(location.pathname).toBe("/jobs"));
   expect(fetcher.mock.calls[1][1].method).toBe("DELETE");
+  expect(fetcher.mock.calls[1][0]).toBe("/api/jobs/a?delete_files=false");
 });
 
 it("bounds live logs, renders messages as text and disconnects on route changes", async () => {
@@ -335,6 +341,7 @@ it("quotes a custom range without acknowledgement when free and enforces M4B eli
   expect(
     await screen.findByRole("button", { name: "Create audiobook" }),
   ).toBeEnabled();
+  expect(screen.getByText("80 characters to synthesize")).toBeInTheDocument();
   expect(price.mock.calls.at(-1)?.[1].chapter_indices).toEqual([1, 3]);
   expect(screen.queryByLabelText(/I accept/)).toBeNull();
   fireEvent.click(screen.getByText("Output settings"));
@@ -717,6 +724,9 @@ it.each([
     });
     fireEvent.click(card.getByRole("button", { name: "Clear saved key" }));
     await screen.findByText("Configure API Key");
+    expect(screen.getByText("Change book")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Chapter range")).toBeNull();
+    expect(screen.queryByText("Create audiobook")).toBeNull();
     const del = requests.mock.calls.find(
       ([, init]) => init.method === "DELETE",
     )!;
@@ -862,3 +872,285 @@ it("lets the user correct an invalid region without refreshing the catalog", asy
   await click("Close");
   expect(key).toHaveValue("");
 });
+
+function inspectBook() {
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.spyOn(api, "inspect").mockResolvedValue({
+    ...book,
+    ...quote,
+    chapters,
+    total_chapters: 3,
+    inspection_id: "i",
+  });
+  return vi.spyOn(api, "quote").mockResolvedValue(quote);
+}
+
+it("blocks stale submissions and discards consent after every rejected range", async () => {
+  history.replaceState(null, "", "/books/b");
+  inspectBook();
+  const post = vi.spyOn(api, "create").mockResolvedValue(job);
+  render(<App />);
+  const range = await screen.findByLabelText("Chapter range");
+  const apply = (value: string) => {
+    fireEvent.change(range, { target: { value } });
+    fireEvent.click(screen.getByText("Apply range"));
+  };
+  apply("1-3");
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  const submit = screen.getByText("Create audiobook");
+  expect(submit).toBeEnabled();
+  for (const value of ["2,", "3-1", "4", "1-4", "garbage", ""]) {
+    apply(value);
+    expect(range).toHaveAttribute("aria-invalid", "true");
+    expect(range).toHaveAccessibleDescription(
+      "Enter valid chapter numbers or ranges.",
+    );
+    expect(screen.getByText(/Fix or clear/)).toBeInTheDocument();
+    expect(screen.queryByText("Create audiobook")).toBeNull();
+    expect(screen.queryByLabelText(/I accept/)).toBeNull();
+    fireEvent.submit(range.closest("form")!);
+    fireEvent.click(submit);
+    expect(post).not.toHaveBeenCalled();
+  }
+  apply("2");
+  expect(await screen.findByLabelText(/I accept/)).not.toBeChecked();
+  expect(screen.getByText("Create audiobook")).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/I accept/));
+  apply("2,");
+  fireEvent.change(range, { target: { value: "" } });
+  expect(await screen.findByLabelText(/I accept/)).not.toBeChecked();
+  apply("0");
+  fireEvent.click(screen.getByLabelText("1"));
+  expect(range).toHaveAttribute("aria-invalid", "false");
+  expect(await screen.findByLabelText(/I accept/)).not.toBeChecked();
+  apply("3-1");
+  await click("Clear");
+  expect(range).toHaveValue("");
+  expect(screen.getByText(/Select chapters to continue/)).toBeInTheDocument();
+  apply("2,");
+  await click("Select all");
+  expect(screen.queryByText(/Enter valid chapter/)).toBeNull();
+  expect(await screen.findByLabelText(/I accept/)).not.toBeChecked();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("resets file deletion after collapse and after switching through Retry", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.spyOn(api, "retryQuote").mockResolvedValue(quote);
+  const del = vi.spyOn(api, "delete").mockResolvedValue();
+  render(<App />);
+  await click("delete");
+  for (const action of ["delete", "retry"]) {
+    fireEvent.click(screen.getByLabelText(/permanently delete/));
+    expect(screen.getByText("Permanently delete record and files")).toHaveClass(
+      "danger",
+    );
+    expect(
+      screen.getByText(job.output_subdir, { selector: "code" }),
+    ).toBeInTheDocument();
+    await click(action);
+    await click("delete");
+    expect(screen.getByLabelText(/permanently delete/)).not.toBeChecked();
+  }
+  await click("Delete record only");
+  expect(del).toHaveBeenCalledWith("a", false);
+  await waitFor(() => expect(location.pathname).toBe("/jobs"));
+});
+
+it("links existing retries and offers record-only deletion on shared history", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  const shared = {
+    ...job,
+    parent_job_id: "gone",
+    parent_deleted: true,
+    child_job_ids: ["later"],
+    output_shared: true,
+  };
+  vi.mocked(api.detail).mockResolvedValue(shared);
+  vi.mocked(api.jobs).mockResolvedValue([shared]);
+  render(<App />);
+  await screen.findByText(/This retry lists only/);
+  await click("delete");
+  expect(screen.getByText(/shared with retry history/)).toBeInTheDocument();
+  expect(screen.queryByLabelText(/permanently delete/)).toBeNull();
+  expect(screen.getByText("Delete record only")).toBeEnabled();
+  for (const page of ["detail", "list"]) {
+    if (page === "list") fireEvent.click(screen.getByText("← All jobs"));
+    expect(await screen.findByText("Original job deleted")).toBeInTheDocument();
+    expect(document.querySelector('a[href="/jobs/gone"]')).toBeNull();
+    expect(
+      screen.getByRole("link", { name: "Retry job later" }),
+    ).toHaveAttribute("href", "/jobs/later");
+  }
+});
+
+it.each([
+  ["en", "Chapter range", "Apply range", "Change book"],
+  ["zh", "章节范围", "应用范围", "更换书籍"],
+])(
+  "separates the %s range row and book action for mobile layout",
+  async (lang, label, apply, change) => {
+    localStorage.setItem("eta_lang", lang);
+    history.replaceState(null, "", "/books/b");
+    inspectBook();
+    render(<App />);
+    const input = await screen.findByLabelText(label);
+    fireEvent.change(input, { target: { value: "1-5, 8, 20-25" } });
+    expect(input).toHaveAttribute("type", "text");
+    expect(input).toHaveClass("range-input");
+    expect(input.parentElement).toHaveClass("range-row");
+    expect(within(input.parentElement!).getAllByRole("button")).toEqual([
+      screen.getByText(apply),
+    ]);
+    expect(screen.getByText(change).parentElement).toHaveClass("book-card");
+  },
+);
+
+it("keeps cover downloads outside thumbnail styling and places playback before safe settings", async () => {
+  localStorage.setItem("eta_lang", "zh");
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.detail).mockResolvedValue({
+    ...job,
+    status: "succeeded",
+    output_m4b: false,
+    config: {
+      ...job.config,
+      output: { ...job.config.output, output_m4b: false },
+      tts: {
+        ...job.config.tts,
+        options: {
+          voice_rate: 15,
+          voice_pitch: -5,
+          voice_volume: 0,
+          break_duration: 1250,
+          speed: 1.5,
+          piper_speaker: 4,
+          instructions: "Read calmly",
+          api_key: "SECRET",
+          piper_token: "SECRET",
+          unknown: "SECRET",
+        },
+      },
+    },
+    logs: [{ seq: 1, chapter_idx: 2, message: "chapter_completed" }],
+    artifacts: [
+      ...job.artifacts,
+      {
+        ...job.artifacts[0],
+        artifact_id: "cover",
+        kind: "cover",
+        filename: "cover.jpg",
+        chapter_idx: null,
+        size_bytes: 2048,
+      },
+    ],
+  });
+  render(<App />);
+  const link = await screen.findByLabelText("下载 cover.jpg");
+  expect(link).toHaveTextContent("2.0 KB");
+  expect(link).toHaveAttribute(
+    "href",
+    "/api/jobs/a/artifacts/cover?download=1",
+  );
+  expect(link.parentElement).toHaveClass("item", "artifact-cover");
+  expect(link.parentElement).not.toHaveClass("cover", "book-cover");
+  expect(document.querySelector(".book-cover")?.contains(link)).toBe(false);
+  const snapshot = screen.getByText("配置快照");
+  expect(snapshot.parentElement).not.toHaveAttribute("open");
+  expect(
+    screen.getByText("试听").compareDocumentPosition(snapshot) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  fireEvent.click(snapshot);
+  for (const value of [
+    "关闭",
+    "15%",
+    "-5 Hz",
+    "0%",
+    "1250 ms",
+    "1.5×",
+    "4",
+    "Read calmly",
+  ])
+    expect(screen.getByText(value)).toBeInTheDocument();
+  expect(document.body.textContent).not.toMatch(/SECRET|64k/);
+  fireEvent.change(screen.getByLabelText("搜索日志"), {
+    target: { value: "chapter_completed" },
+  });
+  expect(screen.getByRole("log")).toHaveTextContent("章节 2 · 合成完成");
+});
+
+it.each([
+  [1, 3],
+  [1, 4],
+])(
+  "validates reused chapters %i and %i against the current book",
+  async (first, last) => {
+    history.replaceState(null, "", "/jobs/a");
+    const price = inspectBook();
+    vi.mocked(api.detail).mockResolvedValue({
+      ...job,
+      config: { ...job.config, chapter_indices: [first, last] },
+    });
+    render(<App />);
+    await click("Reuse settings");
+    await screen.findByText(/All 3 chapters are selected/);
+    expect(screen.getByLabelText("2")).toBeChecked();
+    expect(localStorage.getItem("eta_studio_prefs_v1")).not.toMatch(
+      /book_id|chapter_indices/,
+    );
+    if (last === 4) {
+      expect(screen.queryByText(/Select previous chapters/)).toBeNull();
+      return;
+    }
+    expect(screen.getByText(/Previous job used: 1, 3/)).toBeInTheDocument();
+    await click("Select previous chapters (2)");
+    expect(screen.getByLabelText("2")).not.toBeChecked();
+    await screen.findByText("Create audiobook");
+    expect(price.mock.calls.at(-1)?.[1].chapter_indices).toEqual([1, 3]);
+    expect(screen.getByText(/2 of 3 chapters selected/)).toBeInTheDocument();
+  },
+);
+
+it.each([true, false])(
+  "keeps book metadata with an unavailable provider (previously inspected %s)",
+  async (loaded) => {
+    history.replaceState(null, "", "/books/b");
+    inspectBook();
+    const unavailable = {
+      ...provider,
+      id: "piper",
+      display_name: "Piper",
+      available: false,
+    };
+    vi.mocked(api.providers).mockResolvedValue({
+      providers: loaded ? [provider, unavailable] : [unavailable],
+      version: 1,
+    });
+    if (!loaded)
+      vi.mocked(api.books).mockResolvedValue([
+        { ...book, created_at: 0, cover_url: "/cover" },
+      ]);
+    render(<App />);
+    if (loaded) {
+      await screen.findByText("Create audiobook");
+      await click("Piper");
+    }
+    await screen.findByText(/Configure provider to inspect/);
+    expect(await screen.findByText("Book")).toBeInTheDocument();
+    expect(screen.getByText("Change book")).toHaveAttribute("href", "/");
+    if (!loaded) {
+      expect(document.querySelector(".book-cover img")).toHaveAttribute(
+        "src",
+        "/cover",
+      );
+      expect(screen.getByText(/Author · 1.0 KB/)).toBeInTheDocument();
+      expect(api.inspect).not.toHaveBeenCalled();
+    }
+    expect(screen.queryByLabelText("Chapter range")).toBeNull();
+    expect(screen.queryByText("Create audiobook")).toBeNull();
+  },
+);

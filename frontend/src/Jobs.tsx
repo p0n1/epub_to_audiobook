@@ -83,11 +83,22 @@ function Summary({ job: j, detail = false }: { job: Job; detail?: boolean }) {
           )}
           {j.parent_job_id && (
             <span className="badge">
-              <Link to={"/jobs/" + j.parent_job_id}>
-                {t("Retry of", "重试自")} {j.parent_job_id}
-              </Link>
+              {j.parent_deleted ? (
+                t("Original job deleted", "原任务已删除")
+              ) : (
+                <Link to={"/jobs/" + j.parent_job_id}>
+                  {t("Retry of", "重试自")} {j.parent_job_id}
+                </Link>
+              )}
             </span>
           )}
+          {j.child_job_ids.map((id) => (
+            <span key={id} className="badge">
+              <Link to={"/jobs/" + id}>
+                {t("Retry job", "重试任务")} {id}
+              </Link>
+            </span>
+          ))}
         </div>
         <div className="row">
           <progress
@@ -107,7 +118,11 @@ function Summary({ job: j, detail = false }: { job: Job; detail?: boolean }) {
         </div>
         <div className="row">
           {detail ? (
-            <Copy value={j.job_id} label={j.job_id} />
+            <Copy
+              value={j.job_id}
+              label={t("Copy job ID", "复制任务编号")}
+              isId
+            />
           ) : (
             <code title={j.job_id}>{j.job_id.slice(0, 10)}</code>
           )}
@@ -121,7 +136,15 @@ function Summary({ job: j, detail = false }: { job: Job; detail?: boolean }) {
     </div>
   );
 }
-function Copy({ value, label }: { value: string; label: string }) {
+function Copy({
+  value,
+  label,
+  isId = false,
+}: {
+  value: string;
+  label: string;
+  isId?: boolean;
+}) {
   const { t } = useI18n();
   const [result, set] = useState("");
   useEffect(() => {
@@ -132,7 +155,8 @@ function Copy({ value, label }: { value: string; label: string }) {
   }, [result]);
   return (
     <button
-      title={value === label ? t("Copy job ID", "复制任务编号") : label}
+      aria-label={isId ? label + " " + value : undefined}
+      title={isId ? value : label}
       className="quiet"
       onClick={async () => {
         try {
@@ -143,11 +167,20 @@ function Copy({ value, label }: { value: string; label: string }) {
         }
       }}
     >
-      {result === "ok"
-        ? t("Copied", "已复制")
-        : result
-          ? t("Copy failed", "复制失败")
-          : label}
+      {result === "ok" ? (
+        t("Copied", "已复制")
+      ) : result ? (
+        t("Copy failed", "复制失败")
+      ) : isId ? (
+        <>
+          {value.length > 16
+            ? value.slice(0, 8) + "…" + value.slice(-4)
+            : value}{" "}
+          · {t("Copy", "复制")}
+        </>
+      ) : (
+        label
+      )}
     </button>
   );
 }
@@ -338,7 +371,8 @@ function Retry({ job, onBusy }: { job: Detail; onBusy: (v: boolean) => void }) {
 function Actions({ job }: { job: Detail }) {
   const { t, term, error: describe } = useI18n();
   const [mode, set] = useState("");
-  const [files, remove] = useState(false);
+  const [optIn, remove] = useState(false);
+  const files = optIn && !job.output_shared;
   const [busy, lock] = useState(false);
   const [error, warn] = useState("");
   async function act(action: string) {
@@ -362,7 +396,7 @@ function Actions({ job }: { job: Detail }) {
         <button
           disabled={busy}
           onClick={() => {
-            reuse(job.config);
+            reuse({ ...job.config, book_id: job.book_id });
             navigate("/books/" + job.book_id);
           }}
         >
@@ -377,6 +411,7 @@ function Actions({ job }: { job: Detail }) {
             }
             onClick={() => {
               warn("");
+              remove(false);
               if (action === "cancel") void act(action);
               else set(mode === action ? "" : action);
             }}
@@ -392,16 +427,36 @@ function Actions({ job }: { job: Detail }) {
       )}
       {mode === "delete" && (
         <div className="panel stack">
-          <Check
-            label={t(
-              "Also permanently delete output files",
-              "同时永久删除输出文件",
-            )}
-            value={files}
-            onChange={remove}
-          />
-          <button disabled={busy} onClick={() => act("delete")}>
-            {t("Confirm deletion", "确认删除")}
+          {job.output_shared ? (
+            <p>
+              {t(
+                "Files are shared with retry history. Only the job record can be deleted.",
+                "音频文件与重试任务共享，仅可删除任务记录。",
+              )}
+            </p>
+          ) : (
+            <Check
+              disabled={busy}
+              label={t(
+                "Also permanently delete output files",
+                "同时永久删除输出文件",
+              )}
+              value={files}
+              onChange={remove}
+            />
+          )}
+          {files && <code>{job.output_subdir}</code>}
+          <button
+            className={files ? "danger" : undefined}
+            disabled={busy}
+            onClick={() => act("delete")}
+          >
+            {files
+              ? t(
+                  "Permanently delete record and files",
+                  "永久删除记录和音频文件",
+                )
+              : t("Delete record only", "仅删除记录")}
           </button>
         </div>
       )}
@@ -491,8 +546,10 @@ function Files({ job }: { job: Detail }) {
             ref={player}
             src={url(current)}
           />
+          <small>{t("Duration loads on play", "点击播放后加载时长")}</small>
         </section>
       )}
+      <Snapshot job={job} />
       <section className="panel stack">
         <h2>{t("Chapters", "章节")}</h2>
         <div className="scroll">
@@ -532,7 +589,7 @@ function Files({ job }: { job: Detail }) {
             )}
           </div>
           {files.map((a) => (
-            <div key={a.artifact_id} className={"row item " + a.kind}>
+            <div key={a.artifact_id} className={"row item artifact-" + a.kind}>
               {a.kind === "m4b" && <strong>M4B</strong>}
               <span className="flex-1">{a.filename}</span>
               {download(a)}
@@ -560,7 +617,27 @@ function Snapshot({ job }: { job: Detail }) {
     ],
     [t("Language", "语言"), options.language],
     [t("Format", "格式"), options.output_format ?? job.output_format],
-    ["M4B", yes(o.output_m4b) + " · " + o.m4b_bitrate],
+    ...Object.entries({
+      voice_rate: "%",
+      voice_volume: "%",
+      voice_pitch: " Hz",
+      break_duration: " ms",
+      speed: "×",
+      piper_speaker: "",
+      piper_noise_scale: "",
+      piper_noise_w_scale: "",
+      piper_length_scale: "",
+      piper_sentence_silence: " s",
+      quality: "",
+      deployment: "",
+      endpoint_id: "",
+    })
+      .filter(([key]) => options[key] != null)
+      .map(([key, unit]) => [term(key), String(options[key]) + unit]),
+    [
+      "M4B",
+      o.output_m4b ? t("On", "开启") + " · " + o.m4b_bitrate : t("Off", "关闭"),
+    ],
     [t("Save text", "保存文本"), yes(o.output_text)],
     [t("Workers", "并发数"), worker_count],
     [
@@ -578,27 +655,35 @@ function Snapshot({ job }: { job: Detail }) {
     [t("Replacement rules", "替换规则"), rules.length],
   ];
   return (
-    <section className="panel stack">
-      <h2>{t("Configuration snapshot", "配置快照")}</h2>
-      <dl className="snapshot">
-        {entries.map(([label, value]) => (
-          <div key={String(label)}>
-            <dt>{label}</dt>
-            <dd>{value ?? "—"}</dd>
-          </div>
-        ))}
-      </dl>
-      {!!rules.length && (
-        <details>
-          <summary>{t("View rules", "查看规则")}</summary>
-          <pre className="scroll">{p.search_and_replace_text}</pre>
-        </details>
-      )}
-    </section>
+    <details className="panel">
+      <summary>{t("Configuration snapshot", "配置快照")}</summary>
+      <div className="stack mt-4">
+        <dl className="snapshot">
+          {entries.map(([label, value]) => (
+            <div key={String(label)}>
+              <dt>{label}</dt>
+              <dd>{value ?? "—"}</dd>
+            </div>
+          ))}
+        </dl>
+        {typeof options.instructions === "string" && options.instructions && (
+          <details>
+            <summary>{term("instructions")}</summary>
+            <pre className="scroll">{options.instructions}</pre>
+          </details>
+        )}
+        {!!rules.length && (
+          <details>
+            <summary>{t("View rules", "查看规则")}</summary>
+            <pre className="scroll">{p.search_and_replace_text}</pre>
+          </details>
+        )}
+      </div>
+    </details>
   );
 }
 function Logs({ job }: { job: Detail }) {
-  const { t } = useI18n();
+  const { t, term } = useI18n();
   const [follow, set] = useState(true);
   const [query, search] = useState("");
   const box = useRef<HTMLDivElement>(null);
@@ -608,15 +693,18 @@ function Logs({ job }: { job: Detail }) {
   const lines = job.logs
     .map((e) => ({
       seq: e.seq,
+      code: e.message,
       text:
         "#" +
         e.seq +
         " · " +
         (e.chapter_idx ? t("Chapter ", "章节 ") + e.chapter_idx + " · " : "") +
-        e.message,
+        term("log_" + e.message, e.message),
     }))
     .filter((line) =>
-      line.text.toLowerCase().includes(query.trim().toLowerCase()),
+      (line.text + " " + line.code)
+        .toLowerCase()
+        .includes(query.trim().toLowerCase()),
     );
   return (
     <section className="panel stack">
@@ -740,9 +828,24 @@ export function JobDetail({ id }: { id: string }) {
               {term("failed")}
             </div>
             {job.error_code && <p role="alert">{describe(job.error_code)}</p>}
+            {job.parent_job_id && (
+              <small>
+                {t(
+                  "This retry lists only the chapters selected for this attempt.",
+                  "本次重试仅列出此次选中的章节。",
+                )}
+              </small>
+            )}
+            {(job.status === "partial" || job.status === "failed") && (
+              <p>
+                {t(
+                  "Review failed chapters below and click Retry.",
+                  "请查看下方失败的章节，然后点击“重试”。",
+                )}
+              </p>
+            )}
             <Actions job={job} />
           </section>
-          <Snapshot job={job} />
           <Files job={job} />
           <Logs job={job} />
         </>

@@ -304,6 +304,9 @@ class JobSummary(Model):
     book_id: str
     output_id: str
     parent_job_id: str | None
+    parent_deleted: bool = False
+    child_job_ids: list[str] = Field(default_factory=list)
+    output_shared: bool = False
     status: Status
     created_at: float
     updated_at: float

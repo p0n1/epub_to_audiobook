@@ -7,15 +7,20 @@ export function Chapters({
   chapters,
   selected,
   set,
+  range,
+  error,
+  edit,
 }: {
   chapters: Inspection["chapters"];
   selected: number[];
-  set: (indices: number[]) => void;
+  range: string;
+  error: boolean;
+  edit: (range: string, invalid: boolean) => void;
+  set: (indices: number[], range?: string) => void;
 }) {
   const { t } = useI18n();
   const [search, filter] = useState("");
-  const [range, input] = useState("");
-  const [error, warn] = useState(false);
+
   const all = chapters.map((c) => c.idx);
   const chosen = new Set(selected);
   function apply() {
@@ -23,15 +28,18 @@ export function Chapters({
       next = new Set<number>();
     for (const part of range.split(",")) {
       const match = part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
-      if (!match) return warn(true);
+      if (!match) return edit(range, true);
       const start = Number(match[1]),
         end = Number(match[2] ?? start);
       if (start > end || !valid.has(start) || !valid.has(end))
-        return warn(true);
+        return edit(range, true);
       for (let i = start; i <= end; i++) if (valid.has(i)) next.add(i);
     }
-    warn(false);
-    set([...next].sort((a, b) => a - b));
+
+    set(
+      [...next].sort((a, b) => a - b),
+      range,
+    );
   }
   return (
     <section className="panel stack">
@@ -55,19 +63,24 @@ export function Chapters({
         <button type="button" onClick={() => set([])}>
           {t("Clear", "清空")}
         </button>
+      </div>
+      <div className="row range-row">
         <input
-          className="flex-1 min-w-24"
+          type="text"
+          className="range-input"
+          aria-invalid={error}
+          aria-describedby={error ? "range-error" : undefined}
           aria-label={t("Chapter range", "章节范围")}
           placeholder="1-5, 8"
           value={range}
-          onChange={(e) => input(e.target.value)}
+          onChange={(e) => edit(e.target.value, error && !!e.target.value)}
         />
         <button type="button" onClick={apply}>
           {t("Apply range", "应用范围")}
         </button>
       </div>
       {error && (
-        <p role="alert">
+        <p id="range-error" role="alert">
           {t(
             "Enter valid chapter numbers or ranges.",
             "请输入有效的章节编号或范围。",

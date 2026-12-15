@@ -2,6 +2,7 @@ import { ChevronDown } from "lucide-react";
 import { useI18n } from "./i18n";
 import {
   useEffect,
+  useLayoutEffect,
   useId,
   useRef,
   useState,
@@ -299,6 +300,32 @@ function Combobox({
   const [filter, setFilter] = useState<string | null>(null);
   const [cursor, setCursor] = useState<number | null>(null);
   const open = filter !== null;
+  const [placement, place] = useState({ up: false, height: 256 });
+  useLayoutEffect(() => {
+    if (!open) return;
+    const viewport = window.visualViewport;
+    function measure() {
+      const rect = input.current?.getBoundingClientRect();
+      if (!rect) return;
+      const offset = viewport?.offsetTop ?? 0;
+      const above = rect.top - offset - 8;
+      const below =
+        offset + (viewport?.height ?? window.innerHeight) - rect.bottom - 8;
+      const up = below < 256 && above > below;
+      place({ up, height: Math.max(0, up ? above : below) });
+    }
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener("scroll", measure);
+    viewport?.addEventListener("resize", measure);
+    viewport?.addEventListener("scroll", measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", measure);
+      viewport?.removeEventListener("resize", measure);
+      viewport?.removeEventListener("scroll", measure);
+    };
+  }, [open]);
   const matches = filter
     ? items.filter((item) =>
         [item.label, String(item.value)].some((text) =>
@@ -387,6 +414,8 @@ function Combobox({
       {open && (
         <ul
           id={listId}
+          className={placement.up ? "combo-list-up" : undefined}
+          style={{ maxHeight: `min(16rem, 40vh, ${placement.height}px)` }}
           role="listbox"
           aria-label={t(`${label} options`, `${label}选项`)}
           onMouseDown={(e) => e.preventDefault()}

@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS jobs(
  config TEXT,selection TEXT,plan TEXT,workers INTEGER,run_id TEXT UNIQUE,status TEXT,
  created_at REAL,updated_at REAL,last_seq INTEGER DEFAULT 0,book_ready INTEGER DEFAULT 0,error_code TEXT,deleted INTEGER DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS active_output ON jobs(output_id) WHERE status IN ('queued','running','cancelling');
+CREATE INDEX IF NOT EXISTS job_outputs ON jobs(output_id);
 CREATE INDEX IF NOT EXISTS queue ON jobs(status,created_at,job_id);
 CREATE TABLE IF NOT EXISTS job_chapters(job_id TEXT REFERENCES jobs,idx INTEGER,title TEXT,status TEXT,PRIMARY KEY(job_id,idx));
 CREATE TABLE IF NOT EXISTS job_events(job_id TEXT REFERENCES jobs,seq INTEGER,event TEXT,payload TEXT,PRIMARY KEY(job_id,seq));

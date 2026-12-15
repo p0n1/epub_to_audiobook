@@ -1,5 +1,5 @@
 import { useI18n } from "./i18n";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import type { ParseOptions, OutputOptions } from "./api/types";
 import { Check } from "./shared";
 
@@ -38,6 +38,7 @@ export function Parsing({
 }) {
   const [error, setError] = useState("");
   const { t, term } = useI18n();
+  const rulesFile = useRef<HTMLInputElement>(null);
   const labels = {
     title_mode: t("Chapter titles", "章节标题"),
     newline_mode: t("Line breaks", "换行方式"),
@@ -112,9 +113,15 @@ export function Parsing({
             }
           />
         </label>
-        <label className="wide">
-          {t("Load rules from .txt", "从 .txt 文件导入规则")}
+        <div className="wide">
+          <button type="button" onClick={() => rulesFile.current?.click()}>
+            {t("Load rules from .txt", "从 .txt 文件导入规则")}
+          </button>
           <input
+            className="sr-only"
+            tabIndex={-1}
+            ref={rulesFile}
+            aria-label={t("Rules file", "规则文件")}
             type="file"
             accept=".txt"
             onChange={(e) => {
@@ -123,7 +130,7 @@ export function Parsing({
               e.target.value = "";
             }}
           />
-        </label>
+        </div>
         {error && (
           <p role="alert">
             {t(
