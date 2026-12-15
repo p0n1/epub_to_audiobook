@@ -403,6 +403,7 @@ class JobTests(Base):
         self.config.max_queued_jobs = 1
         (self.root / "hold").touch()
         first = self.submit(dict(book_id=self.bid))
+        self.wait(first["detail_url"], ["running"])
         second = self.submit(dict(book_id=self.bid), "two")
         self.submit(dict(book_id=self.bid), "three", expected=429)
         self.assertEqual(self.client.delete(first["detail_url"]).status_code, 409)
