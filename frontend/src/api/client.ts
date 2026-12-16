@@ -97,7 +97,25 @@ function uuid() {
   ).join("");
 }
 export function rejected(e: unknown) {
-  return e instanceof ApiError && !e.problem.retryable && e.status < 500;
+  // Only a complete API rejection can rule out admission behind a proxy.
+  if (
+    !(e instanceof ApiError) ||
+    ![400, 401, 403, 404, 409, 413, 422].includes(e.status)
+  )
+    return false;
+  const { code, message, field, request_id, retryable } = e.problem;
+  return (
+    retryable === false &&
+    // error_response generates a 12-byte hex request ID.
+    typeof request_id === "string" &&
+    /^[a-f0-9]{24}$/.test(request_id) &&
+    typeof code === "string" &&
+    code.length > 0 &&
+    code !== "http_error" &&
+    typeof message === "string" &&
+    message.length > 0 &&
+    (field === null || typeof field === "string")
+  );
 }
 export function intent() {
   let key: string | undefined;

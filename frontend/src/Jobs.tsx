@@ -365,8 +365,9 @@ function Retry({ job, onBusy }: { job: Detail; onBusy: (v: boolean) => void }) {
           key={key}
           label={t("Start retry", "开始重试")}
           quote={data}
-          send={(ack, key) =>
-            api.retry(job.job_id, { ...request, acknowledge_cost: ack }, key)
+          reload={reload}
+          send={(consent, key) =>
+            api.retry(job.job_id, { ...request, ...consent }, key)
           }
         />
       ) : (

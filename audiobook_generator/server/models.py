@@ -127,6 +127,7 @@ class CreateJobRequest(QuoteRequest):
     output_subdir: str | None = Field(None, max_length=100)
     worker_count: int = Field(1, ge=1)
     acknowledge_cost: bool = False
+    quote_fingerprint: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
 
 
 class JobLookupRequest(Model):
@@ -139,6 +140,7 @@ class JobLookupResponse(Model):
 
 class RetryJobRequest(Selection):
     acknowledge_cost: bool = False
+    quote_fingerprint: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
 
 
 class HealthResponse(Model):
@@ -260,6 +262,7 @@ class Chapter(Model):
 
 
 class QuoteResponse(Model):
+    quote_fingerprint: str
     selected_count: int
     skipped_count: int
     billable_count: int

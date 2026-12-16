@@ -55,6 +55,7 @@ export const provider: Provider = {
   },
 };
 export const quote: Quote = {
+  quote_fingerprint: "a".repeat(64),
   billable_chars: 80,
   billable_count: 2,
   total_chars: 80,

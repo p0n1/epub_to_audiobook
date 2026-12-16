@@ -119,14 +119,21 @@ type ConfirmProps = {
   onBusy: (value: boolean) => void;
   quote: Quote;
   label: string;
-  send: (ack: boolean, key: string) => Promise<Job>;
+  reload: () => void;
+  send: (
+    consent: { acknowledge_cost: boolean; quote_fingerprint: string },
+    key: string,
+  ) => Promise<Job>;
 };
 export function Confirm(props: ConfirmProps) {
   const { revision } = useContext(Submissions);
-  return <Confirmation key={revision} {...props} />;
+  return <Confirmation key={revision + ":" + props.quote.quote_fingerprint} {...props} />;
 }
-function Confirmation({ quote, label, send, onBusy, parent }: ConfirmProps) {
+function Confirmation({
+  quote, label, send, onBusy, parent, reload,
+}: ConfirmProps) {
   const { t, term, error: describe } = useI18n();
+  const [stale, setStale] = useState(false);
   const [ack, setAck] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -157,7 +164,10 @@ function Confirmation({ quote, label, send, onBusy, parent }: ConfirmProps) {
         sessionStorage.setItem(slot, JSON.stringify(record));
         ticket = record;
         update({ ...record, sender: submit, sending: true });
-        const result = await send(ack, key);
+        const result = await send(
+          { acknowledge_cost: ack, quote_fingerprint: quote.quote_fingerprint },
+          key,
+        );
         if (!result?.job_id) throw new Error("http_error");
         return result;
       });
@@ -180,6 +190,10 @@ function Confirmation({ quote, label, send, onBusy, parent }: ConfirmProps) {
         }
       }
       if (mounted.current) {
+        if (rejected(e) && message(e) === "stale_quote") {
+          setAck(false);
+          setStale(true);
+        }
         setError(ticket ? message(e) : "session_storage");
         setBusy(false);
         onBusy(false);
@@ -188,6 +202,18 @@ function Confirmation({ quote, label, send, onBusy, parent }: ConfirmProps) {
     }
   }
   if (blocked) return null;
+  if (stale || !quote.quote_fingerprint)
+    return (
+      <div role="alert">
+        {t(
+          "The quote changed or is unavailable. Refresh it and confirm again.",
+          "报价已变化或不可用，请刷新报价并重新确认。",
+        )}{" "}
+        <button type="button" onClick={reload}>
+          {t("Refresh quote", "刷新报价")}
+        </button>
+      </div>
+    );
   return (
     <div className="stack">
       <div className="row">

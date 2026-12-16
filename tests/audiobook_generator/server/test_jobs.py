@@ -586,6 +586,55 @@ class JobTests(Base):
         self.submit(req, expected=410)
         self.assertTrue(folder.is_dir())
 
+    def test_create_quote_change(self):
+        self.upload()
+        info = self.client.post(self.book + "/inspect", json={}).json()
+        body = dict(
+            book_id=self.bid,
+            inspection_id=info["inspection_id"],
+            chapter_indices=[1, 2, 3],
+            acknowledge_cost=True,
+        )
+        initial = self.client.post(
+            self.book + "/quote",
+            json=dict(inspection_id=info["inspection_id"], chapter_indices=[1, 2, 3]),
+        ).json()
+        self.assertEqual(info["quote_fingerprint"], initial["quote_fingerprint"])
+        body["quote_fingerprint"] = info["quote_fingerprint"]
+        (self.root / "paid").touch()
+        error = self.submit(body, expected=409)
+        self.assertEqual(error["error"]["code"], "stale_quote")
+        quote = self.client.post(self.book + "/quote", json={}).json()
+        body["quote_fingerprint"] = quote["quote_fingerprint"]
+        job = self.submit(body)
+        self.wait(job["detail_url"])
+        (self.root / "paid").unlink()
+        self.assertEqual(self.submit(body)["job_id"], job["job_id"])
+
+    def test_retry_quote_change(self):
+        self.upload()
+        (self.root / "paid").touch()
+        (self.root / "fail1").touch()
+        job = self.submit(dict(book_id=self.bid, acknowledge_cost=True))
+        result = self.wait(job["detail_url"], ["partial"])
+        url = job["detail_url"] + "/retry"
+        quote = self.client.post(url + "/quote", json={}).json()
+        self.assertEqual(quote["billable_count"], 1)
+        folder = self.config.output_root / result["output_subdir"]
+        (folder / result["artifacts"][0]["filename"]).write_bytes(b"corrupt")
+        (self.root / "fail1").unlink()
+        body = dict(acknowledge_cost=True, quote_fingerprint=quote["quote_fingerprint"])
+        error = self.submit(body, url=url, expected=409)
+        self.assertEqual(error["error"]["code"], "stale_quote")
+        fresh = self.client.post(url + "/quote", json={}).json()
+        self.assertEqual(fresh["billable_count"], 2)
+        body["quote_fingerprint"] = fresh["quote_fingerprint"]
+        denied = self.submit(dict(body, acknowledge_cost=False), url=url, expected=409)
+        self.assertEqual(denied["error"]["code"], "cost_acknowledgement_required")
+        child = self.submit(body, url=url)
+        self.wait(child["detail_url"])
+        self.assertEqual(self.submit(body, url=url)["job_id"], child["job_id"])
+
     def test_charge_retry_and_stale_inspection(self):
         self.upload()
         (self.root / "paid").touch()

@@ -36,6 +36,10 @@ def uid(prefix):
     return prefix + "_" + uuid4().hex
 
 
+def quote_response(plan):
+    return dict(plan["quote"], quote_fingerprint=plan["digest"])
+
+
 def book(conn, bid):
     row = conn.execute("SELECT * FROM books WHERE book_id=?", (bid,)).fetchone()
     if not row:
@@ -362,7 +366,7 @@ class JobManager:
                 inspection_id=iid,
                 book_id=bid,
                 **json.loads(source["metadata"]),
-                **plan["quote"],
+                **quote_response(plan),
                 chapters=result["chapters"],
                 total_chapters=len(result["chapters"]),
             )
@@ -407,7 +411,11 @@ class JobManager:
     def create_job(self, request, key, parent_id=None):
         self._validate_key(key)
         scope = parent_id or "create"
-        digest = fingerprint(request.model_dump())
+        payload = request.model_dump()
+        # Preserve pre-fingerprint idempotency records for legacy clients.
+        if request.quote_fingerprint is None:
+            del payload["quote_fingerprint"]
+        digest = fingerprint(payload)
         with self.admission:
             with self.db.read() as conn:
                 replay = conn.execute(
@@ -435,13 +443,18 @@ class JobManager:
             result = self.plan(req, parent)
             plan = result["plan"]
             if (
+                request.quote_fingerprint is not None
+                and request.quote_fingerprint != plan["digest"]
+            ):
+                raise Problem(409, "stale_quote")
+            if (
                 plan["quote"]["cost_estimate"]["kind"] != "free"
                 and not req.acknowledge_cost
             ):
                 raise Problem(409, "cost_acknowledgement_required")
             jid = uid("j")
             oid = parent["output_id"] if parent else uid("o")
-            config = req.model_dump()
+            config = req.model_dump(exclude={"quote_fingerprint"})
             if not parent:
                 config["chapter_indices"] = plan["selection"]
             else:
@@ -854,7 +867,7 @@ class JobManager:
                     chapter_indices=json.loads(row["selection"]),
                 ),
                 logs=list(db.job_logs(conn, jid, limit=500)),
-                quote=json.loads(row["plan"])["quote"],
+                quote=quote_response(json.loads(row["plan"])),
                 allowed_actions=["cancel"] if status in ACTIVE else ["retry", "delete"],
             )
 

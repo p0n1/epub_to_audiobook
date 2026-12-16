@@ -508,8 +508,9 @@ function Editor({
                       key={JSON.stringify(job)}
                       label={t("Create audiobook", "创建有声书")}
                       quote={quote.data}
-                      send={(ack, key) =>
-                        api.create({ ...job, acknowledge_cost: ack }, key)
+                      reload={quote.reload}
+                      send={(consent, key) =>
+                        api.create({ ...job, ...consent }, key)
                       }
                     />
                   ) : (

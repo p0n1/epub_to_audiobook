@@ -19,7 +19,7 @@ from starlette.staticfiles import StaticFiles
 from . import credentials, providers, streaming
 from . import models as m
 from .config import ServerConfig
-from .job_manager import JobManager, book
+from .job_manager import JobManager, book, quote_response
 from .security import AuthManager, SecurityMiddleware, error_response
 from .storage import open_verified_file, receive_upload
 
@@ -235,9 +235,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
 
     @app.post("/api/books/{book_id}/quote")
     def quote(book_id: str, body: m.QuoteRequest) -> m.QuoteResponse:
-        return manager().plan(m.CreateJobRequest(book_id=book_id, **body.model_dump()))[
-            "plan"
-        ]["quote"]
+        req = m.CreateJobRequest(book_id=book_id, **body.model_dump())
+        return quote_response(manager().plan(req)["plan"])
 
     @app.get("/api/books/{book_id}/cover")
     def cover(request: Request, book_id: str):
@@ -305,7 +304,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     def retry_quote(
         job_id: str, body: m.RetryJobRequest = DEFAULT_RETRY
     ) -> m.QuoteResponse:
-        return manager().plan(*manager().retry_request(job_id, body))["plan"]["quote"]
+        req, parent = manager().retry_request(job_id, body)
+        return quote_response(manager().plan(req, parent)["plan"])
 
     @app.post("/api/jobs/{job_id}/retry", status_code=202)
     def retry(

@@ -97,6 +97,7 @@ export interface QuoteRequest extends InspectRequest, Selection {
 }
 export interface RetryRequest extends Selection {
   acknowledge_cost: boolean;
+  quote_fingerprint?: string;
 }
 export interface CreateRequest extends QuoteRequest, RetryRequest {
   book_id: string;
@@ -114,6 +115,7 @@ export interface Upload extends Book {
   sha256: string;
 }
 export interface Quote {
+  quote_fingerprint: string;
   selected_count: number;
   skipped_count: number;
   billable_count: number;

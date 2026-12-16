@@ -46,7 +46,7 @@ const failure = (status: number, message: string) =>
         message,
         field: null,
         retryable: status === 503,
-        request_id: "1",
+        request_id: "1".repeat(24),
       },
     },
     status,
@@ -140,6 +140,7 @@ it("uploads, re-inspects, quotes disjoint chapters and reuses a key only on tran
   expect(keys[1]).toBe(keys[0]);
   expect(JSON.parse(String(creates[0].body))).toMatchObject({
     chapter_indices: [1, 3],
+    quote_fingerprint: quote.quote_fingerprint,
     inspection_id: "i2",
     parse: { footnote_mode: "inline" },
     acknowledge_cost: true,
@@ -227,7 +228,7 @@ it("binds same-origin audio, escapes chapter titles and confirms paid failed-onl
   await waitFor(() => expect(location.pathname).toBe("/jobs/child"));
   expect(retry).toHaveBeenCalledWith(
     "a",
-    { chapter_indices: [2], acknowledge_cost: true },
+    { chapter_indices: [2], acknowledge_cost: true, quote_fingerprint: quote.quote_fingerprint },
     expect.any(String),
   );
 });
@@ -1615,4 +1616,63 @@ it("drops expired recovery markers without sending their keys", async () => {
   expect(await screen.findByLabelText(/I accept/)).not.toBeChecked();
   expect(sessionStorage.length).toBe(0);
   expect(lookup).not.toHaveBeenCalled();
+});
+
+it.each([
+  [400, () => json({
+    error: {
+      code: "proxy_error", message: "Bad request", field: null,
+      request_id: "proxy-123", retryable: false,
+    },
+  }, 400)],
+  [408, () => failure(408, "Timeout")],
+  [403, () => new Response("Forbidden", { status: 403 })],
+  [422, () => json({ error: { code: "invalid_request", retryable: false } }, 422)],
+] as const)("preserves recovery after an ambiguous first %i", async (_, response) => {
+  history.replaceState(null, "", "/books/b");
+  inspectBook();
+  vi.spyOn(api, "lookup").mockResolvedValue({ job_id: null });
+  const post = vi.fn().mockResolvedValueOnce(response()).mockResolvedValueOnce(json(job));
+  vi.stubGlobal("fetch", post);
+  render(<App />);
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  await click("Create audiobook");
+  await screen.findByRole("alert");
+  const key = post.mock.calls[0][1].headers.get("Idempotency-Key");
+  expect(sessionStorage.getItem("eta_pending_job")).toContain(key);
+  await click("Create audiobook");
+  await screen.findByText("← All jobs");
+  expect(post.mock.calls[1][1].headers.get("Idempotency-Key")).toBe(key);
+});
+
+it.each(["create", "retry"])("requires a fresh quote and consent after stale %s", async (kind) => {
+  const retry = kind === "retry";
+  history.replaceState(null, "", retry ? "/jobs/a" : "/books/b");
+  inspectBook();
+  vi.spyOn(api, "retryQuote").mockResolvedValue(quote);
+  const post = vi.fn().mockResolvedValueOnce(json({
+    error: { code: "stale_quote", message: "Stale quote", field: null,
+      request_id: "a".repeat(24), retryable: false },
+  }, 409)).mockResolvedValueOnce(json(job));
+  vi.stubGlobal("fetch", post);
+  render(<App />);
+  if (retry) await click("retry");
+  const label = retry ? "Start retry" : "Create audiobook";
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  await click(label);
+  await screen.findByRole("alert");
+  expect(JSON.parse(post.mock.calls[0][1].body).quote_fingerprint).toBe("a".repeat(64));
+  expect(screen.queryByText(label)).toBeNull();
+  const fresh = { ...quote, quote_fingerprint: "b".repeat(64) };
+  vi.mocked(api.retryQuote).mockResolvedValue(fresh);
+  vi.mocked(api.inspect).mockResolvedValue({
+    ...book, ...fresh, chapters, total_chapters: 3, inspection_id: "i",
+  });
+  await click("Refresh quote");
+  expect(await screen.findByLabelText(/I accept/)).not.toBeChecked();
+  expect(screen.getByText(label)).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/I accept/));
+  await click(label);
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+  expect(JSON.parse(post.mock.calls[1][1].body).quote_fingerprint).toBe(fresh.quote_fingerprint);
 });
