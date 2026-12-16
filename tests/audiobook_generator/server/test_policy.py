@@ -243,6 +243,8 @@ class PolicyTests(unittest.TestCase):
                         "PIPER_NOISEW": "0.333",
                     },
                 )
+            self.assertEqual(run.call_args.kwargs["labels"], {"eta.run": "r_one"})
+            run.return_value.remove.assert_called_once_with(force=True, v=True)
 
     def test_linuxserver_retry_preserves_legacy_silence_fingerprint(self):
         self.config = ServerConfig(output_root=self.temp, allow_piper_docker=True)
@@ -350,7 +352,7 @@ class PolicyTests(unittest.TestCase):
             listing.assert_called_once_with(
                 all=True, filters={"label": "eta.run=r_one"}
             )
-        owned.remove.assert_called_once_with(force=True)
+        owned.remove.assert_called_once_with(force=True, v=True)
         other.remove.assert_not_called()
 
     def test_no_follow(self):

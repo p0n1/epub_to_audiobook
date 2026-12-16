@@ -359,7 +359,7 @@ def cleanup_piper(run_id):
         )
         for container in containers:
             if (container.labels or {}).get("eta.run") == run_id:
-                container.remove(force=True)
+                container.remove(force=True, v=True)
     except Exception:
         logging.getLogger(__name__).warning("Piper cleanup unavailable for %s", run_id)
 
@@ -395,7 +395,7 @@ def managed_piper(config, general, spec, cancel):
         )
         yield
     finally:
-        container.remove(force=True)
+        container.remove(force=True, v=True)
 
 
 def run_conversion_worker(config, spec, cancel, pipe):
