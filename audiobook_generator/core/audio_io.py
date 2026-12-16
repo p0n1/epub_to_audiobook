@@ -188,10 +188,11 @@ def probe_audio_stream(file_path: str, cancel_event: Event | None = None, timeou
 
 
 @contextmanager
-def stage_atomic_output(output_path: str):
-    destination = Path(output_path).absolute()
+def stage_atomic_output(output_path: str, *, chapter: bool = False):
+    # Keep the provider's chapter filename and native temporary path (relative on Python 3.11).
+    destination = Path(output_path) if chapter else Path(output_path).absolute()
     with TemporaryDirectory(dir=destination.parent) as directory:
-        staged = Path(directory) / ("output" + destination.suffix)
+        staged = Path(directory) / (("chapter" if chapter else "output") + destination.suffix)
         yield staged
         os.replace(staged, destination)
 

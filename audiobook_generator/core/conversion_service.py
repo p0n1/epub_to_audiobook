@@ -3,7 +3,6 @@
 import logging
 import mimetypes
 import os
-import tempfile
 import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -22,6 +21,7 @@ from audiobook_generator.core.audio_io import (
     RAW_FORMATS,
     check_cancelled,
     defer_merge_validation,
+    stage_atomic_output,
     validate_playable_audio,
 )
 from audiobook_generator.core.audio_packager import package_m4b
@@ -136,14 +136,9 @@ class ConversionResult:
     book_ready: bool = False
     manifest_path: str | None = None
 
-
-@contextmanager
-def _staged_output(path):
-    """Replace the destination entry without following an existing file symlink."""
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as staging_dir:
-        staged_path = os.path.join(staging_dir, "output")
-        yield staged_path
-        os.replace(staged_path, path)
+    def _cancel(self):
+        self.cancelled = True
+        self.status = "cancelled"
 
 
 def _plan_outputs(config, provider, chapters, book_title, author):
@@ -163,30 +158,25 @@ def _process_chapter(
     cancel_event: threading.Event | None = None, *, paths: ChapterPaths, skip: bool, on_text=None,
 ) -> tuple[str, str | None]:
     if config.output_text:
-        with _staged_output(paths.text) as staged_path:
-            with open(staged_path, "w", encoding="utf-8") as text_file:
-                text_file.write(text)
+        with stage_atomic_output(paths.text) as staged:
+            staged.write_text(text, encoding="utf-8")
         if on_text is not None:
             on_text(paths.text)
     if config.preview:
         return "chapter_completed", None
 
-    output_file = paths.audio
-    audio_ext = os.path.splitext(output_file)[1]
     if skip:
-        return "chapter_skipped", output_file
+        return "chapter_skipped", paths.audio
 
-    with tempfile.TemporaryDirectory(dir=config.output_folder) as staging_dir:
-        staged_file = os.path.join(staging_dir, "chapter" + audio_ext)
-        with defer_merge_validation(staged_file):
-            provider.text_to_speech(text, staged_file, tags)
+    with stage_atomic_output(paths.audio, chapter=True) as staged:
+        with defer_merge_validation(staged):
+            provider.text_to_speech(text, str(staged), tags)
         check_cancelled(cancel_event)
-        if os.path.islink(staged_file) or not os.path.isfile(staged_file) or not os.path.getsize(staged_file):
+        if staged.is_symlink() or not staged.is_file() or not staged.stat().st_size:
             raise ValueError("Provider produced missing or empty audio")
-        validate_playable_audio(staged_file, cancel_event)
+        validate_playable_audio(staged, cancel_event)
         check_cancelled(cancel_event)
-        os.replace(staged_file, output_file)
-    return "chapter_completed", output_file
+    return "chapter_completed", paths.audio
 
 
 def _select_indices(config: GeneralConfig, chapter_indices: Sequence[int] | None, count: int) -> list[int]:
@@ -215,6 +205,53 @@ def _close_provider(provider):
     close = getattr(provider, "close", None)
     if close is not None:
         close()
+
+
+def _run_workers(worker, count, cancel_event):
+    with ThreadPoolExecutor(max_workers=count) as executor:
+        pending = set()
+        try:
+            for _ in range(count):
+                pending.add(executor.submit(worker))
+            while pending:
+                done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                for future in done:
+                    future.result()
+        except KeyboardInterrupt:
+            # Signal running providers before executor shutdown waits for them.
+            cancel_event.set()
+    for future in pending:
+        future.result()
+
+
+def _finish_conversion(result: ConversionResult, config: GeneralConfig, m4b_filename, cancel_event):
+    """Finalize chapter order and status before the manifest is published."""
+    result.completed_chapters.sort()
+    result.skipped_chapters.sort()
+    result.failed_chapters.sort()
+    result.output_files.sort()
+    package = config.output_m4b and not config.preview
+    if cancel_event.is_set():
+        result._cancel()
+    elif result.failed_chapters:
+        if package:
+            logger.warning("M4B packaging skipped because one or more chapters failed.")
+        result.status = "partial" if result.completed_chapters or result.skipped_chapters else "failed"
+    elif package and result.output_files:
+        try:
+            path = package_m4b(
+                result.output_files, os.path.join(config.output_folder, m4b_filename),
+                book_title=result.book_title, book_author=result.book_author,
+                cover_path=result.cover_path, cancel_event=cancel_event, bitrate=config.m4b_bitrate,
+            )
+        except KeyboardInterrupt:
+            cancel_event.set()
+            path = None
+        if cancel_event.is_set():
+            result._cancel()
+        elif path is not None:
+            result.m4b_path = path
+            logger.info("Created M4B audiobook at %s", path)
 
 
 class ConversionService:
@@ -367,6 +404,22 @@ class ConversionService:
                     **details,
                 ))
 
+        if self._on_inspection is not None:
+            self._on_inspection(inspection, len(chapters))
+
+        should_confirm = not (inspection.is_free or config.no_prompt or config.preview)
+        if not cancel_event.is_set() and should_confirm and confirm_callback is not None:
+            try:
+                result.cancelled = not confirm_callback(inspection)
+            except KeyboardInterrupt:
+                cancel_event.set()
+        if result.cancelled or cancel_event.is_set():
+            result._cancel()
+            emit("cancelled")
+            return result
+
+        worker_count = min(len(indices), max(1, int(config.worker_count or 1)))
+
         def process(idx: int, get_worker_provider) -> None:
             nonlocal completed_count
             chapter = chapters[idx - 1]
@@ -409,23 +462,6 @@ class ConversionService:
                 completed_count += 1
                 emit(event_type, chapter_idx=idx, chapter_title=title, output_file=output_file, error=error)
 
-        if self._on_inspection is not None:
-            self._on_inspection(inspection, len(chapters))
-
-        should_confirm = not (inspection.is_free or config.no_prompt or config.preview)
-        if not cancel_event.is_set() and should_confirm and confirm_callback is not None:
-            try:
-                result.cancelled = not confirm_callback(inspection)
-            except KeyboardInterrupt:
-                cancel_event.set()
-        if result.cancelled or cancel_event.is_set():
-            result.cancelled = True
-            result.status = "cancelled"
-            emit("cancelled")
-            return result
-
-        max_workers = max(1, int(config.worker_count or 1))
-
         def run_worker():
             worker_provider = None
 
@@ -457,61 +493,17 @@ class ConversionService:
                 if not config.preview and inspection.cover is not None:
                     ext = _ext_for_mime(inspection.cover.mime)
                     result.cover_path = os.path.join(result.output_folder, f"cover.{ext}")
-                    with _staged_output(result.cover_path) as staged_path:
-                        with open(staged_path, "wb") as cover_file:
-                            cover_file.write(inspection.cover.data)
+                    with stage_atomic_output(result.cover_path) as staged:
+                        staged.write_bytes(inspection.cover.data)
                     if run_id:
                         job.record_file(result.cover_path, "cover")
 
                 emit("started")
                 if not cancel_event.is_set():
-                    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                        pending = set()
-                        try:
-                            for _ in range(min(max_workers, len(indices))):
-                                pending.add(executor.submit(run_worker))
-                            while pending:
-                                done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
-                                for future in done:
-                                    future.result()
-                        except KeyboardInterrupt:
-                            cancel_event.set()
-                    for future in pending:
-                        future.result()
-
-                result.completed_chapters.sort()
-                result.skipped_chapters.sort()
-                result.failed_chapters.sort()
-                result.output_files.sort()
-                result.cancelled = cancel_event.is_set()
-                if config.output_m4b and not config.preview and not result.cancelled:
-                    if result.failed_chapters:
-                        logger.warning("M4B packaging skipped because one or more chapters failed.")
-                    elif result.output_files:
-                        try:
-                            m4b_path = package_m4b(
-                                result.output_files,
-                                os.path.join(config.output_folder, m4b_filename),
-                                book_title=result.book_title,
-                                book_author=result.book_author,
-                                cover_path=result.cover_path,
-                                cancel_event=cancel_event,
-                                bitrate=config.m4b_bitrate,
-                            )
-                        except KeyboardInterrupt:
-                            cancel_event.set()
-                            m4b_path = None
-                        result.cancelled = cancel_event.is_set()
-                        if not result.cancelled and m4b_path is not None:
-                            result.m4b_path = m4b_path
-                            logger.info("Created M4B audiobook at %s", m4b_path)
-                if result.cancelled:
-                    result.status = "cancelled"
-                elif result.failed_chapters:
-                    result.status = "partial" if result.completed_chapters or result.skipped_chapters else "failed"
+                    _run_workers(run_worker, worker_count, cancel_event)
+                _finish_conversion(result, config, m4b_filename, cancel_event)
         except InterruptedError:
-            result.cancelled = True
-            result.status = "cancelled"
+            result._cancel()
         except Exception as exc:
             result.status = "failed"
             result.error = str(exc) or type(exc).__name__

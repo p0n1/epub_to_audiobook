@@ -1,3 +1,4 @@
+import json
 import threading
 import unittest
 from pathlib import Path
@@ -7,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from audiobook_generator.book_parsers.base_book_parser import BaseBookParser
 from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core.audio_io import validate_playable_audio
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.conversion_service import (
     ChapterInfo,
@@ -344,6 +346,25 @@ class TestConversionService(unittest.TestCase):
         self.assertEqual(result.status, "cancelled")
         self.assertIsNone(result.m4b_path)
         self.assertEqual(events[-1], ConversionEvent("cancelled", completed_chapters=1, total_chapters=1))
+
+    def test_cancellation_after_validation_preserves_previous_audio(self):
+        self.output.mkdir()
+        original = wav_tone(80, 220).getvalue()
+        self.chapter_path(1).write_bytes(original)
+        cancel = threading.Event()
+
+        def validate_then_cancel(path, cancel_event):
+            validate_playable_audio(path, cancel_event)
+            cancel.set()
+
+        with patch("audiobook_generator.core.conversion_service.validate_playable_audio", validate_then_cancel):
+            result = self.service.convert(self.config, chapter_indices=[1], cancel_event=cancel)
+
+        self.assertEqual(self.chapter_path(1).read_bytes(), original)
+        self.assertEqual(result.status, "cancelled")
+        self.assertEqual(result.completed_chapters, [])
+        self.assertEqual(result.failed_chapters, [])
+        self.assertEqual(json.loads(Path(result.manifest_path).read_bytes())["status"], "cancelled")
 
     def test_worker_cancellation_is_not_a_chapter_failure(self):
         cancel = threading.Event()
