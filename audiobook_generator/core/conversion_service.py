@@ -42,6 +42,7 @@ from audiobook_generator.utils.filename_sanitizer import (
     make_safe_filename,
     plan_chapter_paths,
 )
+from audiobook_generator.utils.pauses import MarkedText
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,23 @@ def _ext_for_mime(mime: str) -> str:
         return _MIME_TO_EXT[mime]
     ext = mimetypes.guess_extension(mime)
     return ext.lstrip(".") if ext else "jpg"
+
+
+def _text_preview(text: str, limit: int = 200) -> str:
+    if not isinstance(text, MarkedText):
+        return text[:limit]
+
+    separator = "\n\n"
+    parts = []
+    length = 0
+    for paragraph in text.paragraphs:
+        if parts:
+            length += len(separator)
+        parts.append(paragraph[:limit])
+        length += len(paragraph)
+        if length >= limit:
+            break
+    return separator.join(parts)[:limit]
 
 
 @dataclass
@@ -243,7 +261,7 @@ class ConversionService:
         for idx in indices:
             chapter = chapters[idx - 1]
             title, text = chapter.display_title, chapter.text
-            chapter_info.append(ChapterInfo(idx, title, len(text), text[:200]))
+            chapter_info.append(ChapterInfo(idx, title, len(text), _text_preview(text)))
         total_chars = sum(chapter.char_count for chapter in chapter_info)
         billable = sum(ch.char_count for ch in chapter_info if ch.idx not in skipped)
         estimate = getattr(provider, "get_cost_estimate", lambda _: None)(billable)

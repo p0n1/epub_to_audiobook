@@ -10,6 +10,14 @@ from audiobook_generator.utils.filename_sanitizer import (
 
 
 class TestFilenameSanitizer(unittest.TestCase):
+    def test_m4b_prefixes_only_windows_device_names(self):
+        for title, expected in (
+            ("CON", "_CON.m4b"), ("nul", "_nul.m4b"), ("AUX.1", "_AUX.1.m4b"),
+            ("COM¹", "_COM1.m4b"), ("Console", "Console.m4b"), ("Book.1", "Book.1.m4b"),
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(make_safe_filename(title, None, ".", ".m4b"), expected)
+
     def test_normalizes_title_and_replaces_unsafe_characters(self):
         with TemporaryDirectory() as output_dir:
             filename = make_safe_filename('  Ｃhapter  one: "你好"/intro. ', 7, output_dir, "mp3")

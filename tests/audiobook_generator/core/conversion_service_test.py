@@ -16,6 +16,7 @@ from audiobook_generator.core.conversion_service import (
 from audiobook_generator.core.cover_image import CoverImage
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.utils.filename_sanitizer import make_safe_filename
+from audiobook_generator.utils.pauses import MarkedText
 from tests.test_utils import wav_tone
 
 
@@ -61,6 +62,17 @@ class TestConversionService(unittest.TestCase):
         return self.output / make_safe_filename(
             self.chapters[idx - 1][0], idx, str(self.output), ext, collision_check=False,
         )
+
+    def test_preview_preserves_only_literal_break_markers(self):
+        paragraphs = ("CHAPTER I.", "START IN LIFE", "Literal @BRK# here.", "x" * 300)
+        text = MarkedText(paragraphs)
+        self.parser.get_chapters.return_value = [("Second", text)]
+
+        result = self.service.inspect_book(self.config)
+
+        self.assertEqual(result.chapters[0].text_preview, "\n\n".join(paragraphs)[:200])
+        self.assertEqual(result.total_chars, len(text))
+        self.metadata_provider.estimate_cost.assert_called_once_with(len(text))
 
     def test_inspection_metadata_and_previews_are_read_only(self):
         self.config.output_text = True

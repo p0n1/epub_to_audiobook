@@ -68,8 +68,8 @@ def make_safe_filename(
     name_max = _detect_name_max(output_dir)
 
     if idx is None:
-        prefix = ""
         base = _sanitize_base_name(title)
+        prefix = "_" if _is_windows_device_name(base) else ""
     else:
         prefix = f"{idx:04d}_"
         normalized = unicodedata.normalize("NFKC", title or "")
@@ -163,11 +163,15 @@ def render_filename_template(template, *, idx, title, book_title, author, max_by
     return name
 
 
+def _is_windows_device_name(name):
+    device = name.partition(".")[0].rstrip().upper()
+    return re.fullmatch(r"CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", device) is not None
+
+
 def _validate_stem(name):
     if _UNSAFE_LITERAL.search(name):
         raise ValueError("Unsafe filename component")
-    device = name.partition(".")[0].rstrip().upper()
-    if not name or re.fullmatch(r"CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", device):
+    if not name or _is_windows_device_name(name):
         raise ValueError(f"Empty or reserved filename: {name!r}")
 
 
