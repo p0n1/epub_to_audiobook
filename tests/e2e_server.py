@@ -8,13 +8,18 @@ import uvicorn
 
 from audiobook_generator.server.app import create_app
 from audiobook_generator.server.config import ServerConfig
-from audiobook_generator.tts_providers.base_tts_provider import CostEstimate
 from tests.audiobook_generator.server.test_jobs import Fake, synthetic
 
 
 class PaidFake(Fake):
-    def get_cost_estimate(self, count):
-        return CostEstimate("estimated", 0.05, "Test estimate")
+    def text_to_speech(self, text, path, tags):
+        super().text_to_speech(text, path, tags)
+        # Hold the staged WAV inside the provider until the UI cancels this job.
+        gate = self.root / "block2"
+        if tags.idx == 2 and gate.exists():
+            gate.rename(self.root / "blocked2")
+            if not self.config._cancel_event.wait(30):
+                raise AssertionError("Expected cancellation during chapter 2")
 
 
 class SmokeServer(uvicorn.Server):
@@ -40,6 +45,7 @@ def main(root: Path):
             raise RuntimeError("Build the SPA with npm --prefix frontend run build")
         (root / "sample.epub").write_bytes(synthetic())
         config.data_dir.mkdir(mode=0o700)
+        (config.data_dir / "paid").touch()
         # Keep even a fast conversion active until Chromium connects to SSE.
         (config.data_dir / "hold").touch()
         server = SmokeServer(

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, unlink } from "node:fs/promises";
+import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -25,12 +25,20 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
 `;
 
 test("approve paid chapters and download the audiobook ZIP", ({ page }) =>
-  smoke(page, false));
+  smoke(page, "zip"));
 
 test("recover a paid job after a lost response and reload", ({ page }) =>
-  smoke(page, true));
+  smoke(page, "reload"));
 
-async function smoke(page: Page, dropResponse: boolean) {
+test("retry only failed synthesis and download the complete M4B", ({ page }) =>
+  smoke(page, "partial"));
+
+test("cancel during chapter 2 and resume with chapter 1 intact", ({ page }) =>
+  smoke(page, "cancelled"));
+
+async function smoke(page: Page, scenario: "zip" | "reload" | "partial" | "cancelled") {
+  const dropResponse = scenario === "reload";
+  const recovery = scenario === "partial" || scenario === "cancelled";
   const python = interpreter();
   const root = await mkdtemp(join(tmpdir(), "eta-smoke-"));
   const server = spawn(python, ["-m", "tests.e2e_server", root], {
@@ -60,21 +68,36 @@ async function smoke(page: Page, dropResponse: boolean) {
       lines.once("close", () => reject(new Error("Server exited before startup")));
     });
     await page.goto(url);
-    await page.locator('input[type="file"]').setInputFiles(join(root, "sample.epub"));
+    const [inspect] = await Promise.all([
+      page.waitForResponse(/\/inspect$/),
+      page.locator('input[type="file"]').setInputFiles(join(root, "sample.epub")),
+    ]);
+    const { total_chars: totalChars } = await inspect.json();
     await expect(page.locator(".chapter summary")).toHaveText(
       ["Chapter 1", "Chapter 2", "Chapter 3"],
       { timeout: 15_000 },
     );
 
-    const [quote] = await Promise.all([
-      page.waitForResponse(/\/quote$/),
-      page.getByRole("checkbox", { name: "2", exact: true }).uncheck(),
-    ]);
-    expect(quote.ok()).toBeTruthy();
-    await expect(page.getByText("2 selected")).toBeVisible();
-    await expect(page.getByText("$0.05")).toBeVisible();
-
+    const data = join(root, ".eta_server");
+    if (recovery) {
+      await writeFile(join(data, scenario === "partial" ? "fail2" : "block2"), "");
+      if (scenario === "partial") {
+        await page.getByText("Output settings", { exact: true }).click();
+        await page.getByRole("checkbox", { name: "Create M4B" }).check();
+      }
+      await expect(page.getByText("3 selected · 0 skipped")).toBeVisible();
+    } else {
+      const [quote] = await Promise.all([
+        page.waitForResponse(/\/quote$/),
+        page.getByRole("checkbox", { name: "2", exact: true }).uncheck(),
+      ]);
+      expect(quote.ok()).toBeTruthy();
+      await expect(page.getByText("2 selected")).toBeVisible();
+    }
     const create = page.getByRole("button", { name: "Create audiobook" });
+    // Fake charges one cent per character across three equal-length chapters.
+    const chars = recovery ? totalChars : totalChars / 3 * 2;
+    await expect(page.locator("form .badge.estimated")).toHaveText(`estimated · $${chars * 0.01}`);
     await expect(create).toBeDisabled();
     await page.getByRole("checkbox", { name: "I accept the potential charges" }).check();
     let submit = create;
@@ -115,7 +138,12 @@ async function smoke(page: Page, dropResponse: boolean) {
       expect(await jobs.json()).toMatchObject([{ job_id: original }]);
     }
     expect(stream.headers()["content-type"]).toContain("text/event-stream");
-    await unlink(join(root, ".eta_server", "hold"));
+    await unlink(join(data, "hold"));
+    if (recovery) {
+      await retryBook(page, data, scenario, totalChars);
+      expect(errors).toEqual([]);
+      return;
+    }
     await expect(page.locator(".badge.succeeded")).toBeVisible({ timeout: 15_000 });
     await expect(page.locator("audio")).toBeVisible();
     const files = ["0001_Chapter_1.wav", "0003_Chapter_3.wav"];
@@ -143,6 +171,98 @@ async function smoke(page: Page, dropResponse: boolean) {
       server.kill("SIGKILL");
     }
     await closed;
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   }
+}
+
+async function retryBook(page: Page, data: string, status: "partial" | "cancelled", totalChars: number) {
+  const timeout = 15_000;
+  const calls = async () => (await readFile(join(data, "calls"), "utf8")).trim().split(/\s+/);
+  const files = ["0001_Chapter_1.wav", "0002_Chapter_2.wav", "0003_Chapter_3.wav"];
+  const audio = page.locator(".artifact-audio span");
+  const cancelled = status === "cancelled";
+  if (cancelled) {
+    await expect.poll(() => existsSync(join(data, "blocked2")), { timeout }).toBe(true);
+    await page.getByRole("button", { name: /^cancel$/i }).click();
+  }
+  await expect(page.locator(".summary .badge." + status)).toBeVisible({ timeout });
+  expect(await calls()).toEqual(cancelled ? ["1", "2"] : ["1", "2", "3"]);
+  await expect(audio).toHaveText(cancelled ? [files[0]] : [files[0], files[2]]);
+  const states = page.locator("section").filter({
+    has: page.getByRole("heading", { name: "Chapters", exact: true }),
+  }).locator(".badge");
+  await expect(states).toHaveText(cancelled
+    ? ["completed", "cancelled", "cancelled"]
+    : ["completed", "failed", "completed"]);
+  if (!cancelled) await unlink(join(data, "fail2"));
+
+  const [response] = await Promise.all([
+    page.waitForResponse(/\/retry\/quote$/),
+    page.getByRole("button", { name: /^retry$/i }).click(),
+  ]);
+  const quote = await response.json();
+  const billable = cancelled ? 2 : 1;
+  expect(quote).toMatchObject({
+    selected_count: 3,
+    skipped_count: 3 - billable,
+    billable_count: billable,
+    total_chars: totalChars,
+    billable_chars: totalChars / 3 * billable,
+  });
+  expect(quote.billable_chars).toBeGreaterThan(0);
+  const amount = quote.billable_chars * 0.01;
+  expect(quote.cost_estimate).toMatchObject({ kind: "estimated", amount });
+  expect(quote.quote_fingerprint).toMatch(/\S/);
+  const panel = page.locator(".panel").filter({
+    has: page.getByRole("heading", { name: "Retry chapters", exact: true }),
+  });
+  await expect(panel.locator(".badge.estimated")).toHaveText(`estimated · $${amount}`);
+  await expect(panel.getByText(billable + " billable chapter")).toBeVisible();
+  const start = panel.getByRole("button", { name: "Start retry" });
+  const consent = panel.getByRole("checkbox", { name: "I accept the potential charges" });
+  await expect(start).toBeDisabled();
+  await expect(consent).not.toBeChecked();
+  await consent.check();
+  const [retry] = await Promise.all([
+    page.waitForResponse(/\/retry$/),
+    start.click(),
+  ]);
+  expect(retry.request().method()).toBe("POST");
+  expect(retry.request().postDataJSON()).toMatchObject({
+    quote_fingerprint: quote.quote_fingerprint,
+    acknowledge_cost: true,
+  });
+  expect(retry.status()).toBe(202);
+  await expect(page).toHaveURL(new URL("/jobs/" + (await retry.json()).job_id, page.url()).href);
+  await expect(page.locator(".summary .badge.succeeded").filter({ hasText: /^succeeded$/ })).toBeVisible({ timeout });
+  await expect(page.getByText("Book ready", { exact: true })).toBeVisible();
+  await expect(states).toHaveText(cancelled
+    ? ["skipped", "completed", "completed"]
+    : ["skipped", "completed", "skipped"]);
+  expect(await calls()).toEqual(cancelled ? ["1", "2", "2", "3"] : ["1", "2", "3", "2"]);
+  await expect(audio).toHaveText(files);
+  if (!cancelled) await checkM4b(page);
+}
+
+async function checkM4b(page: Page) {
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.locator(".artifact-m4b").getByRole("link").click(),
+  ]);
+  expect(download.suggestedFilename()).toMatch(/\.m4b$/i);
+  const path = await download.path();
+  const probe = JSON.parse(execFileSync("ffprobe", [
+    "-v", "error", "-select_streams", "a", "-show_streams", "-show_chapters",
+    "-show_format", "-of", "json", path,
+  ], { encoding: "utf8" }));
+  expect(probe.streams).toMatchObject([{ codec_name: "aac" }]);
+  expect(probe.chapters).toHaveLength(3);
+  // Fake emits 3,200 frames at 16 kHz for each chapter.
+  for (const [i, chapter] of probe.chapters.entries()) {
+    expect(chapter.tags.title).toBe("Chapter " + (i + 1));
+    expect(Number(chapter.start_time)).toBeCloseTo(i * 0.2, 2);
+    expect(Number(chapter.end_time)).toBeCloseTo((i + 1) * 0.2, 2);
+  }
+  expect(Number(probe.format.duration)).toBeCloseTo(0.6, 1);
+  execFileSync("ffmpeg", ["-v", "error", "-xerror", "-i", path, "-map", "0:a:0", "-f", "null", "-"]);
 }
