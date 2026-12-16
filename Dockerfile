@@ -32,6 +32,7 @@ COPY audiobook_generator/ ./audiobook_generator/
 COPY --from=frontend /audiobook_generator/server/static/ ./audiobook_generator/server/static/
 COPY entrypoint.sh /entrypoint.sh
 RUN pip install --no-cache-dir --no-deps . && \
+    rm -rf /app_src/build /app_src/epub_to_audiobook.egg-info && \
     useradd --create-home --uid 1000 appuser && \
     install -d -o appuser -g appuser /app /app/logs /app/.eta_server /app/audiobook_output /home/appuser/.cache && \
     chmod -R a+rX /app_src && chmod 755 /entrypoint.sh

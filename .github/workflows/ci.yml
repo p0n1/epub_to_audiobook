@@ -206,3 +206,13 @@ jobs:
               assert target.read_bytes() == b"new"
           '
           done
+      - name: Check offline preview JSON for both CLI entrypoints
+        shell: bash
+        run: |
+          check_preview() {
+            docker run --rm --network none -v "$PWD/examples:/examples:ro" eta-smoke "$@" \
+              /examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub --preview --json |
+              python3 -c 'import json, sys; assert json.load(sys.stdin)["chapters"]'
+          }
+          check_preview
+          check_preview epub-to-audiobook

@@ -17,13 +17,13 @@ nosetests.xml
 coverage.xml
 *.cover
 *.log
-venv
 .venv/
 *.egg-info/
 __pycache__
 .env
 .mypy_cache
 .pytest_cache
+.ruff_cache/
 .hypothesis
 .github
 .vscode
@@ -35,9 +35,12 @@ examples/
 audiobook_output/
 private_examples/
 tests
+docs/
 logs/
 venv/
 frontend/node_modules/
 frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
 audiobook_generator/server/static/
 .eta_server/
