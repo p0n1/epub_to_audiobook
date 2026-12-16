@@ -151,12 +151,58 @@ class Base(unittest.TestCase):
 
 class InspectionBudgetTests(unittest.TestCase):
     def setUp(self):
-        self.config = Mock(inspect_timeout_seconds=60, conversion_timeout_seconds=900)
+        self.config = Mock(
+            inspect_timeout_seconds=60,
+            conversion_timeout_seconds=900,
+            shutdown_grace_seconds=10,
+        )
         spawn = self.enterContext(patch.object(worker, "SPAWN"))
         self.enterContext(patch.object(worker, "stop_process"))
         self.reader = MagicMock()
         spawn.Pipe.return_value = self.reader, MagicMock()
-        spawn.Process.return_value.exitcode = 0
+        self.proc = spawn.Process.return_value
+        self.proc.exitcode = 0
+
+    def consume(self, **options):
+        from audiobook_generator.server.job_manager import JobManager
+
+        spec = dict(job_id="job", **options)
+        cancel = Mock()
+        cancel.is_set.return_value = False
+        return JobManager.consume(Mock(config=self.config), spec, cancel)
+
+    def test_worker_exits_between_poll_and_liveness_check(self):
+        self.reader.poll.side_effect = [False, True, True]
+        self.proc.is_alive.return_value = False
+        self.reader.recv_bytes.side_effect = [
+            b'["job", 1, "final", "stale_plan"]',
+            EOFError,
+        ]
+        self.assertEqual(self.consume(), "stale_plan")
+
+    @patch("audiobook_generator.server.job_manager.time")
+    def test_final_needs_clean_exit_within_grace_and_deadline(self, clock):
+        clock.monotonic.return_value = 0
+
+        def join(timeout):
+            # Simulate one second of interpreter shutdown after closing the pipe.
+            self.proc.exitcode = code if timeout >= 1 else None
+
+        self.proc.join.side_effect = join
+        for limit, code, wait, expected in [
+            (900, 0, 10, "stale_plan"),
+            (2, 0, 2, "stale_plan"),
+            (2, 1, 2, None),
+            (0.5, 0, 0.5, None),
+        ]:
+            with self.subTest(limit=limit, code=code):
+                self.config.conversion_timeout_seconds = limit
+                self.reader.recv_bytes.side_effect = [
+                    b'["job", 1, "final", "stale_plan"]',
+                    EOFError,
+                ]
+                self.assertEqual(self.consume(), expected)
+                self.proc.join.assert_called_with(wait)
 
     def test_inspection_wait_only_extends_for_retry_with_manifest(self):
         self.reader.recv_bytes.return_value = b'[200, {}]'
@@ -175,8 +221,6 @@ class InspectionBudgetTests(unittest.TestCase):
 
     @patch("audiobook_generator.server.job_manager.time")
     def test_retry_can_emit_first_event_after_normal_parse_deadline(self, clock):
-        from audiobook_generator.server.job_manager import JobManager
-
         clock.monotonic.return_value = 0
 
         def poll(timeout):
@@ -188,11 +232,7 @@ class InspectionBudgetTests(unittest.TestCase):
             b'["job", 1, "final", "succeeded"]',
             EOFError,
         ]
-        spec = dict(job_id="job", retry=True, previous="digest")
-        cancel = Mock()
-        cancel.is_set.return_value = False
-        manager = Mock(config=self.config)
-        self.assertEqual(JobManager.consume(manager, spec, cancel), "succeeded")
+        self.assertEqual(self.consume(retry=True, previous="digest"), "succeeded")
 
 
 @unittest.skipUnless(os.name == "posix", "Requires process groups")

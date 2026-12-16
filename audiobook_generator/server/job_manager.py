@@ -637,9 +637,11 @@ class JobManager:
                             time.monotonic() + self.config.shutdown_grace_seconds,
                         )
                     if not reader.poll(0.1):
-                        if not proc.is_alive():
+                        if proc.is_alive():
+                            continue
+                        # The worker may have sent its final event after poll timed out.
+                        if not reader.poll():
                             break
-                        continue
                     try:
                         attempt, number, event, value = json.loads(
                             reader.recv_bytes(4096)
@@ -653,7 +655,14 @@ class JobManager:
                         final = value
                     else:
                         self.progress(jid, event, value)
-                proc.join(0.2)
+                # The worker closes the pipe before interpreter shutdown completes.
+                wait = 0.2
+                if final is not None:
+                    wait = min(
+                        self.config.shutdown_grace_seconds,
+                        max(0, deadline - time.monotonic()),
+                    )
+                proc.join(wait)
                 return final if proc.exitcode == 0 else None
             finally:
                 worker.stop_process(proc)
