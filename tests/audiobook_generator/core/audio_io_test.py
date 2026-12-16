@@ -95,6 +95,23 @@ class TestAudioIO(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     audio_io.validate_playable_audio(path)
 
+    def test_opus_missing_final_ogg_page_never_replaces_output(self):
+        self.output.write_bytes(wav_tone(40000, 440).getvalue())
+        path = self.output.with_suffix(".opus")
+        audio_io.transcode_audio_file(self.output, path, "opus")
+        original = path.read_bytes()
+        end = original.rindex(b"OggS")
+        self.assertTrue(original[end + 5] & 4)
+        for fmt, count in (("opus", 1), ("ogg", 2)):
+            with self.subTest(fmt=fmt):
+                ids = list(range(count))
+                audio_io.merge_audio_segments([io.BytesIO(original)] * count, path, fmt, ids)
+                published = path.read_bytes()
+                chunks = [io.BytesIO(original)] * (count - 1) + [io.BytesIO(original[:end])]
+                with self.assertRaises(ValueError):
+                    audio_io.merge_audio_segments(chunks, path, fmt, ids)
+                self.assertEqual(path.read_bytes(), published)
+
     def test_flac_merge_checks_both_bounds_of_declared_samples(self):
         path = self.output.with_suffix(".flac")
 

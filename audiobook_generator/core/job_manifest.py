@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
-AUDIO_VALIDATION_VERSION = 2  # Unversioned audio_validated only checked the first frame.
+AUDIO_VALIDATION_VERSION = 3  # Version 2 accepted Ogg streams missing their final page.
 UNVERIFIED = "unverified"
 
 

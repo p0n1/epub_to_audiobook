@@ -242,6 +242,27 @@ class ManifestTests(unittest.TestCase):
             self.assertTrue(self.convert().book_ready)
             validate.assert_not_called()
 
+    def test_version_two_rechecks_opus_missing_eos_with_matching_hash(self):
+        source = self.root / "tone.wav"
+        source.write_bytes(wav_tone(40000, 440).getvalue())
+        path = source.with_suffix(".opus")
+        audio_io.transcode_audio_file(source, path, "opus")
+        original = path.read_bytes()
+        self.provider.get_output_file_extension.return_value = "opus"
+        self.speak.side_effect = lambda text, path, tags: Path(path).write_bytes(original)
+        self.convert()
+        data = self.manifest()
+        record = data["chapters"]["2"]
+        bad = original[:original.rindex(b"OggS")]
+        (self.folder / record["filename"]).write_bytes(bad)
+        record.update(audio_validation_version=2, audio_sha256=hashlib.sha256(bad).hexdigest(),
+                      size_bytes=len(bad))
+        self.path.write_text(json.dumps(data))
+        self.config.skip_existing = True
+        result = self.convert()
+        self.assertEqual(result.completed_chapters, [2])
+        self.assertEqual(result.skipped_chapters, [1, 3])
+
     def test_selected_legacy_true_with_matching_bad_hash_is_not_reused(self):
         self._legacy_manifest_with_truncated_chapter(2)
         with patch("audiobook_generator.core.job_manifest.validate_playable_audio",

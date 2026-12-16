@@ -18,6 +18,7 @@ from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.cover_image import CoverImage
 from audiobook_generator.tts_providers import piper_tts_provider as piper
 from audiobook_generator.utils import docker_helper
+from tests.test_utils import wav_tone
 
 
 class TestPiperTtsProvider(unittest.TestCase):
@@ -382,6 +383,21 @@ class TestPiperTtsProvider(unittest.TestCase):
                 client.return_value.read_event.return_value = SimpleNamespace(type="audio-start", data={"width": width})
                 self.provider.text_to_speech("Hello", str(self.wav_path), None)
             self.assertFalse(self.wav_path.exists())
+
+    def test_local_truncated_wav_does_not_replace_output(self):
+        def truncated(cmd, **kwargs):
+            Path(cmd[-1]).write_bytes(wav_tone(40000, 440).getvalue()[:44 + 32768 * 2])
+
+        output = self.wav_path.with_suffix(".mp3")
+        self.config.output_format = "mp3"
+        output.write_bytes(b"original")
+        with (
+            patch.object(self.provider, "download_voice_model", return_value=self.model_path),
+            patch.object(piper.subprocess, "run", side_effect=truncated),
+            self.assertRaisesRegex(ValueError, "Truncated WAV"),
+        ):
+            self.provider.text_to_speech("Hello", str(output), None)
+        self.assertEqual(output.read_bytes(), b"original")
 
     def test_local_header_only_wav_does_not_replace_output(self):
         def empty(cmd, **kwargs):

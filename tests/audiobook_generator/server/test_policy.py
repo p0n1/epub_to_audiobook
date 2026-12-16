@@ -13,6 +13,7 @@ from PIL import Image
 from pydantic import ValidationError
 
 from audiobook_generator.core.cover_image import CoverImage
+from audiobook_generator.core.job_manifest import fingerprint, synthesis_options
 from audiobook_generator.server.app import create_app
 from audiobook_generator.server.config import ServerConfig
 from audiobook_generator.server.job_manager import JobManager
@@ -241,6 +242,23 @@ class PolicyTests(unittest.TestCase):
                         "PIPER_NOISE": "0.0",
                         "PIPER_NOISEW": "0.333",
                     },
+                )
+
+    def test_linuxserver_retry_preserves_legacy_silence_fingerprint(self):
+        self.config = ServerConfig(output_root=self.temp, allow_piper_docker=True)
+        os.environ["PIPER_DOCKER_IMAGE"] = "linuxserver/piper@sha256:" + "a" * 64
+        defaults = synthesis_options(self.build("piper", {}), None)
+        for silence in (0, 0.75, 2):
+            with self.subTest(silence=silence):
+                options = {"piper_sentence_silence": silence}
+                with self.assertRaises(Problem):
+                    self.build("piper", options)
+                req = CreateJobRequest(book_id="b", tts={"id": "piper", "options": options})
+                retry = build_general_config(
+                    self.config, req, "test.epub", self.temp, skip_existing=True
+                )
+                self.assertEqual(
+                    fingerprint(synthesis_options(retry, None)), fingerprint(defaults | options)
                 )
 
     def test_piper_docker_silence_support(self):

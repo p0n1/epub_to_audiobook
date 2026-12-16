@@ -91,11 +91,34 @@ def defer_merge_validation(staged_file):
         _staged_chapter.reset(token)
 
 
+def _check_ogg_pages(stream, path):
+    """FFmpeg accepts clean EOF before the end-of-stream page."""
+    pending = set()
+    size = path.stat().st_size
+    stream.seek(0)
+    while stream.tell() < size:
+        page = stream.read(27)
+        if len(page) != 27 or page[:4] != b"OggS":
+            raise ValueError(f"Invalid Ogg page in {path.name}")
+        segments = stream.read(page[26])
+        if len(segments) != page[26] or stream.seek(sum(segments), os.SEEK_CUR) > size:
+            raise ValueError(f"Truncated Ogg page in {path.name}")
+        serial = page[14:18]
+        if page[5] & 0x04:
+            pending.discard(serial)
+        else:
+            pending.add(serial)
+    if pending:
+        raise ValueError(f"Missing Ogg end-of-stream page in {path.name}")
+
+
 def _check_audio_header(path: Path) -> int:
-    """Check RIFF length and return native FLAC sample count if declared."""
+    """Check container integrity and return native FLAC sample count if declared."""
     # FFmpeg can report clean EOF when entire packets are missing.
     with path.open("rb") as stream:
         header = stream.read(26)
+        if header[:4] == b"OggS":
+            _check_ogg_pages(stream, path)
     if header[:4] == b"RIFF" and header[8:12] == b"WAVE":
         size = int.from_bytes(header[4:8], "little")
         # Streaming encoders may write a placeholder instead of a final length.
@@ -260,6 +283,7 @@ def export_pcm_file_to_audio(pcm_path: str, output_path: str, output_format: str
 
 def transcode_audio_file(src_path: str, output_path: str, output_format: str,
                          bitrate: str | None = None, cancel_event: Event | None = None) -> None:
+    _check_audio_header(Path(src_path))
     _encode(["-i", str(Path(src_path).absolute())], output_path, output_format, bitrate, cancel_event)
 
 

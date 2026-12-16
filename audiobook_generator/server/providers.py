@@ -552,16 +552,16 @@ def choices(config, name, source, params, cache=None):
     )
 
 
-def normalized_options(config, tts):
+def normalized_options(config, tts, *, retry=False):
     schema = {f["key"]: f for f in fields(config, tts.id)}
-    # Accept the old WebUI default in saved LinuxServer requests and fingerprints.
+    # Preserve saved LinuxServer values for retry fingerprints only.
     if (
         tts.id == "piper"
         and schema["deployment"]["default"] == "docker"
         and "piper_sentence_silence" not in schema
     ):
         schema["piper_sentence_silence"] = field(
-            "piper_sentence_silence", 0.2, limits=(0.2, 0.2, 0.01)
+            "piper_sentence_silence", 0.2, limits=(0, 2, 0.01) if retry else (0.2, 0.2, 0.01)
         )
     options = {k: f["default"] for k, f in schema.items() if f["default"] is not None}
     for k, v in tts.options.items():
@@ -591,7 +591,7 @@ def build_general_config(
     config, request, input_file, output_folder, rules_file=None, *, skip_existing=False
 ):
     name = request.tts.id
-    options = normalized_options(config, request.tts)
+    options = normalized_options(config, request.tts, retry=skip_existing)
     output = getattr(request, "output", OutputOptions())
     if not available(config, name) and not config.provider_factory_path:
         raise Problem(503, "provider_unavailable")
