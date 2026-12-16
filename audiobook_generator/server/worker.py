@@ -360,22 +360,15 @@ def managed_piper(config, general, spec, cancel):
     if not general.piper_docker_image or config.provider_factory_path:
         yield
         return
+    from audiobook_generator.tts_providers.piper_tts_provider import (
+        piper_docker_environment,
+    )
     from audiobook_generator.utils.docker_helper import (
         get_docker_client,
         wait_until_initialised,
     )
 
-    environment = {"PIPER_VOICE": general.model_name}
-    for key in (
-        "piper_speaker",
-        "piper_noise_scale",
-        "piper_noise_w_scale",
-        "piper_length_scale",
-        "piper_sentence_silence",
-    ):
-        value = getattr(general, key)
-        if value is not None:
-            environment[key.upper()] = str(value)
+    environment = piper_docker_environment(general)
     client = get_docker_client()
     container = client.containers.run(
         general.piper_docker_image,

@@ -266,6 +266,7 @@ class TestPiperTtsProvider(unittest.TestCase):
 
     def test_docker_ignores_partial_name_and_starts_labeled_container_with_defaults(self):
         self.config.piper_path = None
+        self.config.piper_docker_image = "lscr.io/linuxserver/piper:latest"
         self.config.piper_noise_w_scale = 0.0
         other = MagicMock(status="running")
         other.name = "other-piper"
@@ -292,16 +293,53 @@ class TestPiperTtsProvider(unittest.TestCase):
         self.assertEqual(docker_run.call_args.kwargs["name"], "piper")
         self.assertEqual(docker_run.call_args.kwargs["labels"], {"managed_by": "epub_to_audiobook"})
         environment = docker_run.call_args.kwargs["environment"]
-        for key, value in {
-            "PIPER_SPEAKER": 0,
-            "PIPER_NOISE_SCALE": 0.667,
-            "PIPER_NOISE_W_SCALE": 0.0,
-            "PIPER_LENGTH_SCALE": 1.0,
-            "PIPER_SENTENCE_SILENCE": 0.2,
-        }.items():
-            self.assertEqual(environment[key], value)
+        self.assertEqual({k: str(v) for k, v in environment.items() if k.startswith("PIPER_")}, {
+            "PIPER_VOICE": self.model_name,
+            "PIPER_SPEAKER": "0",
+            "PIPER_NOISE": "0.667",
+            "PIPER_NOISEW": "0.0",
+            "PIPER_LENGTH": "1.0",
+        })
         export.assert_called_once()
         self.assertEqual(export.call_args.args[1:], ("chapter.mp3", None, (22050, 2, 1)))
+
+    def test_custom_docker_preserves_legacy_options_and_unset_defaults(self):
+        self.config.piper_docker_image = "custom/piper"
+        self.config.piper_noise_scale = 0.0
+        self.config.piper_sentence_silence = 0.0
+        for cli in (True, False):
+            env = piper.piper_docker_environment(self.config, cli=cli)
+            self.assertEqual(env["PIPER_NOISE"], "0.0")
+            self.assertEqual(env["PIPER_NOISE_SCALE"], "0.0")
+            self.assertEqual(env["PIPER_SENTENCE_SILENCE"], "0.0")
+            self.assertNotIn("PIPER_NOISEW", env)
+            self.assertEqual(env.get("PIPER_NOISE_W_SCALE"), "0.8" if cli else None)
+
+    def test_docker_replaces_legacy_environment_and_wrong_image(self):
+        self.config.piper_path = None
+        self.config.piper_docker_image = "linuxserver/piper:latest"
+        container = MagicMock(status="running", labels=piper.PIPER_DOCKER_LABELS)
+        settings = {"Image": self.config.piper_docker_image, "Env": [
+            f"PIPER_VOICE={self.model_name}", "PIPER_SPEAKER=0", "PIPER_NOISE_SCALE=0.667",
+            "PIPER_NOISE_W_SCALE=0.8", "PIPER_LENGTH_SCALE=1.0", "PIPER_SENTENCE_SILENCE=0.2",
+        ]}
+        container.attrs = {"Config": settings}
+        with (
+            patch.object(piper, "get_container", return_value=container),
+            patch.object(piper, "get_docker_client") as client,
+            patch.object(piper, "wait_until_initialised"),
+        ):
+            self.provider._ensure_docker_container(None)
+            container.remove.assert_called_once_with(force=True)
+            run = client.return_value.containers.run
+            env = run.call_args.kwargs["environment"]
+            self.assertEqual(str(env["PIPER_NOISEW"]), "0.333")
+            settings["Env"] = [f"{k}={v}" for k, v in env.items()]
+            self.provider._ensure_docker_container(None)
+            run.assert_called_once()
+            settings["Image"] = "other/piper"
+            self.provider._ensure_docker_container(None)
+            self.assertEqual(run.call_count, 2)
 
     def test_remote_wyoming_uses_host_and_port_without_docker(self):
         self.config.output_format = "wav"
@@ -401,9 +439,11 @@ class TestPiperTtsProvider(unittest.TestCase):
             export.assert_not_called()
 
     def test_docker_creation_is_serialized_across_providers(self):
+        self.config.piper_docker_image = "linuxserver/piper"
         second_provider = piper.PiperTTSProvider(self.config)
         docker_client = MagicMock()
         container = MagicMock(status="running", labels=piper.PIPER_DOCKER_LABELS)
+        container.attrs = {"Config": {"Image": self.config.piper_docker_image}}
         start = Barrier(2)
         creating = Event()
         release = Event()

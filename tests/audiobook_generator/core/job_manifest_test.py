@@ -455,6 +455,41 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "endpoint"):
             self.convert()
 
+    @patch.dict("os.environ", {"PIPER_HOST": ""})
+    def test_piper_docker_legacy_fingerprint(self):
+        from audiobook_generator.core.job_manifest import synthesis_options
+
+        self.config.tts = "piper"
+        self.config.piper_docker_image = "lscr.io/linuxserver/piper:latest"
+        self.assertNotIn("piper_docker_env_version", synthesis_options(self.config, None))
+        self.config.piper_noise_scale = 0.667
+        self.config.piper_noise_w_scale = 0.333
+        self.config.piper_length_scale = 1.0
+        self.assertNotIn("piper_docker_env_version", synthesis_options(self.config, None))
+        for key, value in (("piper_noise_scale", 0), ("piper_noise_w_scale", 0.8), ("piper_length_scale", 1.2)):
+            with self.subTest(key=key), patch.object(self.config, key, value):
+                self.assertIn("piper_docker_env_version", synthesis_options(self.config, None))
+                with patch.dict("os.environ", {"PIPER_HOST": "server"}):
+                    self.assertNotIn("piper_docker_env_version", synthesis_options(self.config, None))
+                with patch.object(self.config, "piper_path", "piper"):
+                    self.assertNotIn("piper_docker_env_version", synthesis_options(self.config, None))
+
+    @patch.dict("os.environ", {"PIPER_HOST": ""})
+    def test_piper_docker_rejects_pre_fix_audio_with_ignored_noise(self):
+        from audiobook_generator.core.job_manifest import fingerprint
+
+        self.config.tts = "piper"
+        self.config.piper_docker_image = "lscr.io/linuxserver/piper:latest"
+        self.config.piper_noise_w_scale = 0.0
+        self.convert()
+        previous = self.manifest()
+        previous["synthesis"].pop("piper_docker_env_version", None)
+        previous["synthesis_fingerprint"] = fingerprint(previous["synthesis"])
+        self.path.write_text(json.dumps(previous))
+        self.config.skip_existing = True
+        with self.assertRaisesRegex(ValueError, "synthesis changed"):
+            self.convert()
+
     def test_piper_model_and_acoustic_changes(self):
         self.config.tts = "piper"
         model = self.root / "voice.onnx"

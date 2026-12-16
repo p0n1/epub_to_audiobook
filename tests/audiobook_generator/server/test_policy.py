@@ -211,6 +211,54 @@ class PolicyTests(unittest.TestCase):
             with self.assertRaises(Problem):
                 self.build("gemini", dict(language=language, instructions="x" * limit))
 
+    def test_managed_piper_environment(self):
+        from audiobook_generator.server.worker import managed_piper
+
+        self.config = ServerConfig(output_root=self.temp, allow_piper_docker=True)
+        os.environ["PIPER_DOCKER_IMAGE"] = (
+            "lscr.io/linuxserver/piper@sha256:" + "a" * 64
+        )
+        general = self.build(
+            "piper", dict(piper_length_scale=1.25, piper_noise_scale=0.0)
+        )
+        with (
+            patch(
+                "audiobook_generator.utils.docker_helper.get_docker_client"
+            ) as client,
+            patch("audiobook_generator.utils.docker_helper.wait_until_initialised"),
+        ):
+            run = client.return_value.containers.run
+            run.return_value.attrs = {
+                "NetworkSettings": {"Ports": {"10200/tcp": [{"HostPort": "12345"}]}}
+            }
+            with managed_piper(self.config, general, {"run_id": "r_one"}, None):
+                self.assertEqual(
+                    run.call_args.kwargs["environment"],
+                    {
+                        "PIPER_VOICE": general.model_name,
+                        "PIPER_SPEAKER": "0",
+                        "PIPER_LENGTH": "1.25",
+                        "PIPER_NOISE": "0.0",
+                        "PIPER_NOISEW": "0.333",
+                    },
+                )
+
+    def test_piper_docker_silence_support(self):
+        self.config = ServerConfig(output_root=self.temp, allow_piper_docker=True)
+        os.environ["PIPER_DOCKER_IMAGE"] = "linuxserver/piper@sha256:" + "a" * 64
+        self.assertNotIn(
+            "piper_sentence_silence", {f["key"] for f in fields(self.config, "piper")}
+        )
+        self.assertEqual(self.build("piper", {}).piper_sentence_silence, 0.2)
+        self.build("piper", dict(piper_sentence_silence=0.2))  # Saved WebUI request
+        with self.assertRaises(Problem):
+            self.build("piper", dict(piper_sentence_silence=0))
+        os.environ["PIPER_DOCKER_IMAGE"] = "custom/piper@sha256:" + "b" * 64
+        self.assertEqual(
+            self.build("piper", dict(piper_sentence_silence=0)).piper_sentence_silence,
+            0,
+        )
+
     def test_piper(self):
         with self.assertRaises(Problem):
             self.build("piper", {})

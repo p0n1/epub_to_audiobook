@@ -252,7 +252,7 @@ def handle_args():
         "--piper_sentence_silence",
         type=float,
         default=0.2,
-        help="Seconds of silence after each sentence",
+        help="Seconds of silence after each sentence (unsupported by LinuxServer Piper Docker)",
     )
     piper_tts_group.add_argument(
         "--piper_length_scale",

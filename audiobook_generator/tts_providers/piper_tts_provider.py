@@ -22,6 +22,7 @@ from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.utils.docker_helper import (
     get_container,
+    get_container_env_value,
     get_docker_client,
     is_env_var_equal,
     remove_container,
@@ -35,6 +36,34 @@ logger = logging.getLogger(__name__)
 PIPER_DOCKER_LABELS = {"managed_by": "epub_to_audiobook"}
 PIPER_DOCKER_LOCK = Lock()
 WYOMING_READ_TIMEOUT = 60
+
+
+def is_linuxserver_piper(image):
+    return bool(re.fullmatch(
+        r"(?:(?:lscr\.io|ghcr\.io|docker\.io|index\.docker\.io)/)?linuxserver/piper(?::[^@]+)?(?:@.+)?",
+        image or "",
+    ))
+
+
+def piper_docker_environment(config: GeneralConfig, *, cli=False) -> dict[str, str]:
+    linuxserver = is_linuxserver_piper(config.piper_docker_image)
+    values = {"PIPER_VOICE": str(config.model_name)}
+    for key, value, default, legacy in (
+        ("PIPER_SPEAKER", config.piper_speaker, 0, "PIPER_SPEAKER"),
+        ("PIPER_NOISE", config.piper_noise_scale, 0.667, "PIPER_NOISE_SCALE"),
+        ("PIPER_NOISEW", config.piper_noise_w_scale, 0.333, "PIPER_NOISE_W_SCALE"),
+        ("PIPER_LENGTH", config.piper_length_scale, 1.0, "PIPER_LENGTH_SCALE"),
+    ):
+        if linuxserver or value is not None:
+            values[key] = str(default if value is None else value)
+        # Custom images may still read the old names. Only the CLI supplied defaults.
+        if not linuxserver and (cli or value is not None):
+            legacy_default = 0.8 if key == "PIPER_NOISEW" else default
+            values[legacy] = str(legacy_default if value is None else value)
+    silence = config.piper_sentence_silence
+    if not linuxserver and (cli or silence is not None):
+        values["PIPER_SENTENCE_SILENCE"] = str(0.2 if silence is None else silence)
+    return values
 
 
 class PiperTTSProvider(BaseTTSProvider):
@@ -77,23 +106,20 @@ class PiperTTSProvider(BaseTTSProvider):
 
     def _ensure_docker_container(self, cancel_event):
         config = self.config
-        values = {"PIPER_VOICE": str(config.model_name)}
-        for key, value, default in (
-            ("PIPER_SPEAKER", config.piper_speaker, 0),
-            ("PIPER_NOISE_SCALE", config.piper_noise_scale, 0.667),
-            ("PIPER_NOISE_W_SCALE", config.piper_noise_w_scale, 0.8),
-            ("PIPER_LENGTH_SCALE", config.piper_length_scale, 1.0),
-            ("PIPER_SENTENCE_SILENCE", config.piper_sentence_silence, 0.2),
-        ):
-            values[key] = type(default)(value) if value is not None else default
+        values = piper_docker_environment(config, cli=True)
 
         container = get_container(self.docker_container_name)
         if container is not None:
             if (container.labels or {}).get("managed_by") != PIPER_DOCKER_LABELS["managed_by"]:
                 raise RuntimeError(f"Docker container {self.docker_container_name!r} is unmanaged")
-            if container.status != "running" or any(
-                not is_env_var_equal(container, key, str(value))
-                for key, value in values.items()
+            if (
+                container.status != "running"
+                or container.attrs["Config"].get("Image") != config.piper_docker_image
+                or any(not is_env_var_equal(container, key, value) for key, value in values.items())
+                or any(
+                    key not in values and get_container_env_value(container, key) is not None
+                    for key in ("PIPER_NOISE", "PIPER_NOISEW", "PIPER_LENGTH")
+                )
             ):
                 logger.info("Replacing stopped or misconfigured Piper Docker container")
                 remove_container(container)

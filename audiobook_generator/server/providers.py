@@ -219,9 +219,16 @@ def fields(config, name):
                     field("piper_noise_scale", limits=(0, 2, 0.01)),
                     field("piper_noise_w_scale", limits=(0, 2, 0.01)),
                     field("piper_length_scale", 1.0, limits=(0.1, 5, 0.01)),
-                    field("piper_sentence_silence", 0.2, limits=(0, 2, 0.01)),
                 ]
             )
+            from audiobook_generator.tts_providers.piper_tts_provider import (
+                is_linuxserver_piper,
+            )
+
+            if mode != "docker" or not is_linuxserver_piper(
+                os.getenv("PIPER_DOCKER_IMAGE")
+            ):
+                result.append(field("piper_sentence_silence", 0.2, limits=(0, 2, 0.01)))
     if name == "piper" and mode == "local":
         for option in result:
             if option["key"] in ("voice_name", "quality"):
@@ -547,6 +554,15 @@ def choices(config, name, source, params, cache=None):
 
 def normalized_options(config, tts):
     schema = {f["key"]: f for f in fields(config, tts.id)}
+    # Accept the old WebUI default in saved LinuxServer requests and fingerprints.
+    if (
+        tts.id == "piper"
+        and schema["deployment"]["default"] == "docker"
+        and "piper_sentence_silence" not in schema
+    ):
+        schema["piper_sentence_silence"] = field(
+            "piper_sentence_silence", 0.2, limits=(0.2, 0.2, 0.01)
+        )
     options = {k: f["default"] for k, f in schema.items() if f["default"] is not None}
     for k, v in tts.options.items():
         f = schema.get(k)

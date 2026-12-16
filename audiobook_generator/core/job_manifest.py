@@ -67,6 +67,13 @@ def synthesis_options(config: GeneralConfig, rules_hash: str | None) -> dict:
         for name in ("piper_path", "piper_docker_image", "piper_speaker", "piper_noise_scale",
                      "piper_noise_w_scale", "piper_length_scale", "piper_sentence_silence"):
             options[name] = getattr(config, name)
+        # Older managed containers ignored these overrides on LinuxServer.
+        if config.piper_docker_image and not config.piper_path and not endpoint[0] and (
+            config.piper_length_scale not in (None, 1.0)
+            or config.piper_noise_scale not in (None, 0.667)
+            or config.piper_noise_w_scale not in (None, 0.333)
+        ):
+            options["piper_docker_env_version"] = 2
         if config.model_name and Path(config.model_name).suffix.lower() == ".onnx":
             model = Path(config.model_name).expanduser()
             metadata = Path(f"{model}.json")
