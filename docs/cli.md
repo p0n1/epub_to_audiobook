@@ -80,7 +80,7 @@ Each conversion atomically updates `.eta_manifest.json` in the output directory.
 
 Use a new directory for a different book. A changed voice or model, invalid manifest or unknown schema stops a resume before output is written. In older directories without a manifest, matching playable files can be skipped once with a warning. These chapters remain unverified. Regenerate them without `--skip_existing` before publishing.
 
-**Source only (after v0.12.1).** The first resume of an older book can take longer because FFmpeg decodes the audio through the end of each chapter. Once the updated manifest records the check, unchanged chapters can be reused by hash.
+The first resume of an older book can take longer because FFmpeg decodes the audio through the end of each chapter. Once the updated manifest records the check, unchanged chapters can be reused by hash.
 
 `status: succeeded` means the selection succeeded. Wait for **`book_ready: true`** before importing a whole book. This requires verified audio for every nonempty chapter and, when requested, a committed full-book M4B. A subset M4B has a chapter range and selection hash in its name. Full books keep the original name. A stale `running` manifest after an interruption can be resumed with `--skip_existing`.
 

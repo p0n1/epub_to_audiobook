@@ -26,7 +26,9 @@ PATH. Restart the terminal or service after changing PATH.
 - Check the address and port. If port 7860 is busy, run
   `epub-to-audiobook-ui --port 7861` and open [port 7861](http://127.0.0.1:7861).
 - In a checkout, build the frontend with `npm --prefix frontend run build`
-  after installing its dependencies. Use source for the native Windows WebUI.
+  after installing its dependencies.
+- On Windows, use a private local NTFS folder under your user profile.
+  If you installed an older wheel, [upgrade with uv](installation.md) and include `[ui]`.
 - If a reverse proxy gets rejected, check the exact host and origin,
   including nonstandard ports. See [server settings](webui.md).
 - For permission errors, check write access to both the output and data

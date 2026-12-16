@@ -108,7 +108,7 @@ Docker, unset `PIPER_HOST` and run on a host with Docker daemon access.
 epub-to-audiobook book.epub output --tts piper --model_name en_US-libritts_r-medium --piper_path ""
 ```
 
-**Source only (after v0.12.1).** The default LinuxServer image accepts `--piper_speaker`, `--piper_length_scale`, `--piper_noise_scale` and `--piper_noise_w_scale`. For `--piper_sentence_silence`, use a local Piper executable. If a previous conversion used speed or noise overrides that the image ignored, regenerate the book in a fresh directory to keep the voice consistent.
+The default LinuxServer image accepts `--piper_speaker`, `--piper_length_scale`, `--piper_noise_scale` and `--piper_noise_w_scale`. For `--piper_sentence_silence`, use a local Piper executable. If a previous conversion used speed or noise overrides that the image ignored, regenerate the book in a fresh directory to keep the voice consistent.
 
 See [Docker](docker.md) for Kokoro and [WebUI configuration](webui.md) for
 server-managed Piper deployments.

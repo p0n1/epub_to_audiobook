@@ -17,8 +17,6 @@ before creating the job.
 
 ### Recover a submission or refresh a quote
 
-These safeguards are in source builds after v0.12.1.
-
 - If the connection drops while creating or retrying a job, reload the same tab
   within 30 minutes and choose **Open original job**. If the job has yet to
   appear, choose **Check again**. Starting a separate job may incur additional
@@ -44,7 +42,7 @@ a unique folder name.
 - Keep `ETA_DATA_DIR` on persistent local storage for SQLite WAL files. It
   defaults to `.eta_server` under the output root. If output goes to a network
   share, configure a separate local data directory.
-- In source builds after v0.12.1, retries with an existing manifest have more time for audio
+- Retries with an existing manifest have more time for audio
   checks. The default limit is 10 minutes per planning step, including the
   retry quote. This is ten times `ETA_INSPECT_TIMEOUT` (60 seconds by default),
   capped at the conversion timeout.

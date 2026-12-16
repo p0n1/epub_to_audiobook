@@ -8,22 +8,19 @@ chapters finish, or the **CLI** to convert books from a terminal or script.
 
 ## Install with uv
 
-The recommended install on macOS and Linux is the **v0.12.1 wheel** from
-[GitHub Releases](https://github.com/p0n1/epub_to_audiobook/releases/tag/v0.12.1).
-It includes the built WebUI. The project has not been published on PyPI.
-
-**On Windows**, use the [source installation](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/installation.md#run-from-source)
-for the native WebUI. The v0.12.1 wheel supports the Windows CLI.
-On any platform, use source for changes made after v0.12.1.
+On Windows, macOS and Linux, use uv to install the **v0.13.0 wheel** from
+[GitHub Releases](https://github.com/p0n1/epub_to_audiobook/releases/tag/v0.13.0).
+It includes the CLI and WebUI. The project is not published on PyPI.
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and
 [FFmpeg](https://ffmpeg.org/download.html). Check that both FFmpeg tools
-are on your PATH, then install the converter. uv can install Python for you.
+are on your PATH. Python 3.11.5 or later is required. We recommend Python 3.13,
+which uv can install for you.
 
 ```sh
 ffmpeg -version
 ffprobe -version
-uv tool install --python 3.13 "epub-to-audiobook[ui] @ https://github.com/p0n1/epub_to_audiobook/releases/download/v0.12.1/epub_to_audiobook-0.12.1-py3-none-any.whl"
+uv tool install --python 3.13 "epub-to-audiobook[ui] @ https://github.com/p0n1/epub_to_audiobook/releases/download/v0.13.0/epub_to_audiobook-0.13.0-py3-none-any.whl"
 ```
 
 If your shell cannot find the new commands, run `uv tool update-shell`
@@ -34,7 +31,8 @@ command. For containers, see the [Docker guide](https://github.com/p0n1/epub_to_
 
 ### In the browser
 
-Start the server in a directory where you want to save your audiobooks.
+Start the server in the directory where you want to save your audiobooks.
+On Windows, choose a private local NTFS folder under your user profile.
 
 ```sh
 epub-to-audiobook-ui
