@@ -67,7 +67,9 @@ def pin_directory(path, *, private=False):
                 # The volume root itself cannot be renamed.
                 | (FILE_LIST_DIRECTORY if part != part.parent else 0)
                 | (READ_CONTROL if private and part == path else 0),
-                SHARE_READ,
+                # Replacing credentials opens the target directory for write.
+                # Keep the directory itself pinned by denying delete sharing.
+                SHARE_READ_WRITE if private and part == path else SHARE_READ,
                 0,
                 3,
                 BACKUP_SEMANTICS | OPEN_REPARSE_POINT,
@@ -140,7 +142,11 @@ def require_private(handle):
 def isolate_worker():
     """The worker owns the sole, non-inheritable job handle until process exit."""
     try:
-        job = win32job.CreateJobObject(None, None)
+        # pywin32 requires a string name. Win32 needs NULL for an unnamed job.
+        kernel.CreateJobObjectW.restype = HANDLE
+        handle = kernel.CreateJobObjectW(None, None)
+        _check(handle)
+        job = pywintypes.HANDLE(handle)
         info = win32job.JobObjectExtendedLimitInformation
         limits = win32job.QueryInformationJobObject(job, info)
         limits["BasicLimitInformation"]["LimitFlags"] |= (

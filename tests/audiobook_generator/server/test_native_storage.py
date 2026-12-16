@@ -129,6 +129,23 @@ class NativeStorageTests(unittest.TestCase):
                     folder.rename(self.root / "other")
             folder.rename(self.root / "other")
 
+        def test_private_directory_pin_allows_replacing_children(self):
+            from audiobook_generator.server._files import (
+                check_credentials_fd,
+                private_directory,
+            )
+
+            with private_directory(self.data):
+                target = self.data / "target"
+                target.write_bytes(b"old")
+                with tempfile.NamedTemporaryFile(dir=self.data, delete=False) as tmp:
+                    check_credentials_fd(tmp.fileno())
+                    tmp.write(b"new")
+                os.replace(tmp.name, target)
+                self.assertEqual(target.read_bytes(), b"new")
+                with self.assertRaises(PermissionError):
+                    self.data.rename(self.root / "other")
+
         def test_read_handle_blocks_writes(self):
             source = self.root / "source"
             source.write_bytes(b"original")
