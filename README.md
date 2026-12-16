@@ -13,7 +13,7 @@ On Windows, macOS and Linux, use uv to install the **v0.13.0 wheel** from
 It includes the CLI and WebUI. The project is not published on PyPI.
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and
-[FFmpeg](https://ffmpeg.org/download.html). Check that both FFmpeg tools
+[FFmpeg for your platform](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/installation.md#install-ffmpeg). Check that both FFmpeg tools
 are on your PATH. Python 3.11.5 or later is required. We recommend Python 3.13,
 which uv can install for you.
 
@@ -118,12 +118,17 @@ Listen to examples from [Azure](https://audio.com/paudi/audio/0008-chapter-vii-a
 
 In a source checkout, use uv to install the locked dependencies.
 Omit `--extra ui` for a CLI-only environment.
-The included sample book makes a useful first check.
+Check the audio tools and preview the included sample book offline.
 
 ```sh
 uv sync --locked --extra ui
+uv run --no-sync epub-to-audiobook --doctor --json
 uv run --no-sync epub-to-audiobook examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub --tts edge --preview --json
 ```
+
+The [doctor command](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/cli.md#check-the-environment)
+is available in the checkout. With the v0.13.0 wheel, use the two
+`-version` commands above. You can preview books without either audio tool.
 
 With the installed wheel, run `epub-to-audiobook` directly.
 For a cost estimate, preview the intended provider, model and range.

@@ -428,6 +428,18 @@ summary {
 [role="alert"] {
   color: var(--rose);
 }
+.audio-warning {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 14px;
+}
+.audio-warning svg {
+  flex: none;
+  margin-top: 2px;
+}
 .badge {
   border-radius: 6px;
   padding: 3px 8px;

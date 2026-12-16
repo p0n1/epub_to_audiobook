@@ -16,6 +16,7 @@ from audiobook_generator.book_parsers.base_book_parser import (
     get_book_parser,
 )
 from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core import audio_tools
 from audiobook_generator.core.audio_io import (
     FORMATS,
     RAW_FORMATS,
@@ -377,8 +378,6 @@ class ConversionService:
                 cancelled=True, status="cancelled",
             )
         indices = job.indices
-        if on_plan is not None:
-            on_plan(job, inspection)
 
         result = ConversionResult(
             output_folder=os.fspath(config.output_folder),
@@ -406,6 +405,13 @@ class ConversionService:
 
         if self._on_inspection is not None:
             self._on_inspection(inspection, len(chapters))
+
+        try:
+            audio_tools.require_tools(job, chapters)
+        except InterruptedError:
+            cancel_event.set()
+        if not cancel_event.is_set() and on_plan is not None:
+            on_plan(job, inspection)
 
         should_confirm = not (inspection.is_free or config.no_prompt or config.preview)
         if not cancel_event.is_set() and should_confirm and confirm_callback is not None:

@@ -1676,3 +1676,55 @@ it.each(["create", "retry"])("requires a fresh quote and consent after stale %s"
   await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
   expect(JSON.parse(post.mock.calls[1][1].body).quote_fingerprint).toBe(fresh.quote_fingerprint);
 });
+
+const installGuide =
+  "https://github.com/p0n1/epub_to_audiobook/blob/main/docs/installation.md#install-ffmpeg";
+
+it.each([
+  [false, true, "ffmpeg"],
+  [true, false, "ffprobe"],
+  [false, false, "ffmpeg, ffprobe"],
+] as const)("explains missing tools with ffmpeg=%s and ffprobe=%s", async (ffmpeg, ffprobe, names) => {
+  inspectBook();
+  vi.mocked(api.health).mockResolvedValue({ ...await api.health(), ffmpeg, ffprobe });
+  render(<App />);
+  expect(await screen.findByLabelText(/Drop an EPUB/)).toBeEnabled();
+  const guide = await screen.findByRole("link", { name: /installation guide/i });
+  expect(guide).toHaveAttribute("href", installGuide);
+  const notice = guide.closest('[role="status"]');
+  expect(notice).toHaveTextContent("Server could not find " + names + ".");
+  expect(notice).toHaveTextContent(/upload and preview/i);
+  expect(notice).toHaveTextContent("PATH");
+  await click("Language");
+  selectOption("中文");
+  expect(notice).toHaveTextContent("服务器未找到 " + names);
+  expect(notice).toHaveTextContent("上传和预览");
+  expect(guide).toHaveTextContent("安装指南");
+});
+
+it.each(["create", "retry"])("explains audio tool 409 on %s even after healthy checks", async (kind) => {
+  const retry = kind === "retry";
+  history.replaceState(null, "", retry ? "/jobs/a" : "/books/b");
+  inspectBook();
+  vi.spyOn(api, "retryQuote").mockResolvedValue(quote);
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({
+    error: {
+      code: "audio_tools_unavailable", message: "Unavailable", field: null,
+      request_id: "a".repeat(24), retryable: false,
+    },
+  }, 409)));
+  render(<App />);
+  if (retry) await click("retry");
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  expect(screen.queryByRole("link", { name: /installation guide/i })).toBeNull();
+  await click(retry ? "Start retry" : "Create audiobook");
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(/server.*audio tools/i);
+  expect(alert).not.toHaveTextContent(/connection|audio_tools_unavailable/);
+  expect(within(alert).getByRole("link")).toHaveAttribute("href", installGuide);
+  expect(sessionStorage.getItem("eta_pending_job")).toBeNull();
+  await click("Language");
+  selectOption("中文");
+  expect(alert).toHaveTextContent(/服务器.*音频工具/);
+  expect(alert).toHaveTextContent("安装指南");
+});

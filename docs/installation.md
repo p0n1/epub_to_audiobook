@@ -2,7 +2,7 @@
 
 ## Install the GitHub wheel with uv
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and [FFmpeg](https://ffmpeg.org/download.html). Check that both `ffmpeg -version` and `ffprobe -version` work in your terminal. Python 3.11.5 or later is required. We recommend Python 3.13, which uv can install for you.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and [FFmpeg](#install-ffmpeg). Python 3.11.5 or later is required. We recommend Python 3.13, which uv can install for you.
 
 On Windows, macOS and Linux, install the [v0.13.0 wheel from GitHub Releases](https://github.com/p0n1/epub_to_audiobook/releases/tag/v0.13.0). It includes the built WebUI, so you can skip Node.js and npm. The project is not published on PyPI.
 
@@ -22,6 +22,30 @@ For a one-off check without installing a persistent tool, run
 ```sh
 uvx --python 3.13 --from "epub-to-audiobook @ https://github.com/p0n1/epub_to_audiobook/releases/download/v0.13.0/epub_to_audiobook-0.13.0-py3-none-any.whl" epub-to-audiobook --help
 ```
+
+## Install FFmpeg
+
+Install both tools on the machine that runs the CLI or WebUI server.
+The project Docker image already includes them. You can preview an EPUB
+and export its text without either tool.
+
+| Platform | Install command |
+| --- | --- |
+| Windows with [WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/g/Gyan/FFmpeg) | `winget install --id Gyan.FFmpeg --exact` |
+| macOS with [Homebrew](https://formulae.brew.sh/formula/ffmpeg) | `brew install ffmpeg` |
+| [Debian](https://packages.debian.org/stable/ffmpeg) or Ubuntu | `sudo apt install ffmpeg` |
+
+For a [manual installation](https://ffmpeg.org/download.html), add the
+directory containing both executables to `PATH`. Open a new terminal and
+verify that both commands print a version.
+
+```sh
+ffmpeg -version
+ffprobe -version
+```
+
+Restart the WebUI from that terminal. If you run it as a service, update
+the service's `PATH` and restart the service.
 
 ## Run from source
 

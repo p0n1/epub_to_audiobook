@@ -17,6 +17,10 @@ before creating the job.
 
 ### Recover a submission or refresh a quote
 
+- If creating or retrying a job returns `409 audio_tools_unavailable`,
+  the server could not run a required tool. The request did not start a
+  new job. [Check FFmpeg on the server](installation.md#install-ffmpeg),
+  then review the quote again. You can still upload and preview books.
 - If the connection drops while creating or retrying a job, reload the same tab
   within 30 minutes and choose **Open original job**. If the job has yet to
   appear, choose **Check again**. Starting a separate job may incur additional

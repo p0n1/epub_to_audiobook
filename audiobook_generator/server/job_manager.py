@@ -317,7 +317,7 @@ class JobManager:
             raise
         return dict(book_id=bid, size_bytes=size, sha256=sha, **metadata)
 
-    def plan(self, req, parent=None, inspect=False):
+    def plan(self, req, parent=None, inspect=False, *, admit=False):
         bid = req.book_id
         with self.db.read() as conn:
             source = book(conn, bid)
@@ -336,6 +336,7 @@ class JobManager:
                 source_sha256=source["sha256"],
                 request=req.model_dump(),
                 retry=bool(parent),
+                admit=admit,
                 folder=str(Path(temp) / "preview"),
             )
             if parent:
@@ -440,13 +441,15 @@ class JobManager:
                 raise Problem(409, "output_busy")
             if req.worker_count > self.config.max_worker_count:
                 raise Problem(422, "worker_limit")
-            result = self.plan(req, parent)
+            result = self.plan(req, parent, admit=True)
             plan = result["plan"]
             if (
                 request.quote_fingerprint is not None
                 and request.quote_fingerprint != plan["digest"]
             ):
                 raise Problem(409, "stale_quote")
+            if result.get("audio_tools_unavailable"):
+                raise Problem(409, "audio_tools_unavailable")
             if (
                 plan["quote"]["cost_estimate"]["kind"] != "free"
                 and not req.acknowledge_cost
@@ -696,6 +699,8 @@ class JobManager:
         folder = self.config.output_root / row["folder"]
         states, files, ready = {}, [], False
         status = outcome if outcome in ("failed", "cancelled") else "interrupted"
+        if outcome == "audio_tools_unavailable":
+            status = "failed"
         manifest = row["manifest"]
         with ExitStack() as stack:
             try:
@@ -710,8 +715,8 @@ class JobManager:
             error = (
                 None
                 if status in ("succeeded", "cancelled")
-                else "stale_plan"
-                if outcome == "stale_plan"
+                else outcome
+                if outcome in ("stale_plan", "audio_tools_unavailable")
                 else "conversion_" + status
             )
 

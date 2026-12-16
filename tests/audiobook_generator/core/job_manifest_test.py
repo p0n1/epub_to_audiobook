@@ -55,6 +55,122 @@ class ManifestTests(unittest.TestCase):
     def snapshot(self):
         return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.folder.iterdir()}
 
+    def test_audio_tools_before_confirmation(self):
+        self.parser.get_chapters.return_value = [("A", "x" * 3100)]
+        confirm = Mock(return_value=True)
+        for tts, package, missing in (("edge", False, "ffmpeg"), ("edge", True, "ffprobe"),
+                                      ("openai", False, "ffprobe"), ("azure", False, "ffprobe")):
+            self.config.tts = tts
+            self.config.output_m4b = package
+            with self.subTest(tts=tts, package=package), patch("subprocess.run") as run:
+                run.side_effect = lambda args, missing=missing, **kw: Mock(returncode=int(args[0] == missing))
+                with self.assertRaisesRegex(RuntimeError, missing):
+                    self.convert(confirm_callback=confirm)
+                confirm.assert_not_called()
+                self.speak.assert_not_called()
+                self.assertFalse(self.path.exists())
+
+    @patch.dict("os.environ", PATH="")
+    def test_preview_and_conversion_with_unverified_legacy_audio(self):
+        self.folder.mkdir()
+        audio = self.folder / "0001_A.mp3"
+        original = wav_tone(80, 440).getvalue()
+        audio.write_bytes(original)
+        self.config.skip_existing = True
+        self.config.preview = True
+        self.assertEqual(self.convert().status, "succeeded")
+        self.assertTrue((self.folder / "0001_A.txt").exists())
+        self.config.preview = False
+        with self.assertRaisesRegex(RuntimeError, "ffmpeg"):
+            self.convert()
+        self.speak.assert_not_called()
+        self.assertEqual(audio.read_bytes(), original)
+        self.assertFalse(self.path.exists())
+
+    @patch("audiobook_generator.core.audio_tools.available", side_effect=[False, True])
+    def test_failed_reuse_probe_is_final(self, probe):
+        self.folder.mkdir()
+        audio = self.folder / "0001_A.mp3"
+        audio.write_bytes(wav_tone(80, 220).getvalue())
+        before = self.snapshot()
+        self.config.skip_existing = True
+        with self.assertRaisesRegex(RuntimeError, "ffmpeg"):
+            self.convert()
+        probe.assert_called_once_with("ffmpeg")
+        self.speak.assert_not_called()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_cancel_during_tool_check(self):
+        self.config.output_m4b = True
+        for available in (False, True):
+            cancel = threading.Event()
+            events = []
+            with patch("audiobook_generator.core.audio_tools.available",
+                       side_effect=lambda _, c=cancel, ok=available: c.set() or ok) as probe:
+                result = self.convert(cancel_event=cancel, on_event=events.append)
+            self.assertEqual(result.status, "cancelled")
+            self.assertEqual([e.event_type for e in events], ["cancelled"])
+            probe.assert_called_once_with("ffmpeg")
+            self.speak.assert_not_called()
+
+    @patch("audiobook_generator.core.audio_tools.available", side_effect=lambda tool: tool == "ffmpeg")
+    def test_cancel_during_merge_check(self, probe):
+        self.config.tts = "openai"
+        cancel = threading.Event()
+
+        def split(text, language):
+            cancel.set()
+            return ["one", "two"]
+
+        with patch("audiobook_generator.tts_providers.openai_tts_provider.synthesis_chunks", split):
+            result = self.convert(cancel_event=cancel)
+        self.assertEqual(result.status, "cancelled")
+        self.speak.assert_not_called()
+
+    @patch("audiobook_generator.core.audio_tools.available", side_effect=lambda tool: tool == "ffmpeg")
+    def test_probe_only_for_pending_multi_chunk_audio(self, probe):
+        for tts, text in (("azure", "a @BRK#" * 41 + "end"), ("openai", "a" * 1797 + "\n\nb")):
+            with self.subTest(tts=tts):
+                self.config.tts = tts
+                self.config.language = "en-US"
+                self.config.skip_existing = False
+                self.parser.get_chapters.return_value = [("A", text), ("B", "short")]
+                with self.assertRaisesRegex(RuntimeError, "ffprobe"):
+                    self.convert()
+                with patch("audiobook_generator.core.audio_tools.available", return_value=True):
+                    self.assertEqual(self.convert(chapter_indices=[1]).status, "succeeded")
+                self.config.skip_existing = True
+                result = self.convert()
+                self.assertEqual(result.skipped_chapters, [1])
+                self.assertEqual(result.completed_chapters, [2])
+
+    def test_audio_tools_only_when_needed(self):
+        with patch.dict("os.environ", PATH=""):
+            self.config.preview = True
+            self.assertEqual(self.convert().status, "succeeded")
+            self.assertTrue(list(self.folder.glob("*.txt")))
+            self.speak.assert_not_called()
+            self.config.preview = False
+            self.config.tts = "azure"
+            self.provider.get_output_file_extension.return_value = "pcm"
+            self.assertEqual(self.convert().status, "succeeded")
+
+    def test_chapter_only_and_reuse_without_probe(self):
+        for tts in ("edge", "gemini", "piper"):
+            self.config.tts = tts
+            with patch("subprocess.run") as run:
+                run.return_value.returncode = 0
+                self.assertEqual(self.convert().status, "succeeded")
+                self.assertEqual([c.args[0][0] for c in run.call_args_list], ["ffmpeg"])
+        self.config.skip_existing = True
+        self.speak.reset_mock()
+        with patch.dict("os.environ", PATH=""):
+            self.assertEqual(self.convert().skipped_chapters, [1, 2, 3])
+            self.config.output_m4b = True
+            with self.assertRaisesRegex(RuntimeError, "ffmpeg"):
+                self.convert()
+        self.speak.assert_not_called()
+
     def test_running_chapter_and_final_commits_precede_events(self):
         events = []
 

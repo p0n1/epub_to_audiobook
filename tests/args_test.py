@@ -1,6 +1,8 @@
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +16,52 @@ from main import handle_args, main
 
 class TestHandleArgs(unittest.TestCase):
 
+    @patch.dict(os.environ, clear=True)
+    @patch("audiobook_generator.cli.AudiobookGenerator")
+    @patch("subprocess.run")
+    def test_doctor_json(self, run, generator):
+        run.return_value.returncode = 0
+        with patch("sys.argv", ["program", "--json", "--doctor"]), patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(main(), 0)
+            self.assertEqual(json.loads(out.getvalue()), {
+                "ok": True, "ffmpeg": True, "ffprobe": True,
+                "python": {"version": ".".join(map(str, sys.version_info[:3])), "minimum": "3.11.5", "ok": True},
+            })
+        generator.assert_not_called()
+        self.assertEqual([c.args[0] for c in run.call_args_list], [["ffmpeg", "-version"], ["ffprobe", "-version"]])
+        self.assertTrue(all(c.kwargs["timeout"] == 5 for c in run.call_args_list))
+
+    @patch("audiobook_generator.cli.get_supported_tts_providers", side_effect=AssertionError)
+    @patch("sys.version_info", (3, 11, 4))
+    @patch("sys.argv", ["program", "--doctor", "--json"])
+    @patch("subprocess.run")
+    def test_doctor_old_python_without_provider_discovery(self, run, providers):
+        run.return_value.returncode = 0
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(main(), 1)
+        data = json.loads(out.getvalue())
+        self.assertFalse(data["ok"])
+        self.assertFalse(data["python"]["ok"])
+
+    def test_doctor_failure_and_usage(self):
+        for flags in (["--preview"], ["--list_voices"], ["a", "b"], ["--tts", "azure"], ["--output_text"]):
+            with patch("sys.argv", ["program", "--doctor", *flags]), patch("sys.stderr"), self.assertRaises(SystemExit) as exc:
+                main()
+            self.assertEqual(exc.exception.code, 2)
+        for flags in ([], ["--json"]):
+            with (
+                patch("sys.argv", ["program", "--doctor", *flags]),
+                patch("subprocess.run", side_effect=[PermissionError("/secret"), subprocess.TimeoutExpired("/secret", 5)]),
+                patch("sys.stdout", new_callable=io.StringIO) as out,
+            ):
+                self.assertEqual(main(), 1)
+                self.assertNotIn("/secret", out.getvalue())
+                if flags:
+                    data = json.loads(out.getvalue())
+                    self.assertFalse(data["ok"] or data["ffmpeg"] or data["ffprobe"])
+                else:
+                    self.assertIn("PATH", out.getvalue())
+
     def test_preview_arguments(self):
         for flags in ([], ["--json"]):
             with patch("sys.argv", ["program", "book.epub", "--preview", *flags]):
@@ -22,8 +70,12 @@ class TestHandleArgs(unittest.TestCase):
                 self.assertEqual(config.json, bool(flags))
                 self.assertIsNone(config.output_folder)
 
+    @patch("sys.argv", ["program", "--preview", "--", "--doctor"])
+    def test_doctor_after_separator_is_filename(self):
+        self.assertEqual(handle_args().input_file, "--doctor")
+
     def test_invalid_preview_arguments(self):
-        for args in (["book.epub", "out", "--json"], ["--preview"],
+        for args in (["book.epub", "out", "--json"], ["--preview"], ["--preview", "--list_voices", "--json"],
                      ["--list_voices", "--json"], ["book.epub", "--preview", "--output_text"]):
             with self.subTest(args=args), patch("sys.argv", ["program", *args]), patch("sys.stderr"):
                 with self.assertRaises(SystemExit):
@@ -91,14 +143,16 @@ class TestHandleArgs(unittest.TestCase):
 
     def test_voice_listing_skips_conversion_and_logging(self):
         with (
-            patch("sys.argv", ["program", "--tts", "gemini", "--list_voices"]),
             patch("audiobook_generator.cli.generate_unique_log_path") as log,
             patch("audiobook_generator.cli.setup_logging") as setup,
             patch("audiobook_generator.cli.AudiobookGenerator") as generator,
             patch("builtins.print") as output,
         ):
-            self.assertEqual(main(), 0)
-            output.assert_any_call("Kore")
+            for flags in ([], ["--preview"]):
+                with patch("sys.argv", ["program", "--tts", "gemini", *flags, "--list_voices"]):
+                    output.reset_mock()
+                    self.assertEqual(main(), 0)
+                    output.assert_any_call("Kore")
             log.assert_not_called()
             setup.assert_not_called()
             generator.assert_not_called()

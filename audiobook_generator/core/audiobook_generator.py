@@ -9,6 +9,7 @@ from audiobook_generator.book_parsers.base_book_parser import (
     get_book_parser,
 )
 from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core import audio_tools
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.conversion_service import (
     BookInspection,
@@ -76,6 +77,7 @@ class AudiobookGenerator:
                 if prepare:
                     prepare(config)
                 job = JobManifest(config, input_hashes(config), [chapter], paths, [idx], standalone=True)
+                audio_tools.require_tools(job, [chapter])
                 result = ConversionResult(config.output_folder, self.book_title, self.book_author,
                                           1, [], [], [], False, [])
                 with job.publication(result):
@@ -91,6 +93,9 @@ class AudiobookGenerator:
                 _close_provider(provider)
             _log_chapter_event(ConversionEvent(event_type, idx, title, output_file=output_file))
             return True
+        except audio_tools.AudioToolsUnavailable as exc:
+            logger.error("%s", exc)
+            return False
         except Exception as e:
             logger.exception("Error processing chapter %s, error: %s", idx, e)
             return False
@@ -200,6 +205,9 @@ class AudiobookGenerator:
             cancel_event.set()
             logger.info("Audiobook generation process interrupted by user (Ctrl+C).")
             return 130
+        except audio_tools.AudioToolsUnavailable as exc:
+            logger.error("%s", exc)
+            return 1
         except Exception as e:
             logger.exception("Error during audiobook generation: %s", e)
             return 1

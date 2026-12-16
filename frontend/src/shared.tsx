@@ -121,3 +121,17 @@ export function Cover({ book }: { book: Book }) {
     </span>
   );
 }
+
+export function AudioToolsGuide() {
+  const { t } = useI18n();
+  return (
+    <a
+      className="underline"
+      href="https://github.com/p0n1/epub_to_audiobook/blob/main/docs/installation.md#install-ffmpeg"
+      target="_blank"
+      rel="noreferrer"
+    >
+      {t("FFmpeg installation guide", "FFmpeg 安装指南")}
+    </a>
+  );
+}

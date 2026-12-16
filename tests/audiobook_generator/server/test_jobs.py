@@ -400,6 +400,64 @@ class ApiEnrichmentTests(Base):
 
 
 class JobTests(Base):
+    def test_worker_rechecks_audio_tools_after_admission(self):
+        self.upload()
+        inspect = self.app.state.manager.inspect
+
+        def lose_tools(spec):
+            result = inspect(spec)
+            os.environ["PATH"] = ""
+            return result
+
+        with patch.dict(os.environ), patch.object(self.app.state.manager, "inspect", lose_tools):
+            job = self.submit(dict(book_id=self.bid))
+            detail = self.wait(job["detail_url"], ("failed",))
+        self.assertEqual(detail["error_code"], "audio_tools_unavailable")
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_retry_cannot_reprobe_unverified_audio_in_parent(self):
+        from audiobook_generator.core.job_manifest import file_digest
+
+        self.upload()
+        url = self.submit(dict(book_id=self.bid))["detail_url"]
+        detail = self.wait(url)
+        path = self.config.output_root / detail["output_subdir"] / ".eta_manifest.json"
+        data = json.loads(path.read_text())
+        del data["chapters"]["1"]["audio_validation_version"]
+        path.write_text(json.dumps(data))
+        self.app.state.manager.db.execute("UPDATE outputs SET manifest=?", (file_digest(path),))
+        with patch.dict(os.environ, PATH=""), patch("audiobook_generator.core.audio_tools.available", return_value=True):
+            quote = self.client.post(url + "/retry/quote", json={}).json()
+            self.assertEqual(quote["skipped_count"], 2)
+            stale = dict(quote_fingerprint="0" * 64)
+            error = self.submit(stale, url=url + "/retry", expected=409)["error"]
+            self.assertEqual(error["code"], "stale_quote")
+            error = self.submit({}, url=url + "/retry", expected=409)["error"]
+            self.assertEqual(error["code"], "audio_tools_unavailable")
+
+    def test_audio_tools_admission_and_replay(self):
+        self.upload()
+        body = dict(book_id=self.bid)
+        (self.root / "fail2").touch()
+        parent = self.submit(body)
+        url = parent["detail_url"]
+        self.wait(url, ("partial",))
+        with patch.dict(os.environ, PATH=""):
+            self.assertEqual(self.submit(body)["job_id"], parent["job_id"])
+            self.client.post(self.book + "/quote", json={}).raise_for_status()
+            self.client.post(url + "/retry/quote", json={}).raise_for_status()
+            for target, data in (("/api/jobs", body), (url + "/retry", {})):
+                error = self.submit(data, key="missing", url=target, expected=409)["error"]
+                self.assertEqual(error["code"], "audio_tools_unavailable")
+                self.assertFalse(error["retryable"])
+            self.assertEqual(len(list((self.root / "jobs").iterdir())), 1)
+
+            subset = dict(chapter_indices=[1, 3])
+            retry = self.submit(subset, url=url + "/retry")
+            detail = self.wait(retry["detail_url"])
+            self.assertEqual(detail["skipped_chapters"], 2)
+            self.assertEqual(self.submit(subset, url=url + "/retry")["job_id"], retry["job_id"])
+
     def test_remote_preset_requires_cost_acknowledgement(self):
         from audiobook_generator.server.providers import endpoint
 

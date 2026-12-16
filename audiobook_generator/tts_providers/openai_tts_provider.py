@@ -23,6 +23,11 @@ from audiobook_generator.utils.utils import set_audio_tags, split_text
 logger = logging.getLogger(__name__)
 
 
+def synthesis_chunks(text, language):
+    # Leave headroom for the 2000-token limit, including CJK input.
+    return split_text(punctuate_paragraphs(text, language), 1800, language)
+
+
 def get_openai_supported_output_formats():
     return list(BUILTINS["openai"].capabilities.output_formats)
 
@@ -184,13 +189,7 @@ class OpenAITTSProvider(BaseTTSProvider):
             self._client = None
 
     def text_to_speech(self, text: str, output_file: str, audio_tags: AudioTags):
-        # Reason: The max num of input tokens is 2000 for gpt-4o-mini-tts https://platform.openai.com/docs/models/gpt-4o-mini-tts. One token is ~4 chars in English but ~1 word/char in Chinese.
-        # So we reduce the max num of chars from 4000 to 1800 to avoid the input tokens limit.
-        # TODO: detect the language and set the max num of chars accordingly.
-        max_chars = 1800
-
-        text = punctuate_paragraphs(text, self.config.language)
-        text_chunks = split_text(text, max_chars, self.config.language)
+        text_chunks = synthesis_chunks(text, self.config.language)
         cancel_event = getattr(self.config, "_cancel_event", None)
 
         audio_segments = []

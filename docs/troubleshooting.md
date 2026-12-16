@@ -10,16 +10,11 @@ Include `zh` too if you use Chinese conversion. See [installation](installation.
 
 ## FFmpeg or ffprobe is missing
 
-Run both commands in the same environment as the converter.
-
-```sh
-ffmpeg -version
-ffprobe -version
-```
-
-Install FFmpeg with `brew install ffmpeg` on macOS or `sudo apt install ffmpeg`
-on Ubuntu. On Windows, add the directory containing both executables to
-PATH. Restart the terminal or service after changing PATH.
+Follow the [platform installation steps](installation.md#install-ffmpeg)
+in the environment that runs the converter. In a checkout, run
+[`uv run --no-sync epub-to-audiobook --doctor`](cli.md#check-the-environment).
+If the WebUI runs on a remote server, check that server's tools and restart
+the service after updating its `PATH`.
 
 ## The WebUI does not open
 

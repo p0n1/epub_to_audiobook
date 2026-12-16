@@ -8,13 +8,19 @@ import stat
 import tempfile
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from audiobook_generator.book_parsers.base_book_parser import ParsedChapter
 from audiobook_generator.config.general_config import GeneralConfig
-from audiobook_generator.core.audio_io import check_cancelled, validate_playable_audio
+from audiobook_generator.core import audio_tools
+from audiobook_generator.core.audio_io import (
+    HEADERLESS_FORMATS,
+    check_cancelled,
+    validate_playable_audio,
+)
 from audiobook_generator.utils.filename_sanitizer import (
     ChapterPaths,
     make_safe_filename,
@@ -215,11 +221,16 @@ class JobManifest:
             if previous is not None and not self._matches(record, expected, info):
                 continue
             if not self._valid_audio(path, record, info):
-                logger.warning("Regenerating unplayable chapter %s", idx)
+                logger.warning("Cannot verify audio for chapter %s", idx)
                 continue
             skips[idx] = dict(**info, verified=previous is not None,
                               origin="legacy_unverified" if previous is None else "synthesized")
         return skips
+
+    @cached_property
+    def ffmpeg_available(self):
+        # Reuse planning and preflight must agree even after a transient timeout.
+        return audio_tools.checked_available("ffmpeg", self.cancel_event)
 
     def _valid_audio(self, path, record, info):
         check_cancelled(self.cancel_event)
@@ -229,6 +240,8 @@ class JobManifest:
         # Re-hash under the publication lock, but decode unchanged bytes only once.
         key = (path, info["audio_sha256"])
         if key not in self._validation_cache:
+            if path.suffix[1:] not in HEADERLESS_FORMATS and not self.ffmpeg_available:
+                return False
             try:
                 validate_playable_audio(path, self.cancel_event)
             except (ValueError, RuntimeError):

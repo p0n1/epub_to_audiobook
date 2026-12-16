@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { api, message } from "./api/client";
 import type { Auth } from "./api/types";
-import { Link, useRequest } from "./shared";
+import { AudioToolsGuide, Link, useRequest } from "./shared";
 import { CredentialsModal, type SetupProvider } from "./CredentialsModal";
 import { SubmissionGuard } from "./Submission";
 import { Studio } from "./Studio";
@@ -224,9 +224,7 @@ function Workspace() {
   const warning =
     health.error || h?.ready === false
       ? t("Server unavailable", "服务器不可用")
-      : missing.length
-        ? t("Missing ", "缺少 ") + missing.join(", ")
-        : "";
+      : "";
   return (
     <div className={isDark ? "app dark" : "app"}>
       <header>
@@ -343,6 +341,22 @@ function Workspace() {
           </form>
         ) : (
           <SubmissionGuard>
+            {missing.length > 0 && (
+              <div role="status" className="partial audio-warning">
+                <TriangleAlert size={17} aria-hidden="true" />
+                <p>
+                  <strong>
+                    {t("Server could not find ", "服务器未找到 ")}
+                    {missing.join(", ")}{t(".", "。")}
+                  </strong>{" "}
+                  {t(
+                    "Some conversions may fail. You can still upload and preview books. Install FFmpeg on the server, check its PATH and restart the service.",
+                    "部分转换可能失败，仍可上传和预览书籍。请在服务器上安装 FFmpeg，检查 PATH 并重启服务。",
+                  )}{" "}
+                  <AudioToolsGuide />
+                </p>
+              </div>
+            )}
             {page === "jobs" ? (
               id ? (
                 <JobDetail key={id} id={id} />

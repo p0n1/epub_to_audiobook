@@ -13,6 +13,27 @@ Run `epub-to-audiobook --help` for all options. The default provider is Azure. T
 epub-to-audiobook book.epub output_folder --tts edge --chapter_start 1 --chapter_end 1
 ```
 
+## Check the environment
+
+In a source checkout, run either command without a book or API keys.
+The v0.13.0 wheel predates `--doctor`. For that release use the
+[manual checks](installation.md#install-ffmpeg).
+
+```sh
+uv run --no-sync epub-to-audiobook --doctor
+uv run --no-sync epub-to-audiobook --doctor --json
+```
+
+The check runs locally. Exit code `0` means Python meets the minimum
+version and both tools answered `-version`. Code `1` means a check failed.
+With `--json`, both outcomes write one object to stdout. Check `ok`,
+`python` (`version`, `minimum`, `ok`), `ffmpeg` and `ffprobe`. Code `2` means
+invalid arguments. The check does not test provider access or individual codecs.
+
+You can still preview a book or export its text if either tool is missing.
+For conversion, the CLI checks the tools needed by the selected chapters
+before asking you to confirm the cost. M4B packaging needs both tools.
+
 ## Audio output
 
 The default is one MP3 per chapter. Add `--output_m4b` to create a single `.m4b` audiobook with chapter markers and book metadata. JPEG and PNG covers are embedded unchanged. For WebP and GIF covers, the first frame is converted to JPEG. Use `--m4b_bitrate 96k` to change the default AAC bitrate of 64 kbps (range 32k to 320k). Packaging requires `ffmpeg` and `ffprobe` on your `PATH` and temporary disk space for the decoded audio.
@@ -39,7 +60,7 @@ epub-to-audiobook book.epub --tts gemini --chapter_start 2 --preview --json
 epub-to-audiobook book.epub output_folder --preview --output_text
 ```
 
-`--json` requires `--preview`. It writes one JSON object to stdout and sends logs
+For book previews, `--preview --json` writes one JSON object to stdout and sends logs
 to stderr without creating a log file. The object includes book metadata, the
 selected chapter range, per-chapter counts, total characters and a cost estimate
 (`free`, `estimated` or `unknown`). An unknown cost has a null amount.

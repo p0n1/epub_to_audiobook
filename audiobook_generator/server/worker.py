@@ -15,6 +15,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from audiobook_generator.book_parsers.base_book_parser import get_book_parser
+from audiobook_generator.core import audio_tools
 from audiobook_generator.core.conversion_service import ConversionService
 from audiobook_generator.core.job_manifest import fingerprint
 from audiobook_generator.tts_providers.registry import BUILTINS
@@ -233,8 +234,8 @@ def inspect(config, spec):
             cover=bool(cover),
         )
     service, general, req = prepare(config, spec)
-    *_, job, inspection = service.plan(general, req.chapter_indices)
-    return dict(
+    _, chapters, *_, job, inspection = service.plan(general, req.chapter_indices)
+    result = dict(
         plan=snapshot(job, inspection),
         chapters=[
             dict(
@@ -246,6 +247,12 @@ def inspect(config, spec):
             for c in inspection.chapters
         ],
     )
+    if spec.get("admit"):
+        try:
+            audio_tools.require_tools(job, chapters)
+        except audio_tools.AudioToolsUnavailable:
+            result["audio_tools_unavailable"] = True
+    return result
 
 
 def run_inspection_worker(config, spec, pipe):
@@ -428,6 +435,8 @@ def run_conversion_worker(config, spec, cancel, pipe):
                 confirm_callback=lambda _: req.acknowledge_cost,
             )
         outcome = result.status
+    except audio_tools.AudioToolsUnavailable:
+        outcome = "audio_tools_unavailable"
     except Problem:
         outcome = "stale_plan"
     except Exception:

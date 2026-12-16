@@ -346,6 +346,11 @@ problem(
   "请启用会话存储以安全提交。本次请求未发送。",
 );
 problem(
+  "audio_tools_unavailable",
+  "The server can’t run the audio tools needed for this conversion. Check the FFmpeg installation and PATH on the server, then restart the service and try again.",
+  "服务器无法运行本次转换所需的音频工具。请检查服务器上的 FFmpeg 安装和 PATH，重启服务后再试。",
+);
+problem(
   "http_error",
   "Request failed. Check your connection and retry.",
   "请求失败，请检查连接后重试。",

@@ -9,7 +9,7 @@ import {
 import { api, ApiError, intent, message, rejected } from "./api/client";
 import { useI18n } from "./i18n";
 import type { Job, Quote } from "./api/types";
-import { Check, navigate, useRequest } from "./shared";
+import { AudioToolsGuide, Check, navigate, useRequest } from "./shared";
 
 const slot = "eta_pending_job";
 const lifetime = 30 * 60 * 1000;
@@ -254,7 +254,12 @@ function Confirmation({
           disabled={busy}
         />
       )}
-      {error && <p role="alert">{describe(error)}</p>}
+      {error && (
+        <p role="alert">
+          {describe(error)}{" "}
+          {error.split(":")[0] === "audio_tools_unavailable" && <AudioToolsGuide />}
+        </p>
+      )}
       <button
         className="primary"
         disabled={busy || (required && !ack)}

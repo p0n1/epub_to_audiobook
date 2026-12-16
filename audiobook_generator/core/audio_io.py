@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 FFMPEG = ["ffmpeg", "-nostdin", "-y", "-xerror", "-v", "error"]
 FFMPEG_TIMEOUT = 3600
 RAW_FORMATS = {"pcm", "alaw", "mulaw", "g722", "amr", "silk"}
+# AMR is concatenated directly but still decoded for validation.
+HEADERLESS_FORMATS = RAW_FORMATS - {"amr"}
 # Extension -> (muxer, encoder). Azure Ogg streams carry Opus.
 FORMATS = {
     "mp3": ("mp3", "libmp3lame"),
@@ -135,8 +137,7 @@ def validate_playable_audio(file_path, cancel_event=None, timeout=FFMPEG_TIMEOUT
     check_cancelled(cancel_event)
     path = Path(file_path).absolute()
     fmt = output_format or path.suffix[1:].lower()
-    # AMR is passed through by the merger but has framed audio that FFmpeg can decode.
-    if fmt in RAW_FORMATS and fmt != "amr":
+    if fmt in HEADERLESS_FORMATS:
         _validate_pcm_size(path.stat().st_size, 1, 2 if fmt == "pcm" else 1)
         return
     command = FFMPEG + [

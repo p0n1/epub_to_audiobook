@@ -1,4 +1,5 @@
 import argparse
+import json
 import logging
 import sys
 from dataclasses import replace
@@ -9,6 +10,7 @@ from audiobook_generator.config.general_config import (
     GeneralConfig,
     normalize_m4b_bitrate,
 )
+from audiobook_generator.core import audio_tools
 from audiobook_generator.core.audiobook_generator import AudiobookGenerator
 from audiobook_generator.tts_providers.registry import (
     get_provider_spec,
@@ -20,8 +22,43 @@ from audiobook_generator.utils.log_handler import (
 )
 
 
+def _doctor(as_json: bool) -> int:
+    minimum = (3, 11, 5)
+    python = {
+        "version": ".".join(map(str, sys.version_info[:3])),
+        "minimum": ".".join(map(str, minimum)),
+        "ok": sys.version_info[:3] >= minimum,
+    }
+    tools = {name: audio_tools.available(name) for name in audio_tools.TOOLS}
+    ok = python["ok"] and all(tools.values())
+    if as_json:
+        print(json.dumps(dict(ok=ok, python=python, **tools)))
+    else:
+        print(f"Python {python['version']} (requires >= {python['minimum']})")
+        if not python["ok"]:
+            print(f"Install Python {python['minimum']} or newer.")
+        for name, ready in tools.items():
+            print(f"{name}: {'OK' if ready else 'unavailable'}")
+        if not all(tools.values()):
+            print(audio_tools.INSTALL_HINT)
+    return 0 if ok else 1
+
+
 def handle_args():
     parser = argparse.ArgumentParser(description="Convert text book to audiobook")
+    parser.add_argument("--doctor", action="store_true", help="Check Python and audio tools locally and exit.")
+    parser.add_argument(
+        "--json", action="store_true",
+        help="Write a single JSON object to stdout (requires --preview or --doctor).",
+    )
+    # Keep diagnostics independent of provider discovery and conversion defaults.
+    argv = sys.argv[1:]
+    options = argv[:argv.index("--")] if "--" in argv else argv
+    if "--doctor" in options:
+        if any(arg not in ("--doctor", "--json", "--help", "-h") for arg in argv):
+            parser.error("--doctor only accepts --json")
+        return parser.parse_args()
+
     parser.add_argument("input_file", nargs="?", help="Path to the EPUB file")
     parser.add_argument("output_folder", nargs="?", help="Path to the output folder (optional for preview without text export)")
     parser.add_argument(
@@ -43,10 +80,6 @@ def handle_args():
         "--preview",
         action="store_true",
         help="Show chapters, character counts and cost without API keys or synthesis.",
-    )
-    parser.add_argument(
-        "--json", action="store_true",
-        help="Write a single JSON object to stdout (requires --preview).",
     )
     parser.add_argument(
         "--no_prompt",
@@ -262,8 +295,10 @@ def handle_args():
     )
 
     args = parser.parse_args()
+    if args.doctor:
+        parser.error("Use the full --doctor option")
     if args.json and (not args.preview or args.list_voices):
-        parser.error("--json requires --preview and cannot be used with --list_voices")
+        parser.error("--json requires --preview or --doctor and cannot be used with --list_voices")
     if not args.list_voices:
         if not args.input_file:
             parser.error("input_file is required")
@@ -275,6 +310,9 @@ def handle_args():
 def main(config=None, log_file=None, cancel_event=None) -> int:
     if not config:  # config passed from UI, or uses args if CLI
         config = handle_args()
+
+    if getattr(config, "doctor", False):
+        return _doctor(config.json)
 
     if getattr(config, "list_voices", False):
         try:

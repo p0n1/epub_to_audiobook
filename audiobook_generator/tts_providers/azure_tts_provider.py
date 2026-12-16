@@ -13,7 +13,7 @@ from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_io import RAW_FORMATS, merge_audio_segments
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
-from audiobook_generator.utils.pauses import synthesis_text
+from audiobook_generator.utils.pauses import BREAK_MARKER, synthesis_text
 from audiobook_generator.utils.utils import set_audio_tags, split_text
 
 logger = logging.getLogger(__name__)
@@ -56,6 +56,17 @@ def _split_at_break_limit(chunk: str, marker: str):
         yield marker.join(parts[:MAX_BREAKS_PER_REQUEST]) + marker
         parts = parts[MAX_BREAKS_PER_REQUEST:]
     yield marker.join(parts)
+
+
+def synthesis_chunks(text, language):
+    max_chars = 1800 if (language or "").startswith("zh") else 3000
+    text, marker = synthesis_text(text, BREAK_MARKER)
+    chunks = [
+        limited
+        for chunk in split_text(ILLEGAL_XML_CHARS.sub("", text), max_chars, language)
+        for limited in _split_at_break_limit(chunk, marker)
+    ]
+    return chunks, marker
 
 
 class AzureTTSProvider(BaseTTSProvider):
@@ -158,15 +169,7 @@ class AzureTTSProvider(BaseTTSProvider):
             output_file: str,
             audio_tags: AudioTags,
     ):
-        # Adjust this value based on your testing
-        max_chars = 1800 if self.config.language.startswith("zh") else 3000
-
-        text, break_marker = synthesis_text(text, self.get_break_string().strip())
-        text_chunks = [
-            limited_chunk
-            for chunk in split_text(ILLEGAL_XML_CHARS.sub("", text), max_chars, self.config.language)
-            for limited_chunk in _split_at_break_limit(chunk, break_marker)
-        ]
+        text_chunks, break_marker = synthesis_chunks(text, self.config.language)
         cancel_event = getattr(self.config, "_cancel_event", None)
 
         audio_segments = []
@@ -251,7 +254,7 @@ class AzureTTSProvider(BaseTTSProvider):
             set_audio_tags(output_file, audio_tags)
 
     def get_break_string(self):
-        return " @BRK#"
+        return " " + BREAK_MARKER
 
     def get_output_file_extension(self):
         if self.config.output_format.startswith("amr"):

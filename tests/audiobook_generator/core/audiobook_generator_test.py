@@ -33,6 +33,24 @@ class TestAudiobookGenerator(unittest.TestCase):
         self.assertEqual(manifest["status"], "failed")
         self.assertFalse(manifest["book_ready"])
 
+    @patch.dict("os.environ", PATH="")
+    @patch.object(generator, "get_tts_provider")
+    def test_direct_chapter_requires_ffmpeg(self, factory):
+        factory.return_value.get_output_file_extension.return_value = "mp3"
+        self.assertFalse(self.generator.process_chapter(1, "Chapter", "Hello"))
+        factory.return_value.text_to_speech.assert_not_called()
+
+    @patch.object(generator, "get_tts_provider")
+    def test_direct_chapter_without_ffprobe(self, factory):
+        self.config.tts = "openai"
+        provider = factory.return_value
+        provider.get_output_file_extension.return_value = "mp3"
+        provider.text_to_speech.side_effect = lambda _, path, tags: Path(path).write_bytes(wav_tone(80, 220).getvalue())
+        with patch("audiobook_generator.core.audio_tools.available", side_effect=lambda tool: tool == "ffmpeg"):
+            self.assertFalse(self.generator.process_chapter(7, "Long", "x" * 1801))
+            provider.text_to_speech.assert_not_called()
+            self.assertTrue(self.generator.process_chapter(7, "Short", "Hello"))
+
     def test_skip_existing_only_skips_chapters_with_audio_files(self):
         chapter = (1, "Chapter", "Chapter text.")
         filename = make_safe_filename("Chapter", 1, self.output_folder, ".mp3", collision_check=False)
