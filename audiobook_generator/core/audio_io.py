@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from collections.abc import Sequence
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
@@ -77,8 +78,37 @@ def run_ffmpeg(command: Sequence[str], cancel_event: Event | None = None,
     return _run(command, cancel_event, FFMPEG_TIMEOUT if timeout is None else timeout)
 
 
-def validate_playable_audio(file_path, cancel_event=None, timeout=60.0, *, output_format=None):
-    """Require one decoded frame. Headerless streams only support structural checks."""
+# Providers may merge and then tag a chapter. Validate the final bytes only.
+_staged_chapter = ContextVar("staged_chapter", default=None)
+
+
+@contextmanager
+def defer_merge_validation(staged_file):
+    token = _staged_chapter.set(Path(staged_file).absolute())
+    try:
+        yield
+    finally:
+        _staged_chapter.reset(token)
+
+
+def _check_audio_header(path: Path) -> int:
+    """Check RIFF length and return native FLAC sample count if declared."""
+    # FFmpeg can report clean EOF when entire packets are missing.
+    with path.open("rb") as stream:
+        header = stream.read(26)
+    if header[:4] == b"RIFF" and header[8:12] == b"WAVE":
+        size = int.from_bytes(header[4:8], "little")
+        # Streaming encoders may write a placeholder instead of a final length.
+        if size not in (0xFFFFFFFF, 0x7FFFFFFF) and size + 8 > path.stat().st_size:
+            raise ValueError(f"Truncated WAV audio in {path.name}")
+    if header[:4] == b"fLaC":
+        # STREAMINFO contains a 36-bit total sample count (zero means unknown).
+        return int.from_bytes(header[21:26], "big") & ((1 << 36) - 1)
+    return 0
+
+
+def validate_playable_audio(file_path, cancel_event=None, timeout=FFMPEG_TIMEOUT, *, output_format=None):
+    """Decode through EOF. Headerless streams only support structural checks."""
     check_cancelled(cancel_event)
     path = Path(file_path).absolute()
     fmt = output_format or path.suffix[1:].lower()
@@ -87,12 +117,23 @@ def validate_playable_audio(file_path, cancel_event=None, timeout=60.0, *, outpu
         _validate_pcm_size(path.stat().st_size, 1, 2 if fmt == "pcm" else 1)
         return
     command = FFMPEG + [
+        "-err_detect", "crccheck+explode",
         "-format_whitelist", "amr" if fmt == "amr" else "wav,mp3,ogg,flac,aac,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm",
-        "-i", str(path), "-map", "0:a:0", "-frames:a", "1", "-abort_on", "empty_output",
-        "-f", "null", "-",
+        "-i", str(path), "-map", "0:a:0", "-abort_on", "empty_output",
     ]
     try:
-        run_ffmpeg(command, cancel_event, timeout)
+        samples = _check_audio_header(path)
+        if samples:
+            # Count decoded bytes without storing PCM or running a second decoder.
+            with TemporaryDirectory() as directory:
+                progress = Path(directory) / "progress"
+                run_ffmpeg(command + ["-progress", str(progress), "-ac", "1", "-f", "s16le", os.devnull],
+                           cancel_event, timeout)
+                stats = dict(line.split("=", 1) for line in progress.read_text().splitlines())
+                if stats.get("total_size") != str(samples * 2):
+                    raise ValueError(f"Incomplete FLAC audio in {path.name}")
+        else:
+            run_ffmpeg(command + ["-f", "null", "-"], cancel_event, timeout)
     except subprocess.CalledProcessError as exc:
         raise ValueError(f"No decodable audio in {path.name}") from exc
 
@@ -151,8 +192,8 @@ def _decode_command(source, destination, rate, channels, fmt="s16le", stream=Non
             and stream.get("duration_ts") and stream.get("time_base")):
         samples = round(stream["duration_ts"] * Fraction(stream["time_base"]) * int(stream["sample_rate"]))
         filters = ["-af", f"atrim=end_sample={samples}"]
-    return FFMPEG + ["-i", str(Path(source).absolute()), "-map", "0:a:0", *filters, "-ar", str(rate),
-                     "-ac", str(channels), "-f", fmt, str(destination)]
+    return FFMPEG + ["-err_detect", "crccheck+explode", "-i", str(Path(source).absolute()),
+                     "-map", "0:a:0", *filters, "-ar", str(rate), "-ac", str(channels), "-f", fmt, str(destination)]
 
 
 def decode_audio_to_pcm_file(src_path: str, dst_pcm_path: str, sample_rate: int = 24000,
@@ -263,6 +304,8 @@ def _copy_compatible(streams):
 
 
 def _merge_containers(files, staged, output_format, force_decode_merge, cancel_event):
+    # Remuxing or encoding can hide a short source behind a fresh, valid header.
+    declared = [_check_audio_header(Path(path)) for path in files]
     streams = [probe_audio_stream(path, cancel_event) for path in files]
     if not force_decode_merge and _copy_compatible(streams):
         concat = staged.parent / "concat.txt"
@@ -282,7 +325,13 @@ def _merge_containers(files, staged, output_format, force_decode_merge, cancel_e
     bits = max(int(s.get("bits_per_raw_sample") or s.get("bits_per_sample") or 0) for s in streams)
     width = 4 if bits > 16 else 2
     pcm = staged.parent / "combined.pcm"
-    decode_chapters(zip(files, streams, strict=True), pcm, rate, channels, cancel_event, width)
+    frames = decode_chapters(zip(files, streams, strict=True), pcm, rate, channels, cancel_event, width)
+    for samples, stream, count in zip(declared, streams, frames, strict=True):
+        if samples:
+            # Only fractional resampling results may round to either adjacent frame.
+            whole, remainder = divmod(samples * rate, int(stream["sample_rate"]))
+            if not whole <= count <= whole + bool(remainder):
+                raise ValueError("FLAC audio chunk length differs from declared sample count")
     codec = None
     if output_format == "wav" and bits > 16:
         codec = "pcm_s24le" if bits <= 24 else "pcm_s32le"
@@ -314,11 +363,12 @@ def merge_audio_segments(audio_segments, output_file, output_format, chunk_ids,
             if not size or (output_format == "pcm" and size % 2):
                 raise ValueError(f"Empty or incomplete audio chunk {index}")
             files.append(str(path))
-        if direct:
-            validate_playable_audio(staged, cancel_event, output_format=output_format)
-        else:
+        if not direct:
             try:
                 _merge_containers(files, staged, output_format, force_decode_merge, cancel_event)
             except subprocess.CalledProcessError as exc:
                 raise RuntimeError(f"Could not merge {output_format} audio chunks. FFmpeg: {exc.stderr}") from exc
         check_cancelled(cancel_event)
+        if Path(output_file).absolute() != _staged_chapter.get():
+            validate_playable_audio(staged, cancel_event, output_format=output_format)
+            check_cancelled(cancel_event)

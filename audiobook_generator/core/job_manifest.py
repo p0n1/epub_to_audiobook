@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from audiobook_generator.book_parsers.base_book_parser import ParsedChapter
 from audiobook_generator.config.general_config import GeneralConfig
-from audiobook_generator.core.audio_io import validate_playable_audio
+from audiobook_generator.core.audio_io import check_cancelled, validate_playable_audio
 from audiobook_generator.utils.filename_sanitizer import (
     ChapterPaths,
     make_safe_filename,
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
+AUDIO_VALIDATION_VERSION = 2  # Unversioned audio_validated only checked the first frame.
 UNVERIFIED = "unverified"
 
 
@@ -170,6 +171,7 @@ class JobManifest:
                          packaging_fingerprint=None, run_id=run_id or uuid4().hex, selected_chapters=indices,
                          status="running", completed_at=None, book_ready=False, chapters={})
         self.previous = _load(self.path)
+        self._validation_cache = {}
         self.skips = self._plan(self.previous)
         if self.previous is None and self.skips:
             logger.warning("Legacy output without a manifest. Skipping existing audio as unverified. "
@@ -205,16 +207,38 @@ class JobManifest:
             record = records.get(key)
             if previous is not None and not self._matches(record, expected, info):
                 continue
-            # Older manifests hashed bytes without checking whether they decoded.
-            if not record or record.get("audio_validated") is not True:
-                try:
-                    validate_playable_audio(path, self.cancel_event)
-                except (ValueError, RuntimeError):
-                    logger.warning("Regenerating unplayable chapter %s", idx)
-                    continue
+            if not self._valid_audio(path, record, info):
+                logger.warning("Regenerating unplayable chapter %s", idx)
+                continue
             skips[idx] = dict(**info, verified=previous is not None,
                               origin="legacy_unverified" if previous is None else "synthesized")
         return skips
+
+    def _valid_audio(self, path, record, info):
+        check_cancelled(self.cancel_event)
+        if (record and record.get("audio_validated") is True
+                and record.get("audio_validation_version") == AUDIO_VALIDATION_VERSION):
+            return True
+        # Re-hash under the publication lock, but decode unchanged bytes only once.
+        key = (path, info["audio_sha256"])
+        if key not in self._validation_cache:
+            try:
+                validate_playable_audio(path, self.cancel_event)
+            except (ValueError, RuntimeError):
+                self._validation_cache[key] = False
+            else:
+                self._validation_cache[key] = True
+        return self._validation_cache[key]
+
+    def _chapter_ready(self, key, expected):
+        record = self.data["chapters"].get(key)
+        path = self.path.parent / expected["filename"]
+        info = audio_info(path)
+        if not self._matches(record, expected, info):
+            return False
+        valid = self._valid_audio(path, record, info)
+        record.update(audio_validated=valid, audio_validation_version=AUDIO_VALIDATION_VERSION)
+        return valid
 
     @staticmethod
     def _matches(record, expected, info):
@@ -246,12 +270,11 @@ class JobManifest:
                 self._write()
             try:
                 yield
+                self.finish(result)
             except BaseException as exc:
                 result.status = "cancelled" if isinstance(exc, (KeyboardInterrupt, InterruptedError)) else "failed"
                 self.finish(result)
                 raise
-            else:
-                self.finish(result)
 
     def record_file(self, path, kind, idx=None):
         self.data.setdefault("published_files", []).append(
@@ -275,7 +298,8 @@ class JobManifest:
         else:
             details = dict(audio_sha256=None, size_bytes=0, verified=False, origin=None)
         self.data["chapters"][key] = dict(**expected, **details, status=status,
-                                          audio_validated=status in ("completed", "skipped"))
+                                          audio_validated=status in ("completed", "skipped"),
+                                          audio_validation_version=AUDIO_VALIDATION_VERSION)
         if self.track_publication:
             self.data["chapters"][key]["run_id"] = self.data["run_id"]
         self._write()
@@ -301,9 +325,7 @@ class JobManifest:
                     self.data["m4b_sha256"] = file_digest(package)
                 ready = len(self.indices) == len(self.expected) and bool(audio_info(package))
         if ready:
-            ready = all(records.get(key, {}).get("audio_validated") is True
-                        and self._matches(records[key], expected, audio_info(self.path.parent / expected["filename"]))
-                        for key, expected in self.expected.items())
+            ready = all(self._chapter_ready(key, expected) for key, expected in self.expected.items())
         self.data.update(status=result.status, book_ready=ready, completed_at=datetime.now(UTC).isoformat())
         self._write()
         result.book_ready = ready

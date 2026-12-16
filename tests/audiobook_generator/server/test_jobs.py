@@ -7,7 +7,7 @@ import unittest
 import wave
 import zipfile
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from ebooklib import epub
 from fastapi.testclient import TestClient
@@ -147,6 +147,52 @@ class Base(unittest.TestCase):
                 self.fail(result)
             time.sleep(0.05)
         self.fail(result)
+
+
+class InspectionBudgetTests(unittest.TestCase):
+    def setUp(self):
+        self.config = Mock(inspect_timeout_seconds=60, conversion_timeout_seconds=900)
+        spawn = self.enterContext(patch.object(worker, "SPAWN"))
+        self.enterContext(patch.object(worker, "stop_process"))
+        self.reader = MagicMock()
+        spawn.Pipe.return_value = self.reader, MagicMock()
+        spawn.Process.return_value.exitcode = 0
+
+    def test_inspection_wait_only_extends_for_retry_with_manifest(self):
+        self.reader.recv_bytes.return_value = b'[200, {}]'
+        retry = dict(retry=True, previous="digest")
+        for spec, expected in [
+            ({"upload": True}, 60),
+            ({"retry": False}, 60),
+            ({"retry": True, "previous": None}, 60),
+            (retry, 600),
+        ]:
+            worker.supervised_inspection(self.config, spec)
+            self.reader.poll.assert_called_with(expected)
+        self.config.inspect_timeout_seconds = 100
+        worker.supervised_inspection(self.config, retry)
+        self.reader.poll.assert_called_with(900)
+
+    @patch("audiobook_generator.server.job_manager.time")
+    def test_retry_can_emit_first_event_after_normal_parse_deadline(self, clock):
+        from audiobook_generator.server.job_manager import JobManager
+
+        clock.monotonic.return_value = 0
+
+        def poll(timeout):
+            clock.monotonic.return_value += 61
+            return clock.monotonic.return_value > 61
+
+        self.reader.poll.side_effect = poll
+        self.reader.recv_bytes.side_effect = [
+            b'["job", 1, "final", "succeeded"]',
+            EOFError,
+        ]
+        spec = dict(job_id="job", retry=True, previous="digest")
+        cancel = Mock()
+        cancel.is_set.return_value = False
+        manager = Mock(config=self.config)
+        self.assertEqual(JobManager.consume(manager, spec, cancel), "succeeded")
 
 
 @unittest.skipUnless(os.name == "posix", "Requires process groups")

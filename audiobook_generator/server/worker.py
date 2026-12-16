@@ -262,6 +262,14 @@ def run_inspection_worker(config, spec, pipe):
         pipe.send_bytes(json.dumps(message, ensure_ascii=False).encode())
 
 
+def inspection_wall_timeout(config, spec):
+    timeout = config.inspect_timeout_seconds
+    # Validating a previous manifest can require decoding entire audio files.
+    if spec.get("retry") and spec.get("previous"):
+        return min(timeout * 10, config.conversion_timeout_seconds)
+    return timeout
+
+
 def supervised_inspection(config, spec):
     reader, sender = SPAWN.Pipe(False)
     process = SPAWN.Process(target=run_inspection_worker, args=(config, spec, sender))
@@ -269,7 +277,7 @@ def supervised_inspection(config, spec):
         process.start()
         sender.close()
         try:
-            if not reader.poll(config.inspect_timeout_seconds):
+            if not reader.poll(inspection_wall_timeout(config, spec)):
                 raise Problem(422, "inspection_timeout")
             status, data = json.loads(reader.recv_bytes(16 << 20))
             if status != 200:

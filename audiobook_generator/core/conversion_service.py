@@ -20,6 +20,8 @@ from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_io import (
     FORMATS,
     RAW_FORMATS,
+    check_cancelled,
+    defer_merge_validation,
     validate_playable_audio,
 )
 from audiobook_generator.core.audio_packager import package_m4b
@@ -158,12 +160,13 @@ def _process_chapter(
 
     with tempfile.TemporaryDirectory(dir=config.output_folder) as staging_dir:
         staged_file = os.path.join(staging_dir, "chapter" + audio_ext)
-        provider.text_to_speech(text, staged_file, tags)
-        if cancel_event is not None and cancel_event.is_set():
-            raise InterruptedError("Conversion cancelled")
+        with defer_merge_validation(staged_file):
+            provider.text_to_speech(text, staged_file, tags)
+        check_cancelled(cancel_event)
         if os.path.islink(staged_file) or not os.path.isfile(staged_file) or not os.path.getsize(staged_file):
             raise ValueError("Provider produced missing or empty audio")
         validate_playable_audio(staged_file, cancel_event)
+        check_cancelled(cancel_event)
         os.replace(staged_file, output_file)
     return "chapter_completed", output_file
 

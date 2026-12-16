@@ -1,5 +1,6 @@
 import hashlib
 import json
+import subprocess
 import threading
 import unittest
 from pathlib import Path
@@ -8,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from audiobook_generator.book_parsers.base_book_parser import BaseBookParser
 from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core import audio_io
 from audiobook_generator.core.conversion_service import ConversionService
 from audiobook_generator.core.cover_image import CoverImage
 from audiobook_generator.core.job_manifest import directory_lock
@@ -186,6 +188,79 @@ class ManifestTests(unittest.TestCase):
         self.assertNotEqual(path.read_bytes(), original)
         create.assert_called_once()
 
+    def test_tail_damage_preserves_output_and_retries_only_failed_chapter(self):
+        self.convert()
+        path = self.folder / "0002_B.mp3"
+        original = path.read_bytes()
+        tone = wav_tone(40000, 440).getvalue()
+        self.speak.side_effect = lambda text, path, tags: Path(path).write_bytes(tone[:len(tone) * 2 // 3])
+        failed = self.convert(chapter_indices=[2])
+        self.assertEqual(failed.status, "failed")
+        self.assertFalse(failed.book_ready)
+        self.assertEqual(path.read_bytes(), original)
+        self.config.skip_existing = True
+        self.speak.side_effect = lambda text, path, tags: Path(path).write_bytes(tone)
+        retry = self.convert()
+        self.assertEqual(retry.completed_chapters, [2])
+        self.assertTrue(retry.book_ready)
+
+    def _legacy_manifest_with_truncated_chapter(self, idx):
+        self.convert()
+        data = self.manifest()
+        self.assertEqual(data["schema_version"], 1)
+        for record in data["chapters"].values():
+            record.pop("audio_validation_version", None)
+            self.assertIs(record["audio_validated"], True)
+        record = data["chapters"][str(idx)]
+        tone = wav_tone(40000, 440).getvalue()
+        bad = tone[:len(tone) * 2 // 3]
+        (self.folder / record["filename"]).write_bytes(bad)
+        record.update(audio_sha256=hashlib.sha256(bad).hexdigest(), size_bytes=len(bad))
+        self.path.write_text(json.dumps(data))
+        self.config.skip_existing = True
+        self.speak.reset_mock()
+
+    def test_schema_one_rechecks_unselected_audio_and_only_bills_damage(self):
+        self._legacy_manifest_with_truncated_chapter(3)
+        with patch("audiobook_generator.core.job_manifest.validate_playable_audio",
+                   wraps=audio_io.validate_playable_audio) as validate:
+            result = self.convert(chapter_indices=[1])
+            self.assertFalse(result.book_ready)
+            self.assertFalse(self.manifest()["book_ready"])
+            self.assertEqual(result.skipped_chapters, [1])
+            self.speak.assert_not_called()
+            self.assertEqual(validate.call_count, 3)
+            validate.reset_mock()
+            retry = self.convert()
+            self.assertEqual(retry.completed_chapters, [3])
+            self.assertEqual(retry.skipped_chapters, [1, 2])
+            self.provider.get_cost_estimate.assert_called_with(5)
+            self.speak.assert_called_once()
+            self.assertTrue(retry.book_ready)
+            self.assertLessEqual(validate.call_count, 1)
+            validate.reset_mock()
+            self.assertTrue(self.convert().book_ready)
+            validate.assert_not_called()
+
+    def test_selected_legacy_true_with_matching_bad_hash_is_not_reused(self):
+        self._legacy_manifest_with_truncated_chapter(2)
+        with patch("audiobook_generator.core.job_manifest.validate_playable_audio",
+                   wraps=audio_io.validate_playable_audio) as validate:
+            result = self.convert()
+            self.assertEqual(validate.call_count, 3)
+        self.assertEqual(result.completed_chapters, [2])
+        self.assertEqual(result.skipped_chapters, [1, 3])
+        self.provider.get_cost_estimate.assert_called_with(6)
+        self.speak.assert_called_once()
+        self.assertTrue(result.book_ready)
+
+    def test_single_segment_provider_decodes_once(self):
+        self.speak.side_effect = lambda text, path, tags: audio_io.merge_audio_segments(
+            [wav_tone(40000, 440)], path, "mp3", ["one"])
+        with patch.object(audio_io, "run_ffmpeg", wraps=audio_io.run_ffmpeg) as run:
+            self.assertEqual(self.convert(chapter_indices=[1]).status, "succeeded")
+            run.assert_called_once()
+
     def test_matching_old_hash_does_not_certify_corrupt_audio(self):
         self.convert()
         data = self.manifest()
@@ -216,20 +291,40 @@ class ManifestTests(unittest.TestCase):
         original = wav_tone(80, 440).getvalue()
         audio.write_bytes(original)
         self.config.skip_existing = True
+        changed = wav_tone(80, 220).getvalue()
         for phase, outcomes in (("planning", [InterruptedError]), ("locked", [None, InterruptedError])):
             with self.subTest(phase=phase), patch(
                 "audiobook_generator.core.job_manifest.validate_playable_audio", side_effect=outcomes,
             ) as validate:
                 events = []
-                result = self.convert(on_event=events.append)
+                # Changed bytes require a fresh decode under the publication lock.
+                result = self.convert(on_event=events.append, on_plan=lambda *_: audio.write_bytes(changed))
                 self.assertEqual(validate.call_count, len(outcomes))
                 self.assertTrue(result.cancelled)
                 self.assertEqual(result.status, "cancelled")
                 self.assertEqual([e.event_type for e in events], ["cancelled"])
                 self.assertIsNone(result.manifest_path)
                 self.assertFalse(self.path.exists())
-                self.assertEqual(audio.read_bytes(), original)
+                self.assertEqual(audio.read_bytes(), original if phase == "planning" else changed)
                 self.speak.assert_not_called()
+
+    def test_cancel_unselected_validation_then_resume_without_synthesis(self):
+        self.convert()
+        self.config.skip_existing = True
+        data = self.manifest()
+        data["chapters"]["2"].pop("audio_validation_version")
+        self.path.write_text(json.dumps(data))
+        self.speak.reset_mock()
+        with patch("audiobook_generator.core.job_manifest.validate_playable_audio", side_effect=InterruptedError):
+            result = self.convert(chapter_indices=[1])
+        self.assertTrue(result.cancelled)
+        self.assertEqual(self.manifest()["status"], "cancelled")
+        self.assertFalse(self.manifest()["book_ready"])
+        with patch("audiobook_generator.core.job_manifest.validate_playable_audio",
+                   side_effect=subprocess.TimeoutExpired("ffmpeg", 1)), self.assertRaises(subprocess.TimeoutExpired):
+            self.convert()
+        self.assertTrue(self.convert().book_ready)
+        self.speak.assert_not_called()
 
     def test_legacy_audio_is_never_certified(self):
         self.folder.mkdir()

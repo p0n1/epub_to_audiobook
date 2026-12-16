@@ -581,7 +581,7 @@ class JobManager:
             seq = 0
             final = None
             deadline = time.monotonic() + self.config.conversion_timeout_seconds
-            parsing = time.monotonic() + self.config.inspect_timeout_seconds
+            parsing = time.monotonic() + worker.inspection_wall_timeout(self.config, spec)
             try:
                 while time.monotonic() < deadline:
                     if not seq and time.monotonic() > parsing:

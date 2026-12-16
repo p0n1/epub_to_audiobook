@@ -9,6 +9,7 @@ from threading import Event
 from unittest.mock import patch
 
 from audiobook_generator.core import audio_io
+from tests.test_utils import wav_tone
 
 
 class TestAudioIO(unittest.TestCase):
@@ -59,6 +60,84 @@ class TestAudioIO(unittest.TestCase):
         decode.assert_not_called()
         self.assertEqual(self.output.read_bytes(), b"old")
         self.assertEqual(list(self.root.iterdir()), [self.output])
+
+    def test_truncated_tones_never_replace_existing_output(self):
+        source = self.root / "tone.wav"
+        source.write_bytes(wav_tone(40000, 440).getvalue())
+        flac = source.with_suffix(".flac")
+        audio_io.transcode_audio_file(source, flac, "flac")
+        for path in (source, flac):
+            with self.subTest(format=path.suffix):
+                audio_io.validate_playable_audio(path)
+                original = path.read_bytes()
+                short = original[:len(original) * 2 // 3]
+                with self.assertRaises(ValueError):
+                    audio_io.merge_audio_segments([io.BytesIO(short)], path, path.suffix[1:], ["one"])
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_truncation_on_packet_boundary_still_breaks_declared_length(self):
+        self.output.write_bytes(wav_tone(40000, 440).getvalue())
+        flac = self.output.with_suffix(".flac")
+        audio_io.transcode_audio_file(self.output, flac, "flac")
+        for path in (self.output, flac):
+            with self.subTest(format=path.suffix):
+                positions = subprocess.check_output([
+                    "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+                    "packet=pos", "-of", "csv=p=0", str(path),
+                ], timeout=30)
+                original = path.read_bytes()
+                damaged = original[:int(positions.splitlines()[-3])]
+                with self.assertRaises((ValueError, RuntimeError)):
+                    audio_io.merge_audio_segments([io.BytesIO(original), io.BytesIO(damaged)],
+                                                  path, path.suffix[1:], ["a", "b"])
+                self.assertEqual(path.read_bytes(), original)
+                path.write_bytes(damaged)
+                with self.assertRaises(ValueError):
+                    audio_io.validate_playable_audio(path)
+
+    def test_flac_merge_checks_both_bounds_of_declared_samples(self):
+        path = self.output.with_suffix(".flac")
+
+        def chunk(rate):
+            self.output.write_bytes(wav_tone(8001, 440, rate).getvalue())
+            audio_io.transcode_audio_file(self.output, path, "flac")
+            return path.read_bytes()
+
+        original = chunk(8000)
+        for rate, delta in ((8000, 1), (11025, 2)):
+            other = chunk(rate)
+            audio_io.merge_audio_segments([io.BytesIO(original), io.BytesIO(other)], path, "flac", [1, 2])
+            published = path.read_bytes()
+            for declared in (8001 - delta, 8001 + delta):
+                with self.subTest(rate=rate, declared=declared):
+                    # Change only the low 32 bits of the STREAMINFO sample count.
+                    damaged = original[:22] + declared.to_bytes(4, "big") + original[26:]
+                    with self.assertRaisesRegex(ValueError, "FLAC"):
+                        audio_io.merge_audio_segments([io.BytesIO(damaged), io.BytesIO(other)],
+                                                      path, "flac", [1, 2])
+                    self.assertEqual(path.read_bytes(), published)
+
+    def test_flac_last_frame_checksum_is_checked_before_merge_and_publication(self):
+        self.output.write_bytes(wav_tone(40000, 440).getvalue())
+        path = self.output.with_suffix(".flac")
+        audio_io.transcode_audio_file(self.output, path, "flac")
+        original = path.read_bytes()
+        damaged = original[:-1] + bytes([original[-1] ^ 1])
+        for count in (1, 2):
+            with self.subTest(count=count):
+                with self.assertRaises((ValueError, RuntimeError)):
+                    audio_io.merge_audio_segments([io.BytesIO(damaged)] * count, path, "flac", list(range(count)))
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_full_validation_timeout_and_cancellation(self):
+        self.output.write_bytes(wav_tone(40000, 440).getvalue())
+        with self.assertRaises(subprocess.TimeoutExpired):
+            audio_io.validate_playable_audio(self.output, timeout=0)
+        cancel = Event()
+        cancel.set()
+        with patch.object(subprocess, "Popen") as spawn, self.assertRaises(InterruptedError):
+            audio_io.validate_playable_audio(self.output, cancel)
+        spawn.assert_not_called()
 
     def test_amr_requires_a_decodable_frame(self):
         path = self.output.with_suffix(".amr")
