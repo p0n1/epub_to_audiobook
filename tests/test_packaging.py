@@ -308,6 +308,8 @@ class ReleaseTests(unittest.TestCase):
         mkdir dist
         printf wheel > dist/file.whl
         printf source > dist/file.tar.gz
+        # The PyPI action leaves these beside the distributions after upload.
+        touch dist/file.whl.publish.attestation dist/file.tar.gz.publish.attestation
         sleep() { :; }
         curl() {
           echo request >> calls

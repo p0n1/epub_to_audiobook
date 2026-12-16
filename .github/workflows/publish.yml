@@ -153,7 +153,7 @@ jobs:
           TAG: ${{ inputs.tag }}
           HOST: ${{ inputs.target == 'testpypi' && 'test.pypi.org' || 'pypi.org' }}
         run: |
-          (cd dist && sha256sum *) | sort > expected
+          (cd dist && sha256sum *.whl *.tar.gz) | sort > expected
           for delay in 0 2 4 8 16; do
             sleep "$delay"
             status=$(curl -sS --max-time 30 -o index.json -w '%{http_code}' "https://$HOST/pypi/epub-to-audiobook/${TAG#v}/json")
