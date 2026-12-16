@@ -18,6 +18,8 @@ coverage.xml
 *.cover
 *.log
 venv
+.venv/
+*.egg-info/
 __pycache__
 .env
 .mypy_cache

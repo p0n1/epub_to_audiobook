@@ -67,7 +67,11 @@ class UiCliTests(unittest.TestCase):
         ):
             cli.main()
         self.assertEqual(error.exception.code, 1)
-        self.assertEqual(
-            stderr.getvalue().strip(),
-            'Web UI dependencies are not installed. Install them with: pip install "epub-to-audiobook[ui]"',
-        )
+        message = stderr.getvalue()
+        self.assertIn("Web UI dependencies", message)
+        self.assertIn("uv sync --locked --extra ui", message)
+        self.assertIn("GitHub Releases", message)
+        self.assertIn('uv tool install --reinstall "epub-to-audiobook[ui] @ <wheel-url>"', message)
+        self.assertIn("--extra zh", message)
+        self.assertIn("[ui,zh]", message)
+        self.assertNotIn("pip install", message)

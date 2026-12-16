@@ -447,8 +447,15 @@ class TestEpubParserRegressions(unittest.TestCase):
         with patch.dict("sys.modules", {"opencc": None}):
             self.assertEqual(self.parser.get_chapters(" ")[0][1], "繁體")
             self.config.zh_convert = "t2s"
-            with self.assertRaisesRegex(ImportError, r"--zh_convert.*pip install opencc-python-reimplemented"):
+            with self.assertRaisesRegex(ImportError, r"--zh_convert.*opencc-python-reimplemented") as error:
                 self.parser.get_chapters(" ")
+            message = str(error.exception)
+            self.assertIn("uv sync --locked --extra zh", message)
+            self.assertIn("GitHub Releases", message)
+            self.assertIn('uv tool install --reinstall "epub-to-audiobook[zh] @ <wheel-url>"', message)
+            self.assertIn("--extra ui", message)
+            self.assertIn("[ui,zh]", message)
+            self.assertNotIn("pip install", message)
             self.config.zh_convert = "bogus"
             with self.assertRaisesRegex(ValueError, r"Invalid Chinese conversion mode: bogus"):
                 self.parser.get_chapters(" ")

@@ -28,7 +28,11 @@ def main():
         }:
             raise
         print(
-            'Web UI dependencies are not installed. Install them with: pip install "epub-to-audiobook[ui]"',
+            "Web UI dependencies are not installed.\n"
+            "From source, run uv sync --locked --extra ui\n"
+            "With a wheel URL from GitHub Releases, run "
+            'uv tool install --reinstall "epub-to-audiobook[ui] @ <wheel-url>"\n'
+            "Include existing extras too. To keep OpenCC, add --extra zh or use [ui,zh].",
             file=sys.stderr,
         )
         raise SystemExit(1) from exc
