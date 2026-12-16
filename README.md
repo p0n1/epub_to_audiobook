@@ -8,23 +8,26 @@ chapters finish, or the **CLI** to convert books from a terminal or script.
 
 ## Install with uv
 
-On Windows, macOS and Linux, use uv to install the **v0.14.0 wheel** from
-[GitHub Releases](https://github.com/p0n1/epub_to_audiobook/releases/tag/v0.14.0).
-It includes the CLI and WebUI. The project is not published on PyPI.
-
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and
 [FFmpeg for your platform](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/installation.md#install-ffmpeg). Check that both FFmpeg tools
 are on your PATH. Python 3.11.5 or later is required. We recommend Python 3.13,
 which uv can install for you.
 
+On Windows, macOS and Linux, the wheel includes the CLI and the built WebUI.
+For a direct download, follow the [GitHub wheel instructions](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/installation.md#install-the-github-wheel-with-uv).
+Once v0.14.1 is available on PyPI, use the following commands to check
+FFmpeg and install by name.
+
 ```sh
 ffmpeg -version
 ffprobe -version
-uv tool install --python 3.13 "epub-to-audiobook[ui] @ https://github.com/p0n1/epub_to_audiobook/releases/download/v0.14.0/epub_to_audiobook-0.14.0-py3-none-any.whl"
+uv tool install --python 3.13 "epub-to-audiobook[ui]"
 epub-to-audiobook --doctor
 ```
 
-To upgrade, add `--reinstall` after `uv tool install` above.
+To switch from a GitHub wheel to PyPI, add `--reinstall` after `uv tool install`
+and keep any extras you use, such as `[ui,zh]`. For later PyPI upgrades,
+run `uv tool upgrade epub-to-audiobook`.
 If your shell cannot find the new commands, run `uv tool update-shell`
 and reopen the terminal. For a CLI-only install, remove `[ui]` from the
 command. For containers, see the [Docker guide](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/docker.md).
