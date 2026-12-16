@@ -16,7 +16,7 @@ If the command is missing, run `uv tool update-shell` and reopen the terminal. O
 - **macOS and Linux** — run `epub-to-audiobook-ui` and open [localhost:7860](http://127.0.0.1:7860).
 - **Windows** — the v0.12.1 wheel supports the CLI. For the native WebUI, use the [source instructions](#run-from-source) below. The Windows changes came after v0.12.1. [Docker](docker.md) is another option.
 
-Python 3.11 or later is required. The examples pin Python 3.13 for consistency.
+The v0.12.1 wheel accepts Python 3.11 and later. We recommend Python 3.13 as shown above.
 The wheel already contains the frontend, so you can skip Node.js and npm.
 For a one-off check without installing a persistent tool, run
 
@@ -26,7 +26,7 @@ uvx --python 3.13 --from "epub-to-audiobook @ https://github.com/p0n1/epub_to_au
 
 ## Run from source
 
-Use this route for Windows and changes after v0.12.1. Check out the revision you need. For the WebUI install Node.js 22.22.2+ on the 22.x line or 24.15.0+ on the 24.x line. The frontend also accepts Node.js 26+. The following works in PowerShell and POSIX shells.
+Use this route for Windows and changes after v0.12.1. The current source requires Python 3.11.5 or later to install Soup Sieve 4. For the WebUI install Node.js 22.22.2+ on the 22.x line or 24.15.0+ on the 24.x line. The frontend also accepts Node.js 26+. The following works in PowerShell and POSIX shells.
 
 ```sh
 git clone https://github.com/p0n1/epub_to_audiobook.git

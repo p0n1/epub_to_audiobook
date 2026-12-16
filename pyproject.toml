@@ -9,7 +9,7 @@ description = "Convert EPUB books to chapter audio or M4B audiobooks with a CLI 
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 keywords = ["epub", "audiobook", "tts", "m4b", "audiobookshelf"]
 classifiers = [
     "Environment :: Console",

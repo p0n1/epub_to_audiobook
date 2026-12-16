@@ -21,7 +21,7 @@ class TestPackaging(unittest.TestCase):
         pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
         metadata = tomllib.loads(pyproject_path.read_text())
         project = metadata["project"]
-        self.assertEqual(project["requires-python"], ">=3.11")
+        self.assertEqual(project["requires-python"], ">=3.11.5")
         ruff = metadata["tool"]["ruff"]
         self.assertEqual(ruff["target-version"], "py311")
         self.assertEqual(ruff["lint"]["select"], ["E9", "F", "B", "I", "UP"])
@@ -43,6 +43,13 @@ class TestPackaging(unittest.TestCase):
             self.assertFalse(names & forbidden, names & forbidden)
         data = metadata["tool"]["setuptools"]["package-data"]
         self.assertCountEqual(data["audiobook_generator.server"], ["static/index.html", "static/assets/*"])
+
+    def test_soupsieve_on_all_supported_python_versions(self):
+        # A local environment audit misses older Python branches in uv.lock.
+        lock = tomllib.loads((Path(__file__).resolve().parents[1] / "uv.lock").read_text())
+        for package in lock["package"]:
+            if package["name"] == "soupsieve":
+                self.assertGreaterEqual(int(package["version"].split(".")[0]), 4, package["version"])
 
     def test_cli_wrapper_reexports_package_functions(self):
         self.assertIs(main.handle_args, cli.handle_args)
