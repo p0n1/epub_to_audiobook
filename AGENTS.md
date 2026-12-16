@@ -32,6 +32,13 @@ Python tests live in `tests/`. Frontend tests live alongside the React code.
 
 ## Verification
 
+For a quick offline conversion check, run this from the repository root
+after `uv sync --locked` with FFmpeg and ffprobe on PATH.
+
+```sh
+uv run --offline --no-sync python -m tests.quality
+```
+
 Run commands from the repository root with the project environment active
 (`uv sync --locked --extra ui --extra dev` installs `pytest` and `ruff`). For
 sandboxed Python tests, omit the live server test because it binds a localhost

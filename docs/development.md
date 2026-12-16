@@ -35,6 +35,27 @@ Reproduce a bug with a failing test before fixing it. Use fake providers
 that return decodable audio, such as WAV data generated with Python’s
 `wave` module. Keep tests independent of external TTS accounts.
 
+### Quick offline conversion check
+
+For this check alone, install FFmpeg with `ffprobe` and `libmp3lame` and run
+`uv sync --locked` once. You can skip the UI, development extras and npm.
+
+```sh
+uv run --offline --no-sync python -m tests.quality
+```
+
+The runner blocks outbound Python socket connections and fails on skipped
+checks. It builds temporary English, Chinese, Japanese and Spanish EPUBs,
+simulates Azure disconnects and uses real audio to check MP3 duration,
+chapter recovery and M4B timestamps.
+
+For a parsing regression, add a minimal original sample to
+[`books.py`](../tests/quality/books.py) and write the expected titles and
+spoken text in [`test_epub.py`](../tests/quality/test_epub.py). Review the
+chapter diff against the source text before changing an expectation.
+
+### Full checks
+
 For Python checks in a sandbox without localhost sockets, run
 
 ```sh
