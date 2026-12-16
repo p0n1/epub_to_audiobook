@@ -272,23 +272,36 @@ class ReleaseTests(unittest.TestCase):
                 *) case "$STATE" in
                   same|single) echo "$INDEX" ;;
                   different) printf other ;;
-                  missing) echo 'reading manifest abc in ghcr.io/org/repo: manifest unknown' >&2; return 1 ;;
-                  *) echo 'connection refused' >&2; return 1 ;;
+                  *) echo "$ERROR" >&2; return 1 ;;
                 esac ;;
               esac ;;
             copy) echo "$@" ;;
           esac
         }
         """
-        for state in ("same", "missing", "different", "offline", "single"):
+        missing = "reading manifest abc in ghcr.io/org/repo: manifest unknown"
+        quoted = (
+            r'time="2026-12-16T06:53:03Z" level=fatal msg="Error parsing image name '
+            r'\"docker://ghcr.io/org/repo:abc\": ' + missing + '"'
+        )
+        cases = [
+            ("same", ""), ("different", ""), ("single", ""),
+            ("missing", missing), ("missing", quoted), ("missing", missing + ": not found"),
+            ("error", "connection refused"), ("error", "unauthorized: manifest unknown"),
+            ("error", missing.replace("abc", "other")),
+            ("error", missing.replace("org/repo", "org/other")),
+        ]
+        for state, error in cases:
             platforms = ["amd64"] if state == "single" else ["amd64", "arm64"]
             index = {"manifests": [{"platform": {"os": "linux", "architecture": arch}}
                                    for arch in platforms]}
-            result = self.step("Check and publish image", fake, STATE=state, INDEX=json.dumps(index))
-            self.assertEqual(result.returncode == 0, state in ("same", "missing"), result.stderr)
-            self.assertNotIn(":v1.10.0", result.stdout)
-            self.assertEqual(":abc" in result.stdout, state == "missing")
-            self.assertEqual(":latest" in result.stdout, result.returncode == 0)
+            with self.subTest(state=state, error=error):
+                result = self.step("Check and publish image", fake, STATE=state, ERROR=error,
+                                   INDEX=json.dumps(index))
+                self.assertEqual(result.returncode == 0, state in ("same", "missing"), result.stderr)
+                self.assertNotIn(":v1.10.0", result.stdout)
+                self.assertEqual(":abc" in result.stdout, state == "missing")
+                self.assertEqual(":latest" in result.stdout, result.returncode == 0)
 
     def test_index_propagation(self):
         fake = """

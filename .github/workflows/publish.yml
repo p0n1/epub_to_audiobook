@@ -111,7 +111,7 @@ jobs:
             if skopeo inspect --raw "docker://$image:$alias" > remote.json 2> inspect.err; then
               # Compare the exact bytes covered by the multi-platform digest.
               cmp prepared.json remote.json
-            elif grep -Eiq ': manifest unknown(:|$)' inspect.err; then
+            elif [[ $(tail -n 1 inspect.err) =~ "reading manifest $alias in $image: manifest unknown"(:|\"?$) ]]; then
               missing+=("$alias")
             else
               cat inspect.err >&2
