@@ -53,9 +53,28 @@ jobs:
           tests.audiobook_generator.server.test_jobs.JobTests.test_partial_retry
           tests.audiobook_generator.server.test_jobs.JobTests.test_queue_cancel_and_limits
       - run: npx --prefix frontend playwright install chromium
-      - name: Run Chromium against native Windows workers
+      - name: Install the rebuilt wheel with uv and test the Windows CLI and WebUI
         run: |
-          $env:PYTHON = (Resolve-Path .venv/Scripts/python.exe).Path
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:UV_TOOL_DIR = "$env:RUNNER_TEMP\tools"
+          $env:UV_TOOL_BIN_DIR = "$env:RUNNER_TEMP\bin"
+          uv build --python 3.13 --out-dir "$env:RUNNER_TEMP\dist"
+          $wheel = [uri](Get-Item "$env:RUNNER_TEMP\dist\*.whl").FullName
+          Push-Location $env:RUNNER_TEMP
+          uv tool install --python 3.13 "epub-to-audiobook[ui] @ $($wheel.AbsoluteUri)"
+          & "$env:UV_TOOL_BIN_DIR\epub-to-audiobook-ui.exe" --help
+          $book = "$env:GITHUB_WORKSPACE\examples\The_Life_and_Adventures_of_Robinson_Crusoe.epub"
+          $preview = & "$env:UV_TOOL_BIN_DIR\epub-to-audiobook.exe" $book --preview --json | ConvertFrom-Json
+          if (!$preview.chapters) { throw "Missing chapters in CLI preview" }
+          Pop-Location
+
+          # Playwright starts Python in the checkout. Expose only the test harness.
+          $env:PYTHON = "$env:UV_TOOL_DIR\epub-to-audiobook\Scripts\python.exe"
+          $env:PYTHONSAFEPATH = "1"
+          $env:PYTHONPATH = "$env:RUNNER_TEMP\harness"
+          New-Item -ItemType Directory $env:PYTHONPATH
+          Copy-Item tests $env:PYTHONPATH -Recurse
+          & $env:PYTHON -c "import audiobook_generator as a, sys; from pathlib import Path; assert Path(a.__file__).is_relative_to(sys.prefix), a.__file__"
           npm --prefix frontend run test:e2e
 
   test:
