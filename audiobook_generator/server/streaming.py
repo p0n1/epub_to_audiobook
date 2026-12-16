@@ -247,9 +247,20 @@ def download_artifact(manager, request, jid, aid, download):
 
 
 class ZipSink:
-    def __init__(self):
+    def __init__(self, lease):
         self.queue = queue.Queue(8)
         self.stop = threading.Event()
+        self.lease = lease
+        self.lock = threading.Lock()
+        self.files_closed = False
+
+    def close(self):
+        # A disconnect can interrupt the response while checked_file is hashing.
+        with self.lock:
+            self.stop.set()
+            if not self.files_closed:
+                return
+        self.lease.close()
 
     def put(self, data):
         while not self.stop.is_set():
@@ -280,10 +291,20 @@ class ZipSink:
                         archive.open(name, "w", force_zip64=True) as target,
                     ):
                         shutil.copyfileobj(source, target, 65536)
-            self.put(None)
         except Exception:
-            if not self.stop.is_set():
-                self.put(False)
+            result = False
+        else:
+            result = None
+        finally:
+            with self.lock:
+                self.files_closed = True
+                disconnected = self.stop.is_set()
+            if disconnected:
+                self.lease.close()
+        try:
+            self.put(result)
+        except InterruptedError:
+            pass  # The response closed before consuming the end marker.
 
     async def chunks(self):
         while not self.stop.is_set():
@@ -313,17 +334,17 @@ def archive(manager, jid):
             raise Problem(409, "archive_unavailable")
         for entry in entries:
             checked_file(folder, entry["filename"], entry["sha256"]).close()
-        sink = ZipSink()
-        cleanup.callback(sink.stop.set)
-        threading.Thread(
-            target=sink.produce, args=(folder, entries), daemon=True
-        ).start()
-        return ManagedStream(
+        sink = ZipSink(cleanup)
+        response = ManagedStream(
             sink.chunks(),
-            cleanup,
+            sink,
             media_type="application/zip",
             headers={"Content-Disposition": f'attachment; filename="{jid}.zip"'},
         )
+        threading.Thread(
+            target=sink.produce, args=(folder, entries), daemon=True
+        ).start()
+        return response
     except BaseException:
         cleanup.close()
         raise

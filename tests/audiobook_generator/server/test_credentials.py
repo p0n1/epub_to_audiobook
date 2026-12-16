@@ -117,7 +117,8 @@ class CredentialsTests(Base):
                 dict(configured=True, source="stored", secret=True, value=None),
             )
             self.assertNotIn(key, os.environ)
-            self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
         self.assertEqual(self.available(), {"gemini", "openai"})
         data = self.check(
             self.put("azure", {"MS_TTS_REGION": " EastUS ", "MS_TTS_KEY": " "})

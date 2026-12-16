@@ -29,6 +29,7 @@ ui = [
     "pillow>=11.3.0",
     "pydantic>=2.12.3,<3",
     "python-multipart>=0.0.34,<1",
+    "pywin32>=306; sys_platform == 'win32'",
     "starlette>=0.52.1,<2",
     "uvicorn>=0.56.0,<1",
 ]

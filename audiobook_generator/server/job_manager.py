@@ -20,6 +20,7 @@ from audiobook_generator.core.job_manifest import (
 )
 
 from . import db, worker
+from ._files import check_root, is_link, private_directory, regular_file
 from .models import ACTIVE, CreateJobRequest, Problem
 from .storage import (
     canonical,
@@ -212,21 +213,37 @@ class JobManager:
         self.stack = ExitStack()
 
     def start(self):
+        check_root(self.config.output_root)
         self.config.output_root.mkdir(parents=True, exist_ok=True)
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        import fcntl
-
         try:
-            handle = self.stack.enter_context((self.root / ".manager.lock").open("a+b"))
+            self.stack.enter_context(private_directory(self.root))
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                handle = self.stack.enter_context(
+                    regular_file(self.root, ".manager.lock", lock=True)
+                )
+                if os.name == "nt":
+                    import msvcrt
+
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
-                raise RuntimeError("Another manager owns this data directory") from None
+                raise RuntimeError("Cannot acquire manager lock") from None
             for sub in ("books", "jobs", "staging"):
                 path = self.root / sub
-                if path.is_symlink():
+                if is_link(path):
                     raise RuntimeError("Unsafe storage")
                 path.mkdir(mode=0o700, exist_ok=True)
+            # SQLite opens these by path, including during crash recovery.
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                path = self.root / ("jobs.db" + suffix)
+                if is_link(path) or (
+                    path.exists() and (not path.is_file() or path.stat().st_nlink != 1)
+                ):
+                    raise RuntimeError("Unsafe database file")
             self.db = db.Database(self.root / "jobs.db")
             self.stack.callback(self.db.close)
             self.resume_deletions()
@@ -866,16 +883,16 @@ class JobManager:
         for staging in (self.root / "staging").iterdir():
             if (
                 not re.fullmatch(r"tmp[a-z0-9_]{8}", staging.name)
-                or staging.is_symlink()
+                or is_link(staging)
                 or not staging.is_dir()
             ):
                 continue
             for name in ("rules.txt", "book/source.epub", "book/cover.jpg"):
                 path = staging / name
-                if not path.parent.is_symlink() and path.is_file():
+                if not is_link(path.parent) and not is_link(path) and path.is_file():
                     path.unlink()
             for path in (staging / "book", staging):
-                if path.is_dir() and not path.is_symlink() and not any(path.iterdir()):
+                if not is_link(path) and path.is_dir() and not any(path.iterdir()):
                     path.rmdir()
         with self.db.read() as conn:
             expired = [
@@ -893,7 +910,7 @@ class JobManager:
         for bid in expired:
             folder = self.root / "books" / bid
             if (
-                not folder.is_symlink()
+                not is_link(folder)
                 and folder.is_dir()
                 and all(
                     p.name in ("source.epub", "cover.jpg") for p in folder.iterdir()
@@ -925,7 +942,7 @@ class JobManager:
 
     def remove_output(self, row, entries, resuming):
         folder = self.config.output_root / row["folder"]
-        if resuming and not folder.is_symlink() and not folder.exists():
+        if resuming and not is_link(folder) and not folder.exists():
             return
         verify_owner(folder, row["nonce"])
         with directory_lock(folder):
@@ -983,7 +1000,11 @@ class JobManager:
 
             self.db.write(tombstone)
             private = self.root / "jobs" / jid
-            if private.is_dir() and not private.is_symlink():
+            if (
+                not is_link(private.parent)
+                and not is_link(private)
+                and private.is_dir()
+            ):
                 for name in ("rules.txt", "job.log", "job.log.1", "job.log.2"):
                     (private / name).unlink(missing_ok=True)
                 if not any(private.iterdir()):

@@ -3,11 +3,11 @@
 import json
 import os
 import re
-import stat
 import tempfile
 import threading
 from pathlib import Path
 
+from ._files import check_credentials_fd, is_link, private_directory, regular_file
 from .models import TTS, Problem
 
 _FIELDS = {
@@ -44,10 +44,9 @@ def _read(data_dir):
     path = data_dir / "credentials.json"
     with _LOCK:
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as stream:
-                info = os.fstat(fd)
-                if not stat.S_ISREG(info.st_mode) or info.st_size > 256 * 1024:
+            with regular_file(data_dir, path.name) as stream:
+                check_credentials_fd(stream.fileno())
+                if os.fstat(stream.fileno()).st_size > 256 * 1024:
                     raise ValueError
                 document = json.load(stream)
             if not isinstance(document, dict) or document.get("version") != 1:
@@ -65,21 +64,22 @@ def _read(data_dir):
 def _write(data_dir, values):
     path = data_dir / "credentials.json"
     try:
-        data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # NamedTemporaryFile creates the file with mode 0600 before any writes.
-        tmp = tempfile.NamedTemporaryFile(dir=data_dir, mode="w", delete=False)
-        try:
-            with tmp:
-                json.dump({"version": 1, "values": values}, tmp)
-                tmp.flush()
-                os.fsync(tmp.fileno())
-            if path.is_symlink():
-                raise Problem(503, "storage_unavailable")
-            os.replace(tmp.name, path)
-        except BaseException:
-            Path(tmp.name).unlink(missing_ok=True)
-            raise
-    except OSError:
+        with private_directory(data_dir):
+            # Check the inherited Windows ACL before writing any credentials.
+            tmp = tempfile.NamedTemporaryFile(dir=data_dir, mode="w", delete=False)
+            try:
+                with tmp:
+                    check_credentials_fd(tmp.fileno())
+                    json.dump({"version": 1, "values": values}, tmp)
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                if is_link(path):
+                    raise Problem(503, "storage_unavailable")
+                os.replace(tmp.name, path)
+            except BaseException:
+                Path(tmp.name).unlink(missing_ok=True)
+                raise
+    except (OSError, ValueError, RuntimeError):
         raise Problem(503, "storage_unavailable") from None
 
 

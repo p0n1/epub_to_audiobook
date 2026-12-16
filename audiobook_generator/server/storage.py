@@ -19,6 +19,7 @@ from starlette.concurrency import run_in_threadpool
 
 from audiobook_generator.core.cover_image import CoverImage
 
+from ._files import is_link, regular_file
 from .models import Problem
 
 
@@ -79,21 +80,9 @@ def open_verified_file(root, rel_name):
     if not name or name in (".", "..") or any(c in name for c in "/\\:\x00"):
         raise Problem(410, "unsafe_file")
     try:
-        directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            fd = os.open(
-                name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
-            )
-        finally:
-            os.close(directory)
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise Problem(410, "unsafe_file")
-            return os.fdopen(fd, "rb")
-        except BaseException:
-            os.close(fd)
-            raise
+        return regular_file(root, name)
+    except PermissionError:
+        raise Problem(410, "unsafe_file") from None
     except OSError:
         raise Problem(410, "file_unavailable") from None
 
@@ -104,7 +93,7 @@ def verify_owner(folder, nonce):
             if f.read(64) != nonce.encode():
                 raise Problem(409, "ownership_conflict")
         if any(
-            p.is_symlink()
+            is_link(p)
             or not (
                 p.is_file()
                 and p.stat().st_nlink == 1

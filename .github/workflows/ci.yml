@@ -15,12 +15,47 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "22.22.2"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend test
       - run: npm --prefix frontend run build
+
+  windows-webui:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+      ETA_REQUIRE_BUILT_SPA: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.21"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: choco install ffmpeg -y --no-progress
+      - run: uv sync --locked --python 3.13 --extra ui
+      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend run build
+      - name: Verify native storage, credentials and conversion
+        run: >-
+          uv run --no-sync python -m unittest -v
+          tests.audiobook_generator.server.test_native_storage
+          tests.audiobook_generator.server.test_credentials.CredentialsTests.test_write_only_and_live_catalog
+          tests.audiobook_generator.server.test_spa_integration
+          tests.audiobook_generator.server.test_job_recovery
+          tests.audiobook_generator.server.test_jobs.JobTests.test_partial_retry
+          tests.audiobook_generator.server.test_jobs.JobTests.test_queue_cancel_and_limits
+      - run: npx --prefix frontend playwright install chromium
+      - name: Run Chromium against native Windows workers
+        run: |
+          $env:PYTHON = (Resolve-Path .venv/Scripts/python.exe).Path
+          npm --prefix frontend run test:e2e
 
   test:
     runs-on: ubuntu-24.04

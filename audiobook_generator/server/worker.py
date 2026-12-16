@@ -57,6 +57,16 @@ def isolate(seconds):
             os.killpg(os.getpid(), signal.SIGKILL)
 
         threading.Thread(target=watch, daemon=True).start()
+    elif os.name == "nt":
+        from ._windows import isolate_worker
+
+        isolate_worker()
+
+        def watch_parent():
+            multiprocessing.parent_process().join()
+            os._exit(1)
+
+        threading.Thread(target=watch_parent, daemon=True).start()
     with open(os.devnull, "wb") as sink:
         os.dup2(sink.fileno(), 2)
         os.dup2(sink.fileno(), 1)

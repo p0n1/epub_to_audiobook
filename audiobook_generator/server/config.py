@@ -8,6 +8,8 @@ from pathlib import Path
 
 import httpx
 
+from ._files import check_root, is_link
+
 
 def env(key, default, cast=str):
     return field(default_factory=lambda: cast(os.getenv("ETA_" + key, str(default))))
@@ -114,9 +116,11 @@ class ServerConfig:
 
     def __post_init__(self):
         self.openai_endpoints = profiles(self.openai_endpoints)
+        check_root(self.output_root)
         self.output_root = Path(self.output_root).resolve()
         data = Path(self.data_dir or self.output_root / ".eta_server")
-        if data.is_symlink() or self.output_root.is_relative_to(data.resolve()):
+        check_root(data)
+        if is_link(data) or self.output_root.is_relative_to(data.resolve()):
             raise ValueError("Unsafe data directory")
         self.data_dir = data.resolve()
         self.static_dir = Path(self.static_dir).resolve()

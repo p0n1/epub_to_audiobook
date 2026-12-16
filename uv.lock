@@ -486,6 +486,7 @@ ui = [
     { name = "pillow" },
     { name = "pydantic" },
     { name = "python-multipart" },
+    { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "starlette" },
     { name = "uvicorn" },
 ]
@@ -509,6 +510,7 @@ requires-dist = [
     { name = "pydantic", marker = "extra == 'ui'", specifier = ">=2.12.3,<3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
     { name = "python-multipart", marker = "extra == 'ui'", specifier = ">=0.0.34,<1" },
+    { name = "pywin32", marker = "sys_platform == 'win32' and extra == 'ui'", specifier = ">=306" },
     { name = "requests", specifier = ">=2.32.4" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.15.0" },
     { name = "sentencex", specifier = ">=0.6.1" },
