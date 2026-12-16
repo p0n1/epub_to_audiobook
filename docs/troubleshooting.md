@@ -2,8 +2,8 @@
 
 ## The shell cannot find the command
 
-Run `uv tool list` to check a wheel installation. Run `uv tool update-shell`
-and open a new terminal. If the wheel lacks `--doctor`, [upgrade with uv](installation.md#install-the-github-wheel-with-uv).
+Run `uv tool list` to check your installation. Run `uv tool update-shell`
+and open a new terminal. If your version lacks `--doctor`, [upgrade with uv](installation.md#upgrade-or-switch-to-pypi).
 If the WebUI reports missing dependencies, reinstall with the `ui` extra.
 Include `zh` too if you use Chinese conversion. See [installation](installation.md).
 
