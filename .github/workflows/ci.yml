@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -118,7 +119,7 @@ jobs:
         shell: bash
         run: |
           python -m pip install -r /tmp/requirements.txt
-          python -m pip install build
+          python -m pip install build twine
           ETA_REQUIRE_BUILT_SPA=1 python -m unittest -v tests.audiobook_generator.server.test_spa_integration 2>&1 | tee "$RUNNER_TEMP/server.log"
           grep -q 'test_shell_and_assets .*test_spa_integration' "$RUNNER_TEMP/server.log"
           if grep -E '^OK .*skipped=' "$RUNNER_TEMP/server.log"; then exit 1; fi
@@ -128,14 +129,14 @@ jobs:
           PYTHON=$(command -v python) npm --prefix frontend run test:e2e
       - name: Build wheel and rebuild from source distribution
         run: |
+          python -m build --outdir /tmp/dist
+          python -m twine check --strict /tmp/dist/*
           python -m pip wheel --no-deps . -w /tmp/wheels
-          python -m build --sdist --outdir /tmp/sdist
-          python -m pip wheel --no-deps /tmp/sdist/*.tar.gz -w /tmp/rebuilt
       - name: Smoke test isolated wheel installs outside the checkout
         working-directory: /tmp
         run: |
           wheel=$(realpath wheels/*.whl)
-          rebuilt=$(realpath rebuilt/*.whl)
+          rebuilt=$(realpath dist/*.whl)
           cat > check_deps.py <<'PYTHON'
           import os
           from importlib.metadata import distributions
@@ -176,6 +177,13 @@ jobs:
                       assert client.get("/assets/" + script.name).raise_for_status().content
                   assert client.get("/api/health").raise_for_status().json()["ui_built"] is True
           PYTHON
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag' && github.event_name == 'push'
+        with:
+          name: dist-${{ github.ref_name }}
+          path: /tmp/dist/
+          if-no-files-found: error
 
   container:
     runs-on: ubuntu-24.04

@@ -1,0 +1,93 @@
+# Releasing EPUB to Audiobook
+
+A tag only prepares Actions artifacts. Publication requires a separate
+**Publish release** dispatch on `main`, the exact tag and the numeric ID of a
+successful **Prepare release** run. Anyone with repository read access may be
+able to download Actions artifacts.
+
+## Configure before the first release
+
+1. Make `main` the default branch. Protect it and require review for workflow
+   changes. Restrict creation of `v*` tags to maintainers and block updates and
+   deletion. Retire any older automatic publishing workflows before tagging.
+2. Create GitHub environments `release`, `testpypi` and `pypi` as needed.
+   Restrict deployments to the **branch** `main`, require an independent reviewer
+   and prevent self-review and bypass where supported. An environment name in
+   YAML alone provides **no approval gate**. Check these rules before dispatch.
+3. Allow Actions to run the referenced actions and reusable CI. The `release`
+   job needs repository contents and package write access. Grant the repository
+   Actions write access to the existing GHCR package if necessary. Check package
+   visibility separately. Reserve Actions storage for the two-platform OCI archive.
+4. For each Python index in use, configure a GitHub Trusted Publisher for
+   `epub-to-audiobook` under the project's publishing settings. For a new project
+   use a pending publisher in the account settings. Enter the actual GitHub owner
+   and repository (for example `p0n1` and `epub_to_audiobook`), workflow filename
+   `publish.yml` and the exact environment below. Configure each index separately.
+
+   | Index | Environment |
+   | --- | --- |
+   | TestPyPI | `testpypi` |
+   | PyPI | `pypi` |
+
+   The upload job has only OIDC token permission and no checkout. The repository
+   must allow anonymous Git reads for the post-approval ref checks. No long-lived
+   index credentials are required. GitHub and GHCR can ship without either index.
+
+## Prepare and review
+
+1. Merge matching versions in `pyproject.toml`, `frontend/package.json` and both
+   root entries in `frontend/package-lock.json`. Run `uv lock` and review its diff.
+   Check the installation examples in the README and guides before tagging.
+   The README also becomes the package description. Keep a working GitHub
+   wheel link until the new release is public. Before the first PyPI build,
+   remove the unpublished notice from the package description. Document the
+   new uv commands once the index install is verified.
+2. Create one new stable tag such as `v1.10.0` at the tip of `main`. Use three
+   decimal components without leading zeros. Keep `main` and the tags unchanged
+   through approval and publication. Only the highest stable version qualifies.
+3. Wait for **Prepare release** to succeed. It calls the full CI workflow,
+   including Windows, Chromium, Python, packaging and Docker tests. CI builds the
+   SPA, creates the sdist, builds the release wheel from it, checks both with
+   Twine and tests the installed UI. Preparation also exports the amd64/arm64
+   image. Review `notes-<tag>` (commit subjects since the previous stable tag),
+   `dist-<tag>` and `image-<tag>`. Record the number after `/actions/runs/` in
+   the run URL. Use that same ID for every destination.
+
+## Dispatch
+
+In Actions, select **Publish release → Run workflow**, choose `main`, type the
+full tag and preparation run ID, and select one target.
+
+| Target | Effect |
+| --- | --- |
+| `testpypi` (default) | Upload only to TestPyPI. This is a real test-index upload. |
+| `github-ghcr` | Publish GitHub release assets and GHCR only. |
+| `github-ghcr-pypi` | Publish GitHub and GHCR first, then request PyPI approval. |
+
+Before each approval, confirm the target, current main SHA, newest tag, run ID
+and SHA-256 values in the verification summary. Reject stale requests. After
+approval the workflow rechecks the highest stable tag and both commit IDs
+before publishing. After upload it checks the complete set of filenames and
+SHA-256 digests on the selected index, including skipped files. For production,
+verify the public GitHub release, the GHCR version, commit and `latest` tags
+on both architectures, and the PyPI file digests if enabled.
+
+## Recovery
+
+- For a failed preparation, rerun failed jobs only. Never replace a reviewed
+  artifact. Use a new version if the build must change or artifacts expired.
+- For publication, dispatch again with the **same preparation ID**. Every attempt
+  needs fresh verification. Rerunning only a failed upload cannot reuse a prior
+  attempt's staged packages. Dispatches are serialized.
+- If a GitHub draft lacks assets, confirm it is still a draft for the reviewed
+  tag. Compare existing files with the verification summary. Upload only the
+  missing files from the same run's `dist-<tag>` after checking their SHA-256
+  digests. Leave it unpublished and dispatch again. Stop on any mismatch.
+- GHCR retries reuse version and commit tags only when the raw image index
+  matches exactly. Only `latest` can move. Resolve registry access errors
+  before retrying. Keep this workflow the sole writer to avoid concurrent pushes.
+- Index updates can take time. If verification still fails after the short
+  retry window, compare all published files with the summary before retrying.
+  Stop on unexpected files or different digests, even if the upload was skipped.
+- If main advanced or a newer tag exists, prepare a new version. Never move a
+  tag, overwrite published files or roll back `latest` by replaying an old run.

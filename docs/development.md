@@ -58,6 +58,20 @@ PYTHON=$(command -v python) npm --prefix frontend run test:e2e
 ETA_REQUIRE_BUILT_SPA=1 python -m unittest discover -v -s tests -p "*test*.py" -t .
 ```
 
+For a native Windows smoke test, use PowerShell with Python 3.13 and a
+local NTFS checkout. After building the frontend, run
+
+```powershell
+$env:PYTHON = (Resolve-Path .venv/Scripts/python.exe).Path
+$env:ETA_REQUIRE_BUILT_SPA = "1"
+uv run --no-sync python -m unittest -v tests.audiobook_generator.server.test_native_storage tests.audiobook_generator.server.test_spa_integration
+npx --prefix frontend playwright install chromium
+npm --prefix frontend run test:e2e
+```
+
+The [Windows CI job](../.github/workflows/ci.yml) also checks credential
+storage, cancellation and retries. Some tests in the full suite require POSIX.
+
 For conversion changes, verify that failed writes preserve existing audio,
 older manifests remain readable and retries reuse verified chapters.
 Stage writes on the destination filesystem and validate audio before

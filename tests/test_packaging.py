@@ -1,12 +1,16 @@
+import hashlib
+import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
+import textwrap
 import tomllib
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from textwrap import dedent
+from unittest.mock import patch
 
 import main
 from audiobook_generator import cli
@@ -44,33 +48,6 @@ class TestPackaging(unittest.TestCase):
         self.assertIs(main.handle_args, cli.handle_args)
         self.assertIs(main.main, cli.main)
 
-    @unittest.skipUnless(shutil.which("bash"), "workflow uses Bash")
-    def test_stable_tag_guard(self):
-        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/docker-image.yml"
-        source = workflow.read_text()
-        guard = dedent(source.split("id: release", 1)[1].split("run: |", 1)[1].split("\n\n", 1)[0])
-        self.assertIn("flavor: latest=false", source)
-        self.assertIn("type=raw,value=latest,enable=${{ steps.release.outputs.is_stable_release == 'true' }}", source)
-        self.assertIn("github.ref_name != 'latest'", source)
-        self.assertNotIn(":latest", source)
-        with TemporaryDirectory() as temp:
-            output = Path(temp) / "output"
-            for event, ref, expected in (
-                ("push", "tags/v0.11.0", "true"),
-                ("push", "tags/v20.1.100", "true"),
-                ("push", "tags/v0.11.0-rc1", "false"),
-                ("push", "tags/v1x0x0", "false"),
-                ("push", "tags/latest", "false"),
-                ("push", "heads/v0.11.0", "false"),
-                ("workflow_dispatch", "tags/v0.11.0", "false"),
-            ):
-                with self.subTest(event=event, ref=ref):
-                    output.write_text("")
-                    env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=f"refs/{ref}",
-                               GITHUB_OUTPUT=str(output))
-                    subprocess.run(["bash", "-c", guard], env=env, check=True)
-                    self.assertEqual(output.read_text().strip(), f"is_stable_release={expected}")
-
     def test_container_context_and_ci(self):
         root = Path(__file__).resolve().parents[1]
         self.assertFalse((root / "requirements.txt").exists())
@@ -104,3 +81,213 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("assert not forbidden & installed", ci)
         for env in ("base", "ui"):
             self.assertIn(f"{env}/bin/python check_deps.py", ci)
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        script = Path(__file__).resolve().parents[1] / ".github/release.py"
+        self.release = runpy.run_path(str(script))
+        self.tag = "v1.10.0"
+        self.run = dict(path=".github/workflows/prepare.yml", event="push",
+                        head_branch=self.tag, head_sha="abc", conclusion="success")
+
+    def test_versions_and_tag_order(self):
+        validate = self.release["validate"]
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "frontend").mkdir()
+            tags = ["v1.9.9", self.tag, "v2.0.0-rc1", "latest"]
+
+            def write_versions(project="1.10.0", package="1.10.0", lock="1.10.0", entry="1.10.0"):
+                (root / "pyproject.toml").write_text(f'[project]\nversion="{project}"')
+                (root / "frontend/package.json").write_text(json.dumps({"version": package}))
+                (root / "frontend/package-lock.json").write_text(json.dumps({
+                    "version": lock, "packages": {"": {"version": entry}},
+                }))
+
+            write_versions()
+            self.assertEqual(validate(self.tag, root, tags), "v1.9.9")
+            for tag in ("latest", "1.10.0", "v01.10.0", "v1x10x0", "v1.10.0-rc1",
+                        "v1.10.0+build", "v1.10.0\n", "v1.9.9"):
+                with self.subTest(tag=tag), self.assertRaises(ValueError):
+                    validate(tag, root, [tag])
+            for invalid in ([], ["v1.9.9"], [*tags, "v1.11.0"]):
+                with self.assertRaises(ValueError):
+                    validate(self.tag, root, invalid)
+            for key in ("project", "package", "lock", "entry"):
+                write_versions(**{key: "1.9.9"})
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    validate(self.tag, root, tags)
+
+    def test_promotion_requires_explicit_main_dispatch_and_matching_run(self):
+        authorize = self.release["authorize"]
+        args = dict(event="workflow_dispatch", ref="refs/heads/main", target="testpypi",
+                    tag=self.tag, sha="abc", run=self.run)
+        for target in ("testpypi", "github-ghcr", "github-ghcr-pypi"):
+            authorize(**(args | {"target": target}))
+        for change in (
+            {"event": "push", "ref": f"refs/tags/{self.tag}"},
+            {"event": "push"}, {"event": "pull_request"}, {"ref": "refs/heads/dev"},
+            {"ref": f"refs/tags/{self.tag}"}, {"target": ""}, {"target": "pypi"},
+            {"tag": "v1.9.9"}, {"sha": "old"},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                authorize(**(args | change))
+        for change in ({"path": ".github/workflows/ci.yml"}, {"event": "workflow_dispatch"},
+                       {"conclusion": "failure"}, {"conclusion": None}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                authorize(**(args | {"run": self.run | change}))
+
+    def test_moved_refs_stop_before_artifact_lookup(self):
+        main = self.release["main"]
+        env = dict(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
+                   GITHUB_SHA="abc", TAG=self.tag)
+        for moved in ("HEAD", "refs/remotes/origin/main", f"refs/tags/{self.tag}"):
+            def git(command, revision="", moved=moved):
+                return "old" if revision == moved + "^{commit}" else "abc"
+
+            with (
+                self.subTest(moved=moved),
+                patch.dict("os.environ", env, clear=True),
+                patch.dict(main.__globals__, git=git, validate=lambda *_: None),
+                self.assertRaisesRegex(ValueError, "tip of main"),
+            ):
+                main()
+
+    def test_verify_never_accepts_a_tag_push(self):
+        main = self.release["main"]
+        env = dict(GITHUB_EVENT_NAME="push", GITHUB_REF=f"refs/tags/{self.tag}",
+                   GITHUB_SHA="abc", TAG=self.tag)
+        with (
+            patch.dict("os.environ", env, clear=True),
+            patch.dict(main.__globals__, git=lambda *_: "abc", validate=lambda *_: None),
+            patch.object(Path, "write_text"),
+            self.assertRaises(ValueError),
+        ):
+            main()
+
+    def test_retry_rejects_different_index_files(self):
+        check = self.release["check_existing"]
+        hashes = {"file.whl": "a", "file.tar.gz": "b"}
+        record = {"filename": "file.whl", "digests": {"sha256": "a"}}
+        check(hashes, [])
+        check(hashes, [record])
+        for change in ({"filename": "other.whl"}, {"digests": {"sha256": "different"}}):
+            with self.assertRaises(ValueError):
+                check(hashes, [record | change])
+
+    def test_prepare_only_writes_notes_and_verify_stages_matching_build(self):
+        main = self.release["main"]
+        env = dict(GITHUB_EVENT_NAME="push", GITHUB_REF=f"refs/tags/{self.tag}",
+                   GITHUB_SHA="abc", TAG=self.tag, GITHUB_REPOSITORY="owner/repo",
+                   TARGET="github-ghcr", RUN_ID="123")
+        with (
+            patch.dict("os.environ", env, clear=True),
+            patch.dict(main.__globals__, git=lambda *_: "abc", validate=lambda *_: None),
+            patch.object(Path, "write_text") as notes,
+            patch("subprocess.check_output", return_value=json.dumps(self.run)) as api,
+            patch("subprocess.run") as download,
+            patch.object(Path, "iterdir", return_value=[]) as files,
+        ):
+            main("prepare")
+            notes.assert_called_once()
+            api.assert_not_called()
+            download.assert_not_called()
+            with patch.dict("os.environ", GITHUB_EVENT_NAME="workflow_dispatch",
+                            GITHUB_REF="refs/heads/main"):
+                with patch.dict("os.environ", RUN_ID="../123"), self.assertRaises(ValueError):
+                    main("verify")
+                api.assert_not_called()
+                with self.assertRaisesRegex(ValueError, "wheel and one sdist"):
+                    main("verify")
+                api.assert_called_once_with(["gh", "api", "repos/owner/repo/actions/runs/123"])
+                download.assert_called_once_with(
+                    ["gh", "run", "download", "123", "-n", f"dist-{self.tag}", "-D", "dist"],
+                    check=True,
+                )
+                files.assert_called_once()
+
+    def test_approval_rechecks(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/publish.yml").read_text()
+        release, python = workflow.split("\n  python:")
+        self.assertNotIn("checkout", python)
+        self.assertIn("permissions:\n      id-token: write\n    steps:", python)
+        self.assertLess(release.index("&check_refs"), release.index("gh release create"))
+        self.assertLess(python.index("*check_refs"), python.index("pypa/"))
+        self.assertLess(python.index("pypa/"), python.index("Verify uploaded files"))
+        self.assertLess(release.index("Check and publish image"), release.index("gh release edit"))
+
+    def test_remote_refs_after_approval(self):
+        refs = "abc refs/heads/main\ndef refs/tags/v1.10.0\nabc refs/tags/v1.10.0^{}\n"
+        refs += "old refs/tags/v1.9.9\nnew refs/tags/v2.0.0-rc1\n"
+        for data in (refs, refs.replace("abc refs/heads", "old refs/heads"),
+                     refs.replace("abc refs/tags", "old refs/tags"), refs + "abc refs/tags/v1.11.0\n"):
+            result = self.step("Check remote refs", 'git() { printf "%s" "$REFS"; }', REFS=data)
+            self.assertEqual(result.returncode == 0, data == refs, result.stderr)
+
+    def test_image_retry(self):
+        fake = """
+        skopeo() {
+          case "$1" in
+            login) cat >/dev/null ;;
+            inspect)
+              case "$3" in
+                oci-*|*:v1.10.0) echo "$INDEX" ;;
+                *) case "$STATE" in
+                  same|single) echo "$INDEX" ;;
+                  different) printf other ;;
+                  missing) echo 'reading manifest abc in ghcr.io/org/repo: manifest unknown' >&2; return 1 ;;
+                  *) echo 'connection refused' >&2; return 1 ;;
+                esac ;;
+              esac ;;
+            copy) echo "$@" ;;
+          esac
+        }
+        """
+        for state in ("same", "missing", "different", "offline", "single"):
+            platforms = ["amd64"] if state == "single" else ["amd64", "arm64"]
+            index = {"manifests": [{"platform": {"os": "linux", "architecture": arch}}
+                                   for arch in platforms]}
+            result = self.step("Check and publish image", fake, STATE=state, INDEX=json.dumps(index))
+            self.assertEqual(result.returncode == 0, state in ("same", "missing"), result.stderr)
+            self.assertNotIn(":v1.10.0", result.stdout)
+            self.assertEqual(":abc" in result.stdout, state == "missing")
+            self.assertEqual(":latest" in result.stdout, result.returncode == 0)
+
+    def test_index_propagation(self):
+        fake = """
+        mkdir dist
+        printf wheel > dist/file.whl
+        printf source > dist/file.tar.gz
+        sleep() { :; }
+        curl() {
+          echo request >> calls
+          if [ "$(wc -l < calls)" -eq 1 ]; then echo 404; return; fi
+          if [ "$(wc -l < calls)" -eq 2 ]; then
+            echo "$PARTIAL" > index.json
+          else
+            echo "$FINAL" > index.json
+          fi
+          echo 200
+        }
+        """
+        files = [{"filename": name, "digests": {"sha256": hashlib.sha256(data).hexdigest()}}
+                 for name, data in (("file.whl", b"wheel"), ("file.tar.gz", b"source"))]
+        for final in (files, files[:1], files + [files[0] | {"filename": "other"}],
+                      [files[0], files[1] | {"digests": {"sha256": "bad"}}]):
+            result = self.step("Verify uploaded files", fake, PARTIAL=json.dumps({"urls": files[:1]}),
+                               FINAL=json.dumps({"urls": final}))
+            self.assertEqual(result.returncode == 0, final == files, result.stderr)
+
+    def step(self, name, fake, **env):
+        if os.name == "nt" or not all(shutil.which(cmd) for cmd in ("bash", "jq", "sha256sum")):
+            self.skipTest("Workflow shell tests require Bash, jq and sha256sum")
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/publish.yml").read_text()
+        body = workflow.split("name: " + name, 1)[1].split("run: |", 1)[1].split("\n      - ", 1)[0]
+        with TemporaryDirectory() as temp:
+            return subprocess.run(
+                ["bash", "-eo", "pipefail", "-c", fake + textwrap.dedent(body)],
+                cwd=temp, text=True, capture_output=True,
+                env=dict(PATH=os.environ["PATH"], GITHUB_SHA="abc", TAG=self.tag,
+                         GITHUB_REPOSITORY="org/repo", GH_REPO="org/repo", **env),
+            )

@@ -1,14 +1,22 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "epub-to-audiobook"
 version = "0.12.1"
-description = "Convert EPUB ebooks to audiobooks, optimized for Audiobookshelf"
+description = "Convert EPUB books to chapter audio or M4B audiobooks with a CLI and optional WebUI"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+keywords = ["epub", "audiobook", "tts", "m4b", "audiobookshelf"]
+classifiers = [
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
 dependencies = [
     "beautifulsoup4>=4.13.4",
     "EbookLib>=0.19",
@@ -22,6 +30,12 @@ dependencies = [
     "docker>=7.1.0",
     "sentencex>=0.6.1",
 ]
+
+[project.urls]
+Homepage = "https://github.com/p0n1/epub_to_audiobook"
+Documentation = "https://github.com/p0n1/epub_to_audiobook#readme"
+Issues = "https://github.com/p0n1/epub_to_audiobook/issues"
+Changelog = "https://github.com/p0n1/epub_to_audiobook/releases"
 
 [project.optional-dependencies]
 ui = [
