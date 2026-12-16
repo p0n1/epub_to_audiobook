@@ -52,9 +52,14 @@ able to download Actions artifacts.
 3. Wait for **Prepare release** to succeed. It calls the full CI workflow,
    including Windows, Chromium, Python, packaging and Docker tests. CI builds the
    SPA, creates the sdist, builds the release wheel from it, checks both with
-   Twine and tests the installed UI. Preparation also exports the amd64/arm64
-   image. Review `notes-<tag>`, `dist-<tag>` and `image-<tag>`. Record the number
-   after `/actions/runs/` in the run URL. Use that same ID for every destination.
+   Twine and tests the installed UI. Before artifact upload and again before
+   publication, `.github/check_dist.py` checks the archives for private files,
+   local home paths and common credential patterns. The sdist must use the
+   GitHub runner account or normalized root ownership. If a check fails,
+   inspect the build privately and keep sensitive values out of public logs.
+   Preparation also exports the amd64/arm64 image. Review `notes-<tag>`,
+   `dist-<tag>` and `image-<tag>`. Record the number after `/actions/runs/`
+   in the run URL. Use that same ID for every destination.
 
 ## Dispatch
 

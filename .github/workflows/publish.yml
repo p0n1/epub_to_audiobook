@@ -44,6 +44,7 @@ jobs:
           TARGET: ${{ inputs.target }}
         run: |
           python3 .github/release.py verify
+          python3 .github/check_dist.py dist
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:

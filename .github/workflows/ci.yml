@@ -149,6 +149,7 @@ jobs:
       - name: Build wheel and rebuild from source distribution
         run: |
           python -m build --outdir /tmp/dist
+          python .github/check_dist.py /tmp/dist
           python -m twine check --strict /tmp/dist/*
           python -m pip wheel --no-deps . -w /tmp/wheels
       - name: Smoke test isolated wheel installs outside the checkout

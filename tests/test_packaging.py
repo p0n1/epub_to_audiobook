@@ -1,13 +1,16 @@
 import hashlib
+import io
 import json
 import os
 import re
 import runpy
 import shutil
 import subprocess
+import tarfile
 import textwrap
 import tomllib
 import unittest
+import zipfile
 from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -76,6 +79,9 @@ class TestPackaging(unittest.TestCase):
         ci = (root / ".github/workflows/ci.yml").read_text()
         self.assertIn("ruff check audiobook_generator tests main.py main_ui.py", ci)
         self.assertIn("uv lock --check", ci)
+        check = ci.index("python .github/check_dist.py /tmp/dist")
+        self.assertLess(ci.index("python -m build --outdir /tmp/dist"), check)
+        self.assertLess(check, ci.index("name: dist-${{ github.ref_name }}"))
         self.assertEqual(ci.count(export), 2)
         self.assertEqual(ci.count("python -m pip install -r /tmp/requirements.txt"), 2)
         for command in ("ci", "test", "run build"):
@@ -89,6 +95,44 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("assert not forbidden & installed", ci)
         for env in ("base", "ui"):
             self.assertIn(f"{env}/bin/python check_deps.py", ci)
+
+
+class DistributionPrivacyTests(unittest.TestCase):
+    def check(self, *, owner=("runner", "runner", 1001, 1001),
+              source="pkg/module.py", wheel="pkg/module.py", content=b"pass", wheel_content=b"pass"):
+        script = Path(__file__).resolve().parents[1] / ".github/check_dist.py"
+        with TemporaryDirectory() as temp:
+            with tarfile.open(Path(temp) / "pkg.tar.gz", "w:gz") as archive:
+                member = tarfile.TarInfo("pkg-1/" + source)
+                member.uname, member.gname, member.uid, member.gid = owner
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+            with zipfile.ZipFile(Path(temp) / "pkg.whl", "w") as archive:
+                archive.writestr(wheel, wheel_content)
+            runpy.run_path(str(script))["check_dist"](Path(temp))
+
+    def test_runner_and_normalized_owners(self):
+        self.check()
+        self.check(owner=("", "", 0, 0))
+
+    def test_private_tar_owner(self):
+        for owner in (("personal", "staff", 501, 20), ("", "", 501, 20)):
+            with self.subTest(owner=owner), self.assertRaisesRegex(ValueError, "owner"):
+                self.check(owner=owner)
+
+    def test_sensitive_members_and_local_paths(self):
+        for change in (
+            {"source": ".env.local"}, {"wheel": "pkg/.eta_server/db"},
+            {"wheel": "pkg/key.pem"}, {"source": "private_examples/book.epub"},
+            {"content": b"/Users/" + b"personal/project"},
+            {"content": b"/home/" + b"personal/project"},
+            {"wheel_content": b"C:" + rb"\Users\personal\project"},
+            {"wheel_content": b"-----BEGIN " + b"OPENSSH PRIVATE KEY-----"},
+            {"content": b"pypi-" + b"x" * 60},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError) as error:
+                self.check(**change)
+            self.assertNotIn("personal", str(error.exception))
 
 
 class ReleaseTests(unittest.TestCase):
@@ -245,6 +289,9 @@ class ReleaseTests(unittest.TestCase):
 
     def test_approval_rechecks(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/publish.yml").read_text()
+        check = workflow.index("python3 .github/check_dist.py dist")
+        self.assertLess(workflow.index("python3 .github/release.py verify"), check)
+        self.assertLess(check, workflow.index("name: verified-"))
         release, python = workflow.split("\n  python:")
         self.assertNotIn("checkout", python)
         self.assertIn("permissions:\n      id-token: write\n    steps:", python)
