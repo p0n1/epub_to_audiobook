@@ -42,6 +42,10 @@ able to download Actions artifacts.
    wheel link until the new release is public. Before the first PyPI build,
    remove the unpublished notice from the package description. Document the
    new uv commands once the index install is verified.
+   To write release notes for users, include `docs/releases/<tag>.md` in the
+   tagged commit, for example `docs/releases/v0.13.0.md`. Preparation uses the
+   file as the full GitHub release description. If it is missing, preparation
+   lists commit subjects since the previous stable tag.
 2. Create one new stable tag such as `v1.10.0` at the tip of `main`. Use three
    decimal components without leading zeros. Keep `main` and the tags unchanged
    through approval and publication. Only the highest stable version qualifies.
@@ -49,9 +53,8 @@ able to download Actions artifacts.
    including Windows, Chromium, Python, packaging and Docker tests. CI builds the
    SPA, creates the sdist, builds the release wheel from it, checks both with
    Twine and tests the installed UI. Preparation also exports the amd64/arm64
-   image. Review `notes-<tag>` (commit subjects since the previous stable tag),
-   `dist-<tag>` and `image-<tag>`. Record the number after `/actions/runs/` in
-   the run URL. Use that same ID for every destination.
+   image. Review `notes-<tag>`, `dist-<tag>` and `image-<tag>`. Record the number
+   after `/actions/runs/` in the run URL. Use that same ID for every destination.
 
 ## Dispatch
 

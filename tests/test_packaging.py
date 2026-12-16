@@ -8,6 +8,7 @@ import subprocess
 import textwrap
 import tomllib
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -182,6 +183,34 @@ class ReleaseTests(unittest.TestCase):
         for change in ({"filename": "other.whl"}, {"digests": {"sha256": "different"}}):
             with self.assertRaises(ValueError):
                 check(hashes, [record | change])
+
+    def test_prepare_uses_only_the_matching_release_notes(self):
+        main = self.release["main"]
+        env = dict(GITHUB_EVENT_NAME="push", GITHUB_REF=f"refs/tags/{self.tag}", GITHUB_SHA="abc")
+
+        def git(command, *args):
+            if command == "log":
+                self.assertEqual(args[-1], "refs/tags/v1.9.9..HEAD")
+                return "- Example change (abc)"
+            return "abc"
+
+        with (
+            TemporaryDirectory() as temp,
+            chdir(temp),
+            patch.dict("os.environ", env, clear=True),
+            patch.dict(main.__globals__, git=git, validate=lambda *_: "v1.9.9"),
+        ):
+            releases = Path("docs/releases")
+            releases.mkdir(parents=True)
+            (releases / "v1.9.9.md").write_text("Older notes", encoding="utf-8")
+            main("prepare")
+            output = Path("notes.md")
+            self.assertEqual(output.read_text(encoding="utf-8"),
+                             f"## Changes in {self.tag}\n\n- Example change (abc)\n")
+            notes = "## New release\n\nWindows support and more.\n"
+            (releases / f"{self.tag}.md").write_text(notes, encoding="utf-8")
+            main("prepare")
+            self.assertEqual(output.read_text(encoding="utf-8"), notes)
 
     def test_prepare_only_writes_notes_and_verify_stages_matching_build(self):
         main = self.release["main"]

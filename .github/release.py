@@ -110,11 +110,14 @@ def main(mode="verify"):
             raise ValueError("Tag and workflow commit must both match the tip of main")
 
     if mode == "prepare":
-        commits = f"refs/tags/{previous}..HEAD" if previous else "HEAD"
-        changes = git("log", "--format=- %s (%h)", commits)
-        Path("notes.md").write_text(
-            f"## Changes in {tag}\n\n{changes}\n", encoding="utf-8"
-        )
+        source = Path("docs/releases") / f"{tag}.md"
+        if source.is_file():
+            notes = source.read_text(encoding="utf-8")
+        else:
+            commits = f"refs/tags/{previous}..HEAD" if previous else "HEAD"
+            changes = git("log", "--format=- %s (%h)", commits)
+            notes = f"## Changes in {tag}\n\n{changes}\n"
+        Path("notes.md").write_text(notes, encoding="utf-8")
         return
 
     run_id = os.environ["RUN_ID"]
