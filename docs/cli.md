@@ -1,6 +1,8 @@
 # Command-line guide
 
-For a [source installation](installation.md), prepend `uv run --no-sync` to each command.
+For a [source checkout](installation.md#run-from-source), first run
+`uv sync --locked --extra ui` from the repository root. Then prepend
+`uv run --no-sync` to each command.
 
 ```text
 epub-to-audiobook <input_file> <output_folder> [options]
@@ -15,15 +17,14 @@ epub-to-audiobook book.epub output_folder --tts edge --chapter_start 1 --chapter
 
 ## Check the environment
 
-In a source checkout, run either command without a book or API keys.
-The v0.13.0 wheel predates `--doctor`. For that release use the
-[manual checks](installation.md#install-ffmpeg).
+With the installed wheel, run either command without a book or API keys.
 
 ```sh
-uv run --no-sync epub-to-audiobook --doctor
-uv run --no-sync epub-to-audiobook --doctor --json
+epub-to-audiobook --doctor
+epub-to-audiobook --doctor --json
 ```
 
+You can also [check both tools manually](installation.md#install-ffmpeg).
 The check runs locally. Exit code `0` means Python meets the minimum
 version and both tools answered `-version`. Code `1` means a check failed.
 With `--json`, both outcomes write one object to stdout. Check `ok`,

@@ -8,8 +8,8 @@ chapters finish, or the **CLI** to convert books from a terminal or script.
 
 ## Install with uv
 
-On Windows, macOS and Linux, use uv to install the **v0.13.0 wheel** from
-[GitHub Releases](https://github.com/p0n1/epub_to_audiobook/releases/tag/v0.13.0).
+On Windows, macOS and Linux, use uv to install the **v0.14.0 wheel** from
+[GitHub Releases](https://github.com/p0n1/epub_to_audiobook/releases/tag/v0.14.0).
 It includes the CLI and WebUI. The project is not published on PyPI.
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and
@@ -20,9 +20,11 @@ which uv can install for you.
 ```sh
 ffmpeg -version
 ffprobe -version
-uv tool install --python 3.13 "epub-to-audiobook[ui] @ https://github.com/p0n1/epub_to_audiobook/releases/download/v0.13.0/epub_to_audiobook-0.13.0-py3-none-any.whl"
+uv tool install --python 3.13 "epub-to-audiobook[ui] @ https://github.com/p0n1/epub_to_audiobook/releases/download/v0.14.0/epub_to_audiobook-0.14.0-py3-none-any.whl"
+epub-to-audiobook --doctor
 ```
 
+To upgrade, add `--reinstall` after `uv tool install` above.
 If your shell cannot find the new commands, run `uv tool update-shell`
 and reopen the terminal. For a CLI-only install, remove `[ui]` from the
 command. For containers, see the [Docker guide](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/docker.md).
@@ -126,14 +128,12 @@ uv run --no-sync epub-to-audiobook --doctor --json
 uv run --no-sync epub-to-audiobook examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub --tts edge --preview --json
 ```
 
-The [doctor command](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/cli.md#check-the-environment)
-is available in the checkout. With the v0.13.0 wheel, use the two
-`-version` commands above. You can preview books without either audio tool.
-
-With the installed wheel, run `epub-to-audiobook` directly.
+With the installed wheel, run the [doctor command](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/cli.md#check-the-environment)
+directly. You can preview books without either audio tool.
 For a cost estimate, preview the intended provider, model and range.
 
 ```sh
+epub-to-audiobook --doctor --json
 epub-to-audiobook book.epub --tts azure --chapter_start 2 --chapter_end 4 --preview --json
 ```
 

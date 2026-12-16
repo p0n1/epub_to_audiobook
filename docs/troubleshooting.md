@@ -3,16 +3,24 @@
 ## The shell cannot find the command
 
 Run `uv tool list` to check a wheel installation. Run `uv tool update-shell`
-and open a new terminal. In a checkout, run
-`uv run --no-sync epub-to-audiobook --help` after syncing dependencies.
+and open a new terminal. If the wheel lacks `--doctor`, [upgrade with uv](installation.md#install-the-github-wheel-with-uv).
 If the WebUI reports missing dependencies, reinstall with the `ui` extra.
 Include `zh` too if you use Chinese conversion. See [installation](installation.md).
+
+If a checkout reports `Failed to spawn`, run these commands from the
+repository root. `--no-sync` skips installing the project and its dependencies.
+
+```sh
+uv sync --locked --extra ui
+uv run --no-sync epub-to-audiobook --doctor
+```
 
 ## FFmpeg or ffprobe is missing
 
 Follow the [platform installation steps](installation.md#install-ffmpeg)
-in the environment that runs the converter. In a checkout, run
-[`uv run --no-sync epub-to-audiobook --doctor`](cli.md#check-the-environment).
+in the environment that runs the converter. With the installed wheel, run
+[`epub-to-audiobook --doctor`](cli.md#check-the-environment).
+For a manual check, run `ffmpeg -version` and `ffprobe -version`.
 If the WebUI runs on a remote server, check that server's tools and restart
 the service after updating its `PATH`.
 

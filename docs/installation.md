@@ -4,14 +4,17 @@
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and [FFmpeg](#install-ffmpeg). Python 3.11.5 or later is required. We recommend Python 3.13, which uv can install for you.
 
-On Windows, macOS and Linux, install the [v0.13.0 wheel from GitHub Releases](https://github.com/p0n1/epub_to_audiobook/releases/tag/v0.13.0). It includes the built WebUI, so you can skip Node.js and npm. The project is not published on PyPI.
+On Windows, macOS and Linux, install the [v0.14.0 wheel from GitHub Releases](https://github.com/p0n1/epub_to_audiobook/releases/tag/v0.14.0). It includes the built WebUI, so you can skip Node.js and npm. The project is not published on PyPI.
 
 ```sh
-uv tool install --python 3.13 "epub-to-audiobook[ui] @ https://github.com/p0n1/epub_to_audiobook/releases/download/v0.13.0/epub_to_audiobook-0.13.0-py3-none-any.whl"
-epub-to-audiobook --help
+uv tool install --python 3.13 "epub-to-audiobook[ui] @ https://github.com/p0n1/epub_to_audiobook/releases/download/v0.14.0/epub_to_audiobook-0.14.0-py3-none-any.whl"
+epub-to-audiobook --doctor
+epub-to-audiobook --doctor --json
 ```
 
-If the command is missing, run `uv tool update-shell` and reopen the terminal. Omit `[ui]` for the CLI alone or use `[ui,zh]` for OpenCC Chinese text conversion. To change extras or update to another release, run `uv tool install --reinstall` with the desired extras and the new wheel URL. Use `uv tool list` to check your installation and `uv tool uninstall epub-to-audiobook` to remove it.
+If the command is missing, run `uv tool update-shell` and reopen the terminal. Omit `[ui]` for the CLI alone or use `[ui,zh]` for OpenCC Chinese text conversion.
+
+To upgrade to v0.14.0 or change extras, repeat the install command above with `--reinstall` after `uv tool install`. Use `uv tool list` to check your installation and `uv tool uninstall epub-to-audiobook` to remove it.
 
 Run `epub-to-audiobook-ui` and open [localhost:7860](http://127.0.0.1:7860).
 On Windows, start the server in a private local NTFS folder under your user profile.
@@ -20,7 +23,7 @@ Avoid junctions and shared folders.
 For a one-off check without installing a persistent tool, run
 
 ```sh
-uvx --python 3.13 --from "epub-to-audiobook @ https://github.com/p0n1/epub_to_audiobook/releases/download/v0.13.0/epub_to_audiobook-0.13.0-py3-none-any.whl" epub-to-audiobook --help
+uvx --python 3.13 --from "epub-to-audiobook @ https://github.com/p0n1/epub_to_audiobook/releases/download/v0.14.0/epub_to_audiobook-0.14.0-py3-none-any.whl" epub-to-audiobook --doctor
 ```
 
 ## Install FFmpeg
@@ -54,7 +57,7 @@ Use a checkout for development or unreleased changes. For the WebUI install Node
 ```sh
 git clone https://github.com/p0n1/epub_to_audiobook.git
 cd epub_to_audiobook
-uv sync --locked --python 3.13 --extra ui
+uv sync --locked --extra ui
 npm --prefix frontend ci
 npm --prefix frontend run build
 uv run --no-sync epub-to-audiobook-ui
@@ -64,9 +67,10 @@ On Windows, keep the checkout in a private local NTFS folder under your user pro
 
 ## Verify the checkout
 
-From the repository root, preview the included book without sending any text to a provider.
+After syncing, check the audio tools from the repository root and preview the included book without sending any text to a provider.
 
 ```sh
+uv run --no-sync epub-to-audiobook --doctor
 uv run --no-sync epub-to-audiobook examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub --tts edge --preview --json
 ```
 
