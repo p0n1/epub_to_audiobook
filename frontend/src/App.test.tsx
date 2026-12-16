@@ -55,6 +55,7 @@ const click = async (name: string) =>
   fireEvent.click(await screen.findByRole("button", { name }));
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   vi.spyOn(api, "books").mockResolvedValue([]);
   history.replaceState(null, "", "/");
   vi.spyOn(api, "health").mockResolvedValue({
@@ -1407,3 +1408,211 @@ it.each([true, false])(
     expect(screen.queryByText("Create audiobook")).toBeNull();
   },
 );
+
+it.each([401, 403])(
+  "recovers a paid submission after a 502 and a %i on replay",
+  async (status) => {
+    history.replaceState(null, "", "/books/b");
+    inspectBook();
+    vi.mocked(api.status).mockResolvedValueOnce(auth).mockResolvedValue({
+      ...auth,
+      authenticated: false,
+      auth_required: true,
+    });
+    vi.spyOn(api, "login").mockResolvedValue(auth);
+    const lookup = vi
+      .spyOn(api, "lookup")
+      .mockResolvedValueOnce({ job_id: null })
+      .mockResolvedValue({ job_id: "original" });
+    const post = vi
+      .fn()
+      .mockResolvedValueOnce(failure(502, "Gateway error"))
+      .mockResolvedValueOnce(
+        json({
+          error: {
+            code: status === 401 ? "invalid_token" : "csrf_failed",
+            retryable: false,
+          },
+        }, status),
+      );
+    vi.stubGlobal("fetch", post);
+    render(<App />);
+    fireEvent.click(await screen.findByLabelText(/I accept/));
+    await click("Create audiobook");
+    await screen.findByText(/No job found yet/);
+    const key = post.mock.calls[0][1].headers.get("Idempotency-Key");
+    await click("Create audiobook");
+    const token = await screen.findByLabelText("Access token");
+    expect(post.mock.calls[1][1].headers.get("Idempotency-Key")).toBe(key);
+    expect(sessionStorage.getItem("eta_pending_job")).toContain(key);
+    fireEvent.change(token, { target: { value: "test" } });
+    await click("Sign in");
+    await click("Open original job");
+    expect(lookup).toHaveBeenLastCalledWith(key, null, expect.any(AbortSignal));
+    expect(location.pathname).toBe("/jobs/original");
+    expect(post).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("keeps the same key after a rejected replay until success", async () => {
+  const post = vi.fn()
+    .mockResolvedValueOnce(failure(502, "Gateway error"))
+    .mockResolvedValueOnce(failure(403, "Forbidden"))
+    .mockResolvedValueOnce(json(job));
+  vi.stubGlobal("fetch", post);
+  const submit = intent();
+  const send = (key: string) =>
+    api.retry("a", { acknowledge_cost: true, chapter_indices: [1] }, key);
+  await expect(submit(send)).rejects.toMatchObject({ status: 502 });
+  await expect(submit(send)).rejects.toMatchObject({ status: 403 });
+  await submit(send);
+  const keys = post.mock.calls.map(([, init]) =>
+    init.headers.get("Idempotency-Key"),
+  );
+  expect(keys).toEqual([keys[0], keys[0], keys[0]]);
+});
+
+it("allows a new submission after a definitive first rejection", async () => {
+  history.replaceState(null, "", "/books/b");
+  inspectBook();
+  const post = vi.fn()
+    .mockResolvedValueOnce(failure(422, "Rejected"))
+    .mockResolvedValueOnce(json(job));
+  vi.stubGlobal("fetch", post);
+  render(<App />);
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  await click("Create audiobook");
+  await screen.findByText(/Server busy/);
+  expect(sessionStorage.getItem("eta_pending_job")).toBeNull();
+  await click("Create audiobook");
+  await screen.findByText("← All jobs");
+  expect(post.mock.calls[1][1].headers.get("Idempotency-Key"))
+    .not.toBe(post.mock.calls[0][1].headers.get("Idempotency-Key"));
+});
+
+it.each(["create", "retry"] as const)(
+  "recovers a paid %s after losing the response and refreshing",
+  async (kind) => {
+    const retry = kind === "retry";
+    history.replaceState(null, "", retry ? "/jobs/a" : "/books/b");
+    inspectBook();
+    vi.spyOn(api, "retryQuote").mockResolvedValue(quote);
+    const post = vi.spyOn(api, kind).mockRejectedValue(Error("lost"));
+    const lookup = vi.fn(async (_path: string, _init: RequestInit) =>
+      json({ job_id: "original" }),
+    );
+    vi.stubGlobal("fetch", lookup);
+    const first = render(<App />);
+    if (retry) await click("retry");
+    fireEvent.click(await screen.findByLabelText(/I accept/));
+    await click(retry ? "Start retry" : "Create audiobook");
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    const key = post.mock.calls[0].at(-1);
+    const parent = retry ? "a" : null;
+    expect(sessionStorage.length).toBe(1);
+    expect(JSON.parse(sessionStorage.getItem("eta_pending_job")!)).toEqual({
+      key, parent, at: expect.any(Number),
+    });
+    first.unmount();
+    vi.mocked(api.inspect).mockResolvedValue({
+      ...book, ...quote, chapters, total_chapters: 3, inspection_id: "different",
+    });
+    lookup.mockClear();
+    render(<App />);
+    if (!retry) await waitFor(() => expect(api.inspect).toHaveBeenCalledTimes(2));
+    await click("Open original job");
+    expect(location.pathname).toBe("/jobs/original");
+    const [url, init] = lookup.mock.calls[0];
+    expect(url).toBe("/api/jobs/lookup");
+    expect(init.method).toBe("POST");
+    expect(init.body).toBe(JSON.stringify({ parent_job_id: parent }));
+    expect(new Headers(init.headers).get("Idempotency-Key")).toBe(key);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.length).toBe(0);
+  },
+);
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+it("requires a fresh decision after a miss and ignores stale lookups", async () => {
+  history.replaceState(null, "", "/books/b");
+  inspectBook();
+  const post = vi.spyOn(api, "create").mockRejectedValue(Error("offline"));
+  const late = deferred<{ job_id: string }>();
+  const lookup = vi.spyOn(api, "lookup")
+    .mockResolvedValueOnce({ job_id: null })
+    .mockReturnValueOnce(late.promise)
+    .mockResolvedValue({ job_id: null });
+  render(<App />);
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  await click("Create audiobook");
+  await screen.findByText(/No job found yet/);
+  expect(screen.queryByText("Create audiobook")).toBeNull();
+  await click("Check again");
+  await waitFor(() => expect(lookup).toHaveBeenCalledTimes(2));
+  await click("Start a separate job");
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Create audiobook")).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/I accept/));
+  await click("Create audiobook");
+  await screen.findByText(/No job found yet/);
+  const next = post.mock.calls[1][1];
+  expect(next).not.toBe(post.mock.calls[0][1]);
+  await act(async () => late.resolve({ job_id: "old" }));
+  expect(screen.queryByText("Open original job")).toBeNull();
+  expect(sessionStorage.getItem("eta_pending_job")).toContain(next);
+});
+
+it("records before sending and a late success cannot erase a newer request", async () => {
+  history.replaceState(null, "", "/books/b");
+  inspectBook();
+  const late = deferred<typeof job>();
+  const post = vi.spyOn(api, "create")
+    .mockReturnValueOnce(late.promise)
+    .mockRejectedValue(Error("lost"));
+  vi.spyOn(api, "lookup").mockResolvedValue({ job_id: null });
+  const first = render(<App />);
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  await click("Create audiobook");
+  expect(sessionStorage.getItem("eta_pending_job")).toContain(post.mock.calls[0][1]);
+  first.unmount();
+  render(<App />);
+  await click("Start a separate job");
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  await click("Create audiobook");
+  await screen.findByText(/No job found yet/);
+  await act(async () => late.resolve(job));
+  expect(location.pathname).toBe("/books/b");
+  expect(sessionStorage.getItem("eta_pending_job")).toContain(post.mock.calls[1][1]);
+});
+
+it("does not send when the recovery marker cannot be saved", async () => {
+  history.replaceState(null, "", "/books/b");
+  inspectBook();
+  const post = vi.spyOn(api, "create").mockResolvedValue(job);
+  render(<App />);
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new Error("unavailable");
+  });
+  await click("Create audiobook");
+  await screen.findByText(/No request was sent/);
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("drops expired recovery markers without sending their keys", async () => {
+  history.replaceState(null, "", "/books/b");
+  inspectBook();
+  sessionStorage.setItem("eta_pending_job", JSON.stringify({
+    key: crypto.randomUUID(), parent: null, at: Date.now() - 31 * 60 * 1000,
+  }));
+  const lookup = vi.spyOn(api, "lookup").mockResolvedValue({ job_id: "old" });
+  render(<App />);
+  expect(await screen.findByLabelText(/I accept/)).not.toBeChecked();
+  expect(sessionStorage.length).toBe(0);
+  expect(lookup).not.toHaveBeenCalled();
+});

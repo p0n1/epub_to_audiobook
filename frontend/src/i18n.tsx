@@ -341,6 +341,11 @@ problem(
   "转换未完成。",
 );
 problem(
+  "session_storage",
+  "Enable session storage to submit safely. No request was sent.",
+  "请启用会话存储以安全提交。本次请求未发送。",
+);
+problem(
   "http_error",
   "Request failed. Check your connection and retry.",
   "请求失败，请检查连接后重试。",

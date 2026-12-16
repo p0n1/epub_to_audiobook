@@ -14,12 +14,12 @@ import {
 import {
   Cover,
   Check,
-  Confirm,
   Link,
   navigate,
   size,
   useRequest,
 } from "./shared";
+import { Confirm } from "./Submission";
 
 import { useI18n } from "./i18n";
 import { reuse } from "./preferences";
@@ -360,6 +360,7 @@ function Retry({ job, onBusy }: { job: Detail; onBusy: (v: boolean) => void }) {
         </p>
       ) : data ? (
         <Confirm
+          parent={job.job_id}
           onBusy={onBusy}
           key={key}
           label={t("Start retry", "开始重试")}

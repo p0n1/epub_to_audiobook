@@ -129,6 +129,14 @@ class CreateJobRequest(QuoteRequest):
     acknowledge_cost: bool = False
 
 
+class JobLookupRequest(Model):
+    parent_job_id: ID | None = None
+
+
+class JobLookupResponse(Model):
+    job_id: ID | None
+
+
 class RetryJobRequest(Selection):
     acknowledge_cost: bool = False
 

@@ -96,17 +96,21 @@ function uuid() {
       ([4, 6, 8, 10].includes(i) ? "-" : "") + b.toString(16).padStart(2, "0"),
   ).join("");
 }
+export function rejected(e: unknown) {
+  return e instanceof ApiError && !e.problem.retryable && e.status < 500;
+}
 export function intent() {
   let key: string | undefined;
   return async (send: (key: string) => Promise<Job>) => {
+    const replay = key !== undefined;
     key ??= uuid();
     try {
       const job = await send(key);
       key = undefined;
       return job;
     } catch (e) {
-      if (e instanceof ApiError && !e.problem.retryable && e.status < 500)
-        key = undefined;
+      // A rejected replay says nothing about an earlier attempt.
+      if (!replay && rejected(e)) key = undefined;
       throw e;
     }
   };
@@ -166,6 +170,10 @@ export const api = {
   cover: (id: string) => "/api" + book(id) + "/cover",
   create: (data: CreateRequest, key: string) =>
     request<Job>("/jobs", "POST", data, key),
+  lookup: (key: string, parent_job_id: string | null, signal: AbortSignal) =>
+    request<{ job_id: string | null }>(
+      "/jobs/lookup", "POST", { parent_job_id }, key, signal,
+    ),
   jobs: (status?: Status, offset = 0) =>
     request<Job[]>(
       "/jobs?limit=50&offset=" + offset + (status ? "&status=" + status : ""),

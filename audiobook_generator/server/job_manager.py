@@ -371,9 +371,24 @@ class JobManager:
     def retry_job(self, jid, retry, key):
         return self.create_job(retry, key, jid)
 
-    def create_job(self, request, key, parent_id=None):
+    @staticmethod
+    def _validate_key(key):
         if not key or not re.fullmatch(r"[!-~]{1,128}", key):
             raise Problem(422, "idempotency_key_required")
+
+    def lookup_job(self, key, parent_id=None):
+        self._validate_key(key)
+        # Wait for an admission already in progress before reporting a miss.
+        with self.admission, self.db.read() as conn:
+            row = conn.execute(
+                """SELECT jobs.job_id FROM idempotency JOIN jobs USING(job_id)
+                   WHERE scope=? AND key=? AND jobs.parent_job_id IS ? AND jobs.deleted=0""",
+                (parent_id or "create", key, parent_id),
+            ).fetchone()
+            return row[0] if row else None
+
+    def create_job(self, request, key, parent_id=None):
+        self._validate_key(key)
         scope = parent_id or "create"
         digest = fingerprint(request.model_dump())
         with self.admission:

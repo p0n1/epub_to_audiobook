@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, unlink } from "node:fs/promises";
@@ -24,7 +24,13 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     print(json.dumps(sorted(archive.namelist())))
 `;
 
-test("approve paid chapters and download the audiobook ZIP", async ({ page }) => {
+test("approve paid chapters and download the audiobook ZIP", ({ page }) =>
+  smoke(page, false));
+
+test("recover a paid job after a lost response and reload", ({ page }) =>
+  smoke(page, true));
+
+async function smoke(page: Page, dropResponse: boolean) {
   const python = interpreter();
   const root = await mkdtemp(join(tmpdir(), "eta-smoke-"));
   const server = spawn(python, ["-m", "tests.e2e_server", root], {
@@ -35,7 +41,13 @@ test("approve paid chapters and download the audiobook ZIP", async ({ page }) =>
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (msg) => {
-    if (msg.type() === "error") errors.push(msg.text());
+    if (msg.type() !== "error") return;
+    if (
+      dropResponse &&
+      msg.location().url.endsWith("/api/jobs") &&
+      msg.text().includes("net::ERR_FAILED")
+    ) return;
+    errors.push(msg.text());
   });
 
   try {
@@ -65,11 +77,43 @@ test("approve paid chapters and download the audiobook ZIP", async ({ page }) =>
     const create = page.getByRole("button", { name: "Create audiobook" });
     await expect(create).toBeDisabled();
     await page.getByRole("checkbox", { name: "I accept the potential charges" }).check();
+    let submit = create;
+    let posts = 0;
+    let original = "";
+    let inspection = "";
+    if (dropResponse) {
+      // Let the real server commit the POST, then drop only the browser response.
+      await page.route("**/api/jobs", async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        posts++;
+        inspection = route.request().postDataJSON().inspection_id;
+        const accepted = await route.fetch();
+        expect(accepted.status()).toBe(202);
+        original = (await accepted.json()).job_id;
+        await route.abort("failed");
+      });
+      await create.click();
+      submit = page.getByRole("button", { name: "Open original job" });
+      await expect(submit).toBeVisible({ timeout: 15_000 });
+      const [fresh] = await Promise.all([
+        page.waitForResponse(/\/inspect$/),
+        page.reload(),
+      ]);
+      expect((await fresh.json()).inspection_id).not.toBe(inspection);
+      await expect(submit).toBeVisible();
+      await expect(create).toHaveCount(0);
+    }
     const [stream] = await Promise.all([
       page.waitForResponse(/\/api\/jobs\/[^/]+\/events\?/, { timeout: 15_000 }),
-      create.click(),
+      submit.click(),
     ]);
     await expect(page).toHaveURL(/\/jobs\/[^/]+$/);
+    if (dropResponse) {
+      expect(new URL(page.url()).pathname).toBe("/jobs/" + original);
+      expect(posts).toBe(1);
+      const jobs = await page.request.get(new URL("/api/jobs", url).href);
+      expect(await jobs.json()).toMatchObject([{ job_id: original }]);
+    }
     expect(stream.headers()["content-type"]).toContain("text/event-stream");
     await unlink(join(root, ".eta_server", "hold"));
     await expect(page.locator(".badge.succeeded")).toBeVisible({ timeout: 15_000 });
@@ -101,4 +145,4 @@ test("approve paid chapters and download the audiobook ZIP", async ({ page }) =>
     await closed;
     await rm(root, { recursive: true, force: true });
   }
-});
+}

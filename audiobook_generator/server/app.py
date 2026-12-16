@@ -265,6 +265,14 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         response.headers["Location"] = result["detail_url"]
         return result
 
+    @app.post("/api/jobs/lookup")
+    def lookup_job(
+        body: m.JobLookupRequest, idempotency_key: str = Header()
+    ) -> m.JobLookupResponse:
+        return m.JobLookupResponse(
+            job_id=manager().lookup_job(idempotency_key, body.parent_job_id)
+        )
+
     @app.get("/api/jobs")
     def jobs(
         status: m.Status | None = None,

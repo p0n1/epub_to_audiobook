@@ -8,7 +8,8 @@ import type { Provider, Upload, Book, BookSummary } from "./api/types";
 import { SchemaForm, defaults, submitted } from "./SchemaForm";
 import { Parsing, Output, initialOutput } from "./Settings";
 import { Chapters } from "./Chapters";
-import { Cover, Confirm, Link, navigate, size, useRequest } from "./shared";
+import { Cover, Link, navigate, size, useRequest } from "./shared";
+import { Confirm } from "./Submission";
 
 function BookCard({ book, bytes }: { book: Book; bytes?: number }) {
   const { t } = useI18n();

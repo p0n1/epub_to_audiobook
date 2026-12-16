@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
-import { intent, message } from "./api/client";
+import { useEffect, useState } from "react";
+import { message } from "./api/client";
 import { BookOpen } from "lucide-react";
 import { useI18n } from "./i18n";
-import type { Book, Job, Quote } from "./api/types";
+import type { Book } from "./api/types";
 
 export function navigate(path: string) {
   history.pushState(null, "", path);
@@ -107,105 +107,6 @@ export function useRequest<T>(
     error: current?.error && describe(current.error),
     reload: () => retry((n) => n + 1),
   };
-}
-export function Confirm({
-  quote,
-  label,
-  send,
-  onBusy,
-}: {
-  onBusy: (value: boolean) => void;
-  quote: Quote;
-  label: string;
-  send: (ack: boolean, key: string) => Promise<Job>;
-}) {
-  const { t, term, error: describe } = useI18n();
-  const [ack, setAck] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [submit] = useState(intent);
-  const lock = useRef(false);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      if (lock.current) onBusy(false);
-    };
-  }, [onBusy]);
-  const cost = quote.cost_estimate;
-  const required = cost.kind !== "free" && quote.billable_chars > 0;
-  async function run() {
-    if (lock.current || (required && !ack)) return;
-    lock.current = true;
-    setBusy(true);
-    onBusy(true);
-    setError("");
-    try {
-      const job = await submit((key) => send(ack, key));
-      if (mounted.current) navigate("/jobs/" + job.job_id);
-    } catch (e) {
-      if (mounted.current) {
-        setError(message(e));
-        setBusy(false);
-        onBusy(false);
-        lock.current = false;
-      }
-    }
-  }
-  return (
-    <div className="stack">
-      <div className="row">
-        <strong className={"badge " + cost.kind}>
-          {term(cost.kind)}
-          {cost.amount != null ? " · $" + cost.amount : ""}
-        </strong>
-        {t(
-          `${quote.selected_count} selected · ${quote.skipped_count} skipped`,
-          `已选 ${quote.selected_count} 章 · 跳过 ${quote.skipped_count} 章`,
-        )}
-      </div>
-      <div>
-        {cost.kind === "free"
-          ? t(
-              `${quote.billable_chars.toLocaleString()} characters to synthesize`,
-              `共 ${quote.billable_chars.toLocaleString()} 字待合成`,
-            )
-          : t(
-              `${quote.billable_count} billable ${quote.billable_count === 1 ? "chapter" : "chapters"} · ${quote.billable_chars.toLocaleString()} of ${quote.total_chars.toLocaleString()} characters billable`,
-              `计费 ${quote.billable_count} 章 · 共 ${quote.total_chars.toLocaleString()} 字，其中 ${quote.billable_chars.toLocaleString()} 字计费`,
-            )}
-        <small>
-          {cost.note &&
-            term(
-              cost.note,
-              cost.note.startsWith("No price available for ")
-                ? t(cost.note, "暂无该模型的价格信息。")
-                : cost.note,
-            )}
-        </small>
-      </div>
-      {required && (
-        <Check
-          label={t("I accept the potential charges", "我接受可能产生的费用")}
-          value={ack}
-          onChange={setAck}
-          disabled={busy}
-        />
-      )}
-      {error && <p role="alert">{describe(error)}</p>}
-      <button
-        className="primary"
-        disabled={busy || (required && !ack)}
-        onClick={(e) => {
-          if (e.currentTarget.form?.reportValidity() !== false) void run();
-        }}
-        type="button"
-      >
-        {busy ? t("Submitting…", "提交中…") : label}
-      </button>
-    </div>
-  );
 }
 export function Cover({ book }: { book: Book }) {
   const [broken, set] = useState<string>();

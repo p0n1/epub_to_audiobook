@@ -15,6 +15,7 @@ import { api, message } from "./api/client";
 import type { Auth } from "./api/types";
 import { Link, useRequest } from "./shared";
 import { CredentialsModal, type SetupProvider } from "./CredentialsModal";
+import { SubmissionGuard } from "./Submission";
 import { Studio } from "./Studio";
 import { Jobs, JobDetail } from "./Jobs";
 import { I18nProvider, type Lang, read, save, useI18n } from "./i18n";
@@ -340,19 +341,23 @@ function Workspace() {
               {t("Sign in", "登录")}
             </button>
           </form>
-        ) : page === "jobs" ? (
-          id ? (
-            <JobDetail key={id} id={id} />
-          ) : (
-            <Jobs />
-          )
         ) : (
-          <Studio
-            id={id}
-            opencc={h?.opencc}
-            providersVersion={providersVersion}
-            configure={openSettings}
-          />
+          <SubmissionGuard>
+            {page === "jobs" ? (
+              id ? (
+                <JobDetail key={id} id={id} />
+              ) : (
+                <Jobs />
+              )
+            ) : (
+              <Studio
+                id={id}
+                opencc={h?.opencc}
+                providersVersion={providersVersion}
+                configure={openSettings}
+              />
+            )}
+          </SubmissionGuard>
         )}
       </main>
       {signed && settings !== undefined && (
