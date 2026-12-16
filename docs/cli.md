@@ -1,0 +1,102 @@
+# Command-line guide
+
+For a [source installation](installation.md), prepend `uv run --no-sync` to each command.
+
+```text
+epub-to-audiobook <input_file> <output_folder> [options]
+epub-to-audiobook <input_file> [output_folder] --preview [--json]
+```
+
+Run `epub-to-audiobook --help` for all options. The default provider is Azure. To try a single chapter with Edge, which sends text to an online service without an API key, run the following command.
+
+```sh
+epub-to-audiobook book.epub output_folder --tts edge --chapter_start 1 --chapter_end 1
+```
+
+## Audio output
+
+The default is one MP3 per chapter. Add `--output_m4b` to create a single `.m4b` audiobook with chapter markers and book metadata. JPEG and PNG covers are embedded unchanged. For WebP and GIF covers, the first frame is converted to JPEG. Use `--m4b_bitrate 96k` to change the default AAC bitrate of 64 kbps (range 32k to 320k). Packaging requires `ffmpeg` and `ffprobe` on your `PATH` and temporary disk space for the decoded audio.
+
+Choose a [provider](providers.md) with `--tts`. To process chapters concurrently,
+increase `--worker_count` from 1 within your provider’s rate limits. Start with
+one worker when diagnosing failures. For Azure and OpenAI, `--use_pydub_merge`
+forces decoding and re-encoding when merging chunks. The default uses FFmpeg
+to copy compatible streams.
+
+## Preview and select chapters
+
+Chapter numbers start at 1. Both bounds are inclusive. Omit `--chapter_end`
+to continue through the last chapter. Check the preview for front matter
+before choosing the range.
+
+Use `--preview` to see chapter titles, character counts and the selected provider’s
+cost estimate. All five providers work without API keys, a Piper executable or
+a Docker daemon. You can omit the output folder unless you also use `--output_text`.
+
+```bash
+epub-to-audiobook examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub --preview
+epub-to-audiobook book.epub --tts gemini --chapter_start 2 --preview --json
+epub-to-audiobook book.epub output_folder --preview --output_text
+```
+
+`--json` requires `--preview`. It writes one JSON object to stdout and sends logs
+to stderr without creating a log file. The object includes book metadata, the
+selected chapter range, per-chapter counts, total characters and a cost estimate
+(`free`, `estimated` or `unknown`). An unknown cost has a null amount.
+
+## Text preparation
+
+Use `--footnote_mode inline` to read notes at their citations or `--footnote_mode remove` to omit them. For academic texts, try `--remove_urls`, `--remove_reference_numbers` and `--remove_endnotes` with `--preview --output_text` before synthesis. With the `zh` extra, use `--zh_convert t2s` for simplified Chinese or `--zh_convert s2t` for traditional Chinese.
+
+Use `--newline_mode single`, `double` (default) or `none` for source newlines within a block. HTML headings, blocks and line breaks still create breaks. Azure and Edge support timed pauses. Other voices may interpret punctuation differently.
+
+## Search and replace
+
+Use a search-and-replace file to expand abbreviations or guide pronunciation. Save it as UTF-8 with one Python regex pattern and replacement per line, separated by `==`. Lines beginning with `#` are comments. Rules run in file order within each paragraph. A pattern such as `\s+` cannot remove the pause between paragraphs. The [example rules](../examples/search_and_replace.example.txt) show how to escape punctuation, reuse capture groups, and delete matches.
+
+```bash
+epub-to-audiobook examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub output_folder --preview --output_text --search_and_replace_file examples/search_and_replace.example.txt
+```
+
+## Chapter titles and filenames
+
+Use `--title_mode tag_text` to prefer document tags or `--title_mode first_few` to use the opening text.
+
+In the default `auto` mode, a unique table of contents label takes priority over a heading, a distinct document title, and the opening text, in that order. Chapter order follows the EPUB spine. Display titles appear in previews, audio tags and M4B chapter lists. Default chapter filenames combine a zero-padded chapter number with the sanitized display title, for example `0001_Chapter_1_Adventurers.mp3`.
+
+Use `--filename_template` to name both audio and text files. The program adds the extension. Include `{idx}` for a chapter number, optionally padded to a width of 1–12 digits. The other fields are `{title}`, `{book_title}` and `{author}`.
+
+```bash
+epub-to-audiobook book.epub output_folder --filename_template '{idx:03d} - {title}'
+```
+
+Template literals cannot contain path separators, `..` or control characters. The program sanitizes field values before substitution and rejects Windows device names. Names must be unique across the whole book, even for a partial conversion. When resuming, only matching filenames are eligible for reuse.
+
+## Resuming and publishing a book
+
+See an [Audiobookshelf library example](../examples/audiobookshelf.png).
+
+Each conversion atomically updates `.eta_manifest.json` in the output directory. Keep it with the audio. With `--skip_existing`, the converter checks the EPUB, synthesis settings, chapter text, filenames and audio hashes before estimating the remaining cost. Missing or damaged chapters are regenerated. Changing only `--m4b_bitrate` repackages the selected audio. Reused chapters keep their original tags. Omit the flag to regenerate them.
+
+Use a new directory for a different book. A changed voice or model, invalid manifest or unknown schema stops a resume before output is written. In older directories without a manifest, matching playable files can be skipped once with a warning. These chapters remain unverified. Regenerate them without `--skip_existing` before publishing.
+
+**Source only (after v0.12.1).** The first resume of an older book can take longer because FFmpeg decodes the audio through the end of each chapter. Once the updated manifest records the check, unchanged chapters can be reused by hash.
+
+`status: succeeded` means the selection succeeded. Wait for **`book_ready: true`** before importing a whole book. This requires verified audio for every nonempty chapter and, when requested, a committed full-book M4B. A subset M4B has a chapter range and selection hash in its name. Full books keep the original name. A stale `running` manifest after an interruption can be resumed with `--skip_existing`.
+
+Audiobookshelf can discover files while conversion is running. Generate outside its watched folders on the same filesystem. After checking readiness, rename a new directory into an unused library path or have an importer publish only the final M4B. Avoid importing both chapters and a whole-book copy. Cross-volume moves and replacement of nonempty directories do not guarantee atomic publication.
+
+### Example resume
+
+Use the same folder and synthesis options for both commands. The preview
+checks which chapters can be reused. The second command generates missing
+audio and packages the selection.
+
+```sh
+epub-to-audiobook book.epub output --tts edge --skip_existing --output_m4b --preview --json
+epub-to-audiobook book.epub output --tts edge --skip_existing --output_m4b
+```
+
+For estimated or unknown costs, the CLI prompts before synthesis.
+Use `--no_prompt` only once you have authorized the expense. A failed
+conversion can leave completed chapters in place. See [troubleshooting](troubleshooting.md).

@@ -1,0 +1,117 @@
+# WebUI guide
+
+The FastAPI server ships with a React interface. Upload an EPUB, inspect the
+chapters, choose a voice and review the cost estimate before starting a job.
+You can follow progress, listen to completed chapters and download the audio
+or a ZIP archive.
+
+Start the server using the [installation instructions](installation.md). The default address is [http://127.0.0.1:7860](http://127.0.0.1:7860). Use `--host` and `--port` to change it. Stop the server with Ctrl+C.
+
+## Create a job
+
+In **Studio**, choose an available provider such as Edge, upload your book and select chapters. Check the text preview after changing parsing options. Review the quote, acknowledge any cost and choose **Create audiobook**. In **Jobs**, open the job to play or download results. Use **Retry** to review the remaining work after a failure.
+
+To select nonconsecutive chapters, enter a range such as `1-5, 8` in
+**Chapter range** and choose **Apply range**. Check the selected count
+before creating the job.
+
+### Recover a submission or refresh a quote
+
+These safeguards are in source builds after v0.12.1.
+
+- If the connection drops while creating or retrying a job, reload the same tab
+  within 30 minutes and choose **Open original job**. If the job has yet to
+  appear, choose **Check again**. Starting a separate job may incur additional
+  charges. The recovery record in tab storage contains only a request ID, the
+  parent job ID for retries and a timestamp.
+- If the amount of work changes between the quote and submission, choose
+  **Refresh quote** and review the updated chapter count and cost before
+  confirming again. For example, a damaged audio file can add a chapter to a
+  retry. API clients can opt into this check by returning the quote's
+  `quote_fingerprint` when creating or retrying a job. On `409 stale_quote`,
+  get a new quote and ask for approval again.
+
+## Output and self-hosting
+
+Set `ETA_OUTPUT_ROOT` on the server (default `audiobook_output`). The browser's
+`output_subdir` field accepts one new folder name such as `Middlemarch`.
+Absolute paths, nested paths and `..` are rejected. Leave it blank to generate
+a unique folder name.
+
+- Keep the server on loopback for personal use. Login is disabled by default.
+  Set `ETA_AUTH_TOKEN` to a strong shared secret before granting access to
+  others. Anyone with access can use the configured TTS accounts.
+- Keep `ETA_DATA_DIR` on persistent local storage for SQLite WAL files. It
+  defaults to `.eta_server` under the output root. If output goes to a network
+  share, configure a separate local data directory.
+- In source builds after v0.12.1, retries with an existing manifest have more time for audio
+  checks. The default limit is 10 minutes per planning step, including the
+  retry quote. This is ten times `ETA_INSPECT_TIMEOUT` (60 seconds by default),
+  capped at the conversion timeout.
+- Behind an HTTPS reverse proxy, preserve the Host header and configure
+  `ETA_ALLOWED_HOSTS` (for example `books.example.org`) and
+  `ETA_ALLOWED_ORIGINS` (for example `https://books.example.org`) as
+  comma-separated lists of exact values. Include nonstandard ports.
+  Disable buffering for live events and honor `X-Accel-Buffering: no`.
+  Enable `ETA_TRUST_PROXY_HEADERS=1` only for a trusted loopback proxy.
+
+## Configure providers on the server
+
+Open **Settings** in the WebUI to save or clear write-only API keys for
+Azure, Gemini and official OpenAI. Studio refreshes immediately. The server
+stores entries in `ETA_DATA_DIR/credentials.json` (mode `0600` on Unix, restricted access on Windows) and never
+returns keys to the browser. Environment variables take precedence. By default,
+editing requires a loopback bind or an `ETA_AUTH_TOKEN`. Set
+`ETA_UI_CREDENTIALS=0` to disable editing or `ETA_UI_CREDENTIALS=1` to allow
+it even without that protection. Anyone with UI access can then change saved keys.
+
+To configure credentials in the server environment, set them before startup.
+Azure uses `MS_TTS_KEY` and
+`MS_TTS_REGION`. Gemini accepts `GOOGLE_API_KEY` or `GEMINI_API_KEY`.
+Use `OPENAI_API_KEY` for the official OpenAI service.
+
+For an OpenAI-compatible service, set `OPENAI_BASE_URL` and
+`OPENAI_COMPATIBLE_API_KEY`. To offer multiple destinations, define
+`ETA_OPENAI_ENDPOINTS` as a JSON object and supply each endpoint's key in
+the named environment variable. The browser selects a server-defined ID.
+
+```bash
+export ETA_OPENAI_ENDPOINTS='{"studio":{"url":"https://tts.example.org/v1","key_env":"STUDIO_TTS_KEY"}}'
+```
+
+For Piper, set `PIPER_HOST` and optionally `PIPER_PORT` for a Wyoming server.
+For Local mode, leave `PIPER_HOST` unset, set `PIPER_PATH` to the executable
+and point `PIPER_MODEL_DIR` at the installed `.onnx` models and their
+`.onnx.json` files.
+
+To let a trusted WebUI server manage Piper containers, leave both
+`PIPER_HOST` and `PIPER_PATH` unset, set `ETA_ALLOW_PIPER_DOCKER=1` and set
+`PIPER_DOCKER_IMAGE` to an image pinned by its SHA-256 digest. This requires
+Docker daemon access. For a server without that access, run Piper separately
+and set `PIPER_HOST`.
+
+## Compatible endpoints on private networks
+
+For a trusted service on a Docker network, define a server profile, for example
+
+```sh
+export ETA_OPENAI_ENDPOINTS='{"local-voice":{"url":"http://kokoro:8880/v1","preset":"kokoro","allow_private":true}}'
+```
+
+This example assumes a keyless service. Set `key_env` for an authenticated
+service and pass the named variable to the server. Keep the official
+`OPENAI_API_KEY` separate. The server permits loopback by default.
+`allow_private` permits private network access only. Pricing depends on the
+endpoint and preset. Review the quote even on a private network.
+
+## Capacity
+
+| Environment variable | Default | Controls |
+| --- | ---: | --- |
+| `ETA_MAX_UPLOAD_MB` | 200 | Upload size in MB |
+| `ETA_MAX_CONCURRENT_JOBS` | 1 | Jobs running at once |
+| `ETA_MAX_QUEUED_JOBS` | 50 | Jobs waiting to run |
+| `ETA_MAX_WORKER_COUNT` | 8 | Worker limit per job |
+
+See [Docker](docker.md) for container paths and [providers](providers.md)
+for model and voice options.

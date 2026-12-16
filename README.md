@@ -1,514 +1,164 @@
-# EPUB to Audiobook Converter [![Discord](https://img.shields.io/discord/1177631634724491385?label=Discord&logo=discord&logoColor=white)](https://discord.com/invite/pgp2G8zhS7)
+# EPUB to Audiobook
 
-*Join our [Discord](https://discord.com/invite/pgp2G8zhS7) server for any questions or discussions. You can also ask questions about this project on [DeepWiki](https://deepwiki.com/p0n1/epub_to_audiobook).*
+Turn an EPUB into one MP3 per chapter or a single M4B with chapter markers,
+book metadata and cover art. Use the **WebUI** to preview text and listen as
+chapters finish, or the **CLI** to convert books from a terminal or script.
 
-Convert EPUB books into chapter audio or a single M4B with the WebUI or CLI. Preview the chapters, select a range and review the estimated cost before you start. The output includes chapter titles for [Audiobookshelf](https://github.com/advplyr/audiobookshelf).
+![EPUB to Audiobook WebUI with voice settings and chapter preview](https://raw.githubusercontent.com/p0n1/epub_to_audiobook/main/docs/images/webui.png)
 
-## Installation
+## Install with uv
 
-### Install the release with uv
+The recommended install on macOS and Linux is the **v0.12.1 wheel** from
+[GitHub Releases](https://github.com/p0n1/epub_to_audiobook/releases/tag/v0.12.1).
+It includes the built WebUI. The project has not been published on PyPI.
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and [FFmpeg](https://ffmpeg.org/download.html). Check that both `ffmpeg -version` and `ffprobe -version` work in your terminal. uv can install Python for you.
+**On Windows**, use the [source installation](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/installation.md#run-from-source)
+for the native WebUI. The v0.12.1 wheel supports the Windows CLI.
+On any platform, use source for changes made after v0.12.1.
 
-Use the wheel from [GitHub Releases](https://github.com/p0n1/epub_to_audiobook/releases/tag/v0.12.1). It includes the built WebUI. The project is not published on PyPI.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and
+[FFmpeg](https://ffmpeg.org/download.html). Check that both FFmpeg tools
+are on your PATH, then install the converter. uv can install Python for you.
 
 ```sh
+ffmpeg -version
+ffprobe -version
 uv tool install --python 3.13 "epub-to-audiobook[ui] @ https://github.com/p0n1/epub_to_audiobook/releases/download/v0.12.1/epub_to_audiobook-0.12.1-py3-none-any.whl"
-epub-to-audiobook --help
 ```
 
-If the command is missing, run `uv tool update-shell` and reopen the terminal. Omit `[ui]` for the CLI alone or use `[ui,zh]` for OpenCC Chinese text conversion. To change extras or update to another release, run `uv tool install --reinstall` with the desired extras and the new wheel URL. Use `uv tool list` to check your installation and `uv tool uninstall epub-to-audiobook` to remove it.
+If your shell cannot find the new commands, run `uv tool update-shell`
+and reopen the terminal. For a CLI-only install, remove `[ui]` from the
+command. For containers, see the [Docker guide](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/docker.md).
 
-- **macOS and Linux** — run `epub-to-audiobook-ui` and open [localhost:7860](http://127.0.0.1:7860).
-- **Windows** — the v0.12.1 wheel supports the CLI. For the native WebUI, use the [source instructions](#run-from-source) below. The Windows changes came after v0.12.1. [Docker](#web-interface-webui) is another option.
+## Convert your first chapter
 
-For a first CLI preview, replace `book.epub` with your file. This reads the book locally without API keys or synthesis.
+### In the browser
+
+Start the server in a directory where you want to save your audiobooks.
 
 ```sh
-epub-to-audiobook book.epub --preview --json
+epub-to-audiobook-ui
 ```
 
-### Run from source
+1. Open [127.0.0.1:7860](http://127.0.0.1:7860) and upload an EPUB in **Studio**.
+2. Choose **Edge** for a quick trial without an API key. It sends text to an
+   online service. Choose local Piper instead if the text must stay on your device.
+3. Pick a voice that matches the book’s language. Select one short chapter
+   and check the preview for front matter or unwanted footnotes.
+4. Review the cost and click **Create audiobook**. Open **Jobs** to listen
+   to the result or download the audio.
 
-Use a checkout containing the changes you want to run. For the WebUI install Node.js 22.22.2+ on the 22.x line or 24.15.0+ on the 24.x line. The following works in PowerShell and POSIX shells.
+By default, the server saves books under `audiobook_output`. Keep the
+terminal open while jobs run. Press Ctrl+C to stop the server when finished.
+
+### In the terminal
+
+Replace `book.epub` with your file. Quote paths containing spaces.
+Previewing reads the book locally without credentials or synthesis.
 
 ```sh
-git clone https://github.com/p0n1/epub_to_audiobook.git
-cd epub_to_audiobook
-uv sync --locked --python 3.13 --extra ui
-npm --prefix frontend ci
-npm --prefix frontend run build
-uv run --no-sync epub-to-audiobook-ui
+epub-to-audiobook book.epub --tts edge --preview
 ```
 
-On Windows, use a local NTFS directory under your user profile. Keep the server data folder private and avoid junctions and shared folders. If you already have a checkout, start at `uv sync`. Repeat the frontend build after UI changes. Add `--extra zh` to the sync command for OpenCC, or `--extra dev` for tests and Ruff. For just the CLI, run `uv sync --locked` and skip the npm steps. Prefix the CLI examples below with `uv run --no-sync` when using this environment.
-
-## Audio Sample
-
-If you're interested in hearing a sample of the audiobook generated by this tool, check the links below.
-
-- [Azure TTS Sample](https://audio.com/paudi/audio/0008-chapter-vii-agricultural-experience)
-- [OpenAI TTS Sample](https://audio.com/paudi/audio/openai-0008-chapter-vii-agricultural-experience-i-had-now-been-in)
-- Edge TTS Sample: the voice is almost the same as Azure TTS
-- [Piper TTS](https://rhasspy.github.io/piper-samples/)
-- [Kokoro TTS](https://huggingface.co/spaces/hexgrad/Kokoro-TTS) (usage of this is done through a local OpenAI endpoint)
-
-## Requirements
-
-- Python 3.11+ Or ***Docker***
-- For using *Azure TTS*, A Microsoft Azure account with access to the [Microsoft Cognitive Services Speech Services](https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices) is required.
-- For using *OpenAI TTS*, OpenAI [API Key](https://platform.openai.com/api-keys) is required.
-  - The local Kokoro preset supplies its own placeholder key.
-- For Gemini TTS, set `GOOGLE_API_KEY` or `GEMINI_API_KEY`.
-- For using *Edge TTS*, no API Key is required.
-- Piper TTS executable and models for *Piper TTS*
-
-## Audiobookshelf Integration
-
-The audiobooks generated by this project are optimized for use with [Audiobookshelf](https://github.com/advplyr/audiobookshelf). By default each chapter becomes a separate MP3 file. See [chapter titles and filenames](#chapter-titles-and-filenames) for naming and metadata options.
-
-![demo](./examples/audiobookshelf.png)
-
-## Web Interface (WebUI)
-
-The FastAPI server ships with a React interface. Upload an EPUB, inspect the
-chapters, choose a voice and review the cost estimate before starting a job.
-You can follow progress, listen to completed chapters and download the audio
-or a ZIP archive.
-
-Start the server using the [installation instructions](#installation). The default address is [http://127.0.0.1:7860](http://127.0.0.1:7860). Use `--host` and `--port` to change it. Stop the server with Ctrl+C.
-
-**After v0.12.1** — If the connection drops while creating or retrying a job, reload the same tab within 30 minutes and choose **Open original job**. If the job has yet to appear, choose **Check again**. Starting a separate job may incur additional charges. The recovery record in tab storage contains only a request ID, the parent job ID for retries and a timestamp.
-
-### Start with Docker
-
-Set your provider credentials in the shell or a local `.env` file,
-create `./audiobook_output` writable by the container user (UID 1000 by
-default), and run the supplied Compose example. It publishes the same loopback
-address, writes audiobooks to `./audiobook_output`, and stores server state
-(SQLite database and saved credentials) in the `eta_data` Docker volume.
-
-```bash
-mkdir -p audiobook_output
-docker compose -f docker-compose.webui.yml up
-```
-
-If you override `user:` (for example `user: "99:100"` on a NAS) or upgrade from
-an older Compose setup that stored state in `./.eta_server`, replace the named
-`eta_data` volume with a writable host directory outside the repository owned
-by that UID (for example `/path/to/eta_server:/app/.eta_server`) or copy your
-existing `.eta_server` contents into the volume.
-
-### Output and self-hosting
-
-The new interface replaces the previous form. **Existing users** should set
-`ETA_OUTPUT_ROOT` on the server (default `audiobook_output`). The browser's
-`output_subdir` field accepts one new folder name such as `Middlemarch`.
-Absolute paths, nested paths and `..` are rejected. Leave it blank to generate
-a unique folder name.
-
-- Keep the server on loopback for personal use. Login is disabled by default.
-  Set `ETA_AUTH_TOKEN` to a strong shared secret before granting access to
-  others. Anyone with access can use the configured TTS accounts.
-- Keep `ETA_DATA_DIR` on persistent local storage for SQLite WAL files. It
-  defaults to `.eta_server` under the output root. If output goes to a network
-  share, configure a separate local data directory.
-- After v0.12.1, retries with an existing manifest have more time for audio
-  checks. The default limit is 10 minutes per planning step, including the
-  retry quote. This is ten times `ETA_INSPECT_TIMEOUT` (60 seconds by default),
-  capped at the conversion timeout.
-- Behind an HTTPS reverse proxy, preserve the Host header and configure
-  `ETA_ALLOWED_HOSTS` (for example `books.example.org`) and
-  `ETA_ALLOWED_ORIGINS` (for example `https://books.example.org`) as
-  comma-separated lists of exact values. Include nonstandard ports.
-  Disable buffering for live events and honor `X-Accel-Buffering: no`.
-  Enable `ETA_TRUST_PROXY_HEADERS=1` only for a trusted loopback proxy.
-
-### Configure providers on the server
-
-Open **Settings** in the Web UI to save or clear write-only API keys for
-Azure, Gemini and official OpenAI. Studio refreshes immediately. The server
-stores entries in `ETA_DATA_DIR/credentials.json` (mode `0600` on Unix, restricted access on Windows) and never
-returns keys to the browser. Environment variables take precedence. By default,
-editing requires a loopback bind or an `ETA_AUTH_TOKEN`. Set
-`ETA_UI_CREDENTIALS=0` to disable editing or `ETA_UI_CREDENTIALS=1` to allow
-it even without that protection. Anyone with UI access can then change saved keys.
-
-To configure credentials in the server environment, set them before startup.
-Azure uses `MS_TTS_KEY` and
-`MS_TTS_REGION`. Gemini accepts `GOOGLE_API_KEY` or `GEMINI_API_KEY`.
-Use `OPENAI_API_KEY` for the official OpenAI service.
-
-For an OpenAI-compatible service, set `OPENAI_BASE_URL` and
-`OPENAI_COMPATIBLE_API_KEY`. To offer multiple destinations, define
-`ETA_OPENAI_ENDPOINTS` as a JSON object and supply each endpoint's key in
-the named environment variable. The browser selects a server-defined ID.
-
-```bash
-export ETA_OPENAI_ENDPOINTS='{"studio":{"url":"https://tts.example.org/v1","key_env":"STUDIO_TTS_KEY"}}'
-```
-
-For Piper, set `PIPER_HOST` and optionally `PIPER_PORT` for a Wyoming server.
-For Local mode, leave `PIPER_HOST` unset, set `PIPER_PATH` to the executable
-and point `PIPER_MODEL_DIR` at the installed `.onnx` models and their
-`.onnx.json` files.
-
-To let a trusted WebUI server manage Piper containers, leave both
-`PIPER_HOST` and `PIPER_PATH` unset, set `ETA_ALLOW_PIPER_DOCKER=1` and set
-`PIPER_DOCKER_IMAGE` to an image pinned by its SHA-256 digest. This requires
-Docker daemon access. For a server without that access, run Piper separately
-and set `PIPER_HOST`.
-
-## Usage
-
-To convert an EPUB ebook to an audiobook, run the following command, specifying the TTS provider of your choice with the `--tts` option:
-
-```bash
-epub-to-audiobook <input_file> <output_folder> [options]
-epub-to-audiobook <input_file> [output_folder] --preview [--json]
-```
-
-Run `epub-to-audiobook --help` for all options. The default provider is Azure. To try a single chapter with Edge, which sends text to an online service without an API key, run:
+Find a chapter you want to hear. The next command converts chapter 1
+using the online Edge service. Change both numbers to try another chapter.
 
 ```sh
-epub-to-audiobook book.epub output_folder --tts edge --chapter_start 1 --chapter_end 1
+epub-to-audiobook book.epub my-book --tts edge --chapter_start 1 --chapter_end 1
 ```
 
-Add `--output_m4b` to create a single `.m4b` audiobook with chapter markers and book metadata. JPEG and PNG covers are embedded unchanged. For WebP and GIF covers, the first frame is converted to JPEG. Use `--m4b_bitrate 96k` to change the default AAC bitrate of 64 kbps. Packaging requires `ffmpeg` and `ffprobe` on your `PATH` and temporary disk space for the decoded audio.
+Listen to the MP3 in `my-book`. If you like the voice, finish the book
+and package it as an M4B. Keep the same folder and settings so the
+converter can reuse the first chapter.
 
-## Preview Mode
-
-Use `--preview` to see chapter titles, character counts and the selected provider’s
-cost estimate. All five providers work without API keys, a Piper executable or
-a Docker daemon. You can omit the output folder unless you also use `--output_text`.
-
-```bash
-epub-to-audiobook examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub --preview
-epub-to-audiobook book.epub --tts gemini --chapter_start 2 --preview --json
-epub-to-audiobook book.epub output_folder --preview --output_text
+```sh
+epub-to-audiobook book.epub my-book --tts edge --skip_existing --output_m4b
 ```
 
-`--json` requires `--preview`. It writes one JSON object to stdout and sends logs
-to stderr without creating a log file. The object includes book metadata, the
-selected chapter range, per-chapter counts, total characters and a cost estimate
-(`free`, `estimated` or `unknown`). An unknown cost has a null amount.
+The chapter files remain alongside the M4B. Keep `.eta_manifest.json`
+with them for future runs. Use a separate folder for each book or voice.
 
-Use `--footnote_mode inline` to read notes at their citations or `--footnote_mode remove` to omit them. For academic texts, try `--remove_urls`, `--remove_reference_numbers` and `--remove_endnotes` with `--preview --output_text` before synthesis. With the `zh` extra, use `--zh_convert t2s` for simplified Chinese or `--zh_convert s2t` for traditional Chinese.
+## Choose a text-to-speech provider
 
-## Chapter titles and filenames
+The CLI defaults to Azure. Use `--tts` to choose a provider explicitly.
+For online services, check the provider’s terms and pricing before
+sending book text. An unknown estimate can still mean a charge.
 
-In `auto` mode, a unique table of contents label takes priority over a heading, a distinct document title, and the opening text, in that order. Chapter order follows the EPUB spine. Display titles appear in previews, audio tags and M4B chapter lists. Default chapter filenames combine a zero-padded chapter number with the sanitized display title, for example `0001_Chapter_1_Adventurers.mp3`.
-
-Use `--filename_template` to name both audio and text files. The program adds the extension. Include `{idx}` for a chapter number, optionally padded to a width of 1–12 digits. The other fields are `{title}`, `{book_title}` and `{author}`.
-
-```bash
-epub-to-audiobook book.epub output_folder --filename_template '{idx:03d} - {title}'
-```
-
-Template literals cannot contain path separators, `..` or control characters. The program sanitizes field values before substitution and rejects Windows device names. Names must be unique across the whole book, even for a partial conversion. When resuming, only matching filenames are eligible for reuse.
-
-HTML headings, blocks and line breaks create pauses independently of `--newline_mode`, which controls source newlines within a block. Azure and Edge use the configured pause duration. OpenAI and Piper use paragraph breaks and sentence punctuation, so timing depends on the voice.
-
-### Resuming and publishing a book
-
-Each conversion atomically updates `.eta_manifest.json` in the output directory. Keep it with the audio. With `--skip_existing`, the converter checks the EPUB, synthesis settings, chapter text, filenames and audio hashes before estimating the remaining cost. Missing or damaged chapters are regenerated. Changing only `--m4b_bitrate` repackages the selected audio. Reused chapters keep their original tags. Omit the flag to regenerate them.
-
-Use a new directory for a different book. A changed voice or model, invalid manifest or unknown schema stops a resume before output is written. In older directories without a manifest, matching playable files can be skipped once with a warning. These chapters remain unverified. Regenerate them without `--skip_existing` before publishing.
-
-**After v0.12.1** — The first resume of an older book can take longer because FFmpeg decodes the audio through the end of each chapter. Once the updated manifest records the check, unchanged chapters can be reused by hash.
-
-`status: succeeded` means the selection succeeded. Wait for **`book_ready: true`** before importing a whole book. This requires verified audio for every nonempty chapter and, when requested, a committed full-book M4B. A subset M4B has a chapter range and selection hash in its name. Full books keep the original name. A stale `running` manifest after an interruption can be resumed with `--skip_existing`.
-
-Audiobookshelf can discover files while conversion is running. Generate outside its watched folders on the same filesystem. After checking readiness, rename a new directory into an unused library path or have an importer publish only the final M4B. Avoid importing both chapters and a whole-book copy. Cross-volume moves and replacement of nonempty directories do not guarantee atomic publication.
-
-## Search & Replace
-
-Use a search-and-replace file to expand abbreviations or guide pronunciation. Save it as UTF-8 with one Python regex pattern and replacement per line, separated by `==`. Lines beginning with `#` are comments. Rules run in file order within each paragraph. A pattern such as `\s+` cannot remove the pause between paragraphs. The [example rules](./examples/search_and_replace.example.txt) show how to escape punctuation, reuse capture groups, and delete matches.
-
-```bash
-epub-to-audiobook examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub output_folder --search_and_replace_file examples/search_and_replace.example.txt
-```
-
-**Example**:
-
-```bash
-epub-to-audiobook examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub output_folder --preview
-```
-
-## Using with Docker
-
-This tool is available as a Docker image, making it easy to run without needing to manage Python dependencies.
-
-First, make sure you have Docker installed on your system.
-
-You can pull the Docker image from the GitHub Container Registry:
-
-```bash
-docker pull ghcr.io/p0n1/epub_to_audiobook:latest
-```
-
-Then, you can run the tool with the following command:
-
-```bash
-docker run -i -t --rm -v ./:/app -e MS_TTS_KEY=$MS_TTS_KEY -e MS_TTS_REGION=$MS_TTS_REGION ghcr.io/p0n1/epub_to_audiobook your_book.epub audiobook_output --tts azure
-```
-
-For OpenAI, you can run:
-
-```bash
-docker run -i -t --rm -v ./:/app -e OPENAI_API_KEY=$OPENAI_API_KEY ghcr.io/p0n1/epub_to_audiobook your_book.epub audiobook_output --tts openai
-```
-
-Replace `$MS_TTS_KEY` and `$MS_TTS_REGION` with your Azure Text-to-Speech API credentials. Replace `$OPENAI_API_KEY` with your OpenAI API key. Replace `your_book.epub` with the name of the input EPUB file, and `audiobook_output` with the name of the directory where you want to save the output files.
-
-The `-v ./:/app` option mounts the current directory (`.`) to the `/app` directory in the Docker container. This allows the tool to read the input file and write the output files to your local file system.
-
-The image runs as `appuser` (UID:GID `1000:1000`). For a NAS, match the account that owns the bind mount, e.g. `docker run --user 99:100 ...` on Unraid or Compose `user: "99:100"`. Before starting, create writable directories for the output, `/app/logs`, HOME, model cache and temporary files on the host. Bind mounts hide the image's directory permissions. Give the selected account permission to create and replace files there. The entrypoint falls back to a private temporary home when necessary. For persistent caches set `HOME=/app/home`, `PIPER_MODEL_DIR=/app/models` and `TMPDIR=/app/tmp` with writable mounts. Prefer an external Wyoming server via `PIPER_HOST` and `PIPER_PORT` to exposing the Docker socket.
-
-The `-i` and `-t` options are required to enable interactive mode and allocate a pseudo-TTY.
-
-**You can also check the [this example config file](./docker-compose.example.yml) for docker compose usage.**
-
-## How to Get Your Azure Cognitive Service Key?
-
-- Azure subscription - [Create one for free](https://azure.microsoft.com/free/cognitive-services)
-- [Create a Speech resource](https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices) in the Azure portal.
-- Get the Speech resource key and region. After your Speech resource is deployed, select **Go to resource** to view and manage keys. For more information about Cognitive Services resources, see [Get the keys for your resource](https://learn.microsoft.com/en-us/azure/cognitive-services/cognitive-services-apis-create-account#get-the-keys-for-your-resource).
-
-*Source: <https://learn.microsoft.com/en-us/azure/cognitive-services/speech-service/get-started-text-to-speech#prerequisites>*
-
-## How to Get Your OpenAI API Key?
-
-Check https://platform.openai.com/docs/quickstart/account-setup. Make sure you check the [price](https://openai.com/pricing) details before use.
-
-## ✨ About Edge TTS
-
-Edge TTS and Azure TTS are almost same, the difference is that Edge TTS don't require API Key because it's based on Edge read aloud functionality, and parameters are restricted a bit, like [custom ssml](https://github.com/rany2/edge-tts#custom-ssml).
-
-Check https://gist.github.com/BettyJJ/17cbaa1de96235a7f5773b8690a20462 for supported voices.
-
-**If you want to try this project quickly, Edge TTS is highly recommended.**
-
-## Customization of Voice and Language
-
-You can customize the voice and language used for the Text-to-Speech conversion by passing the `--voice_name` and `--language` options when running the script.
-
-Microsoft Azure offers a range of voices and languages for the Text-to-Speech service. For a list of available options, consult the [Microsoft Azure Text-to-Speech documentation](https://learn.microsoft.com/en-us/azure/cognitive-services/speech-service/language-support?tabs=tts#text-to-speech).
-
-You can also listen to samples of the available voices in the [Azure TTS Voice Gallery](https://aka.ms/speechstudio/voicegallery) to help you choose the best voice for your audiobook.
-
-For example, if you want to use a British English female voice for the conversion, you can use the following command:
-
-```bash
-epub-to-audiobook <input_file> <output_folder> --voice_name en-GB-LibbyNeural --language en-GB
-```
-
-For OpenAI TTS, you can specify the model, voice, and format options using `--model_name`, `--voice_name`, and `--output_format`, respectively.
-
-## More examples
-
-Here are some examples that demonstrate various option combinations:
-
-### Examples Using Azure TTS
-
-1. **Basic conversion using Azure with default settings**  
-   This command will convert an EPUB file to an audiobook using Azure's default TTS settings.
-
-   ```sh
-   epub-to-audiobook "path/to/book.epub" "path/to/output/folder" --tts azure
-   ```
-
-2. **Azure conversion with custom language, voice and logging level**  
-   Converts an EPUB file to an audiobook with a specified voice and a custom log level for debugging purposes.
-
-   ```sh
-   epub-to-audiobook "path/to/book.epub" "path/to/output/folder" --tts azure --language zh-CN --voice_name "zh-CN-YunyeNeural" --log DEBUG
-   ```
-
-3. **Azure conversion with chapter range and break duration**  
-   Converts a specified range of chapters from an EPUB file to an audiobook with custom break duration between paragraphs.
-
-   ```sh
-   epub-to-audiobook "path/to/book.epub" "path/to/output/folder" --tts azure --chapter_start 5 --chapter_end 10 --break_duration "1500"
-   ```
-
-### Examples Using OpenAI TTS
-
-1. **Basic conversion using OpenAI with default settings**  
-   This command will convert an EPUB file to an audiobook using OpenAI's default TTS settings.
-
-   ```sh
-   epub-to-audiobook "path/to/book.epub" "path/to/output/folder" --tts openai
-   ```
-
-2. **OpenAI conversion with HD model and specific voice**  
-   Converts an EPUB file to an audiobook using the high-definition OpenAI model and a specific voice choice.
-
-   ```sh
-   epub-to-audiobook "path/to/book.epub" "path/to/output/folder" --tts openai --model_name "tts-1-hd" --voice_name "fable"
-   ```
-
-3. **OpenAI conversion with preview and text output**  
-   Enables preview mode and text output, which will display the chapter index and titles instead of converting them and will also export the text.
-
-   ```sh
-   epub-to-audiobook "path/to/book.epub" "path/to/output/folder" --tts openai --preview --output_text
-   ```
-
-## OpenAI-compatible servers
-
-Use `--tts openai` for each deployment. The API root comes from `--openai_base_url`, then `OPENAI_BASE_URL`, then the preset, then the official OpenAI API. Include any path prefix such as `/v1`. The Web UI uses only the server environment for the destination.
-
-| Preset | Default API root on the host | Model and voice |
+| Choose | CLI option | What you need |
 | --- | --- | --- |
-| `kokoro` | `http://localhost:8880/v1` | `tts-1` and `af_bella` |
-| `localai` | `http://localhost:8080/v1` | Supply both deployment names |
-| `chatterbox` | `http://localhost:8004/v1` | Supply both deployment names |
+| Edge for a quick online trial | `--tts edge` | Internet access, no API key |
+| Piper for local narration | `--tts piper` | Piper executable and voice files, or a Wyoming server |
+| Azure for Microsoft Speech voices | `--tts azure` | `MS_TTS_KEY` and `MS_TTS_REGION` |
+| OpenAI for hosted speech | `--tts openai` | `OPENAI_API_KEY` |
+| Gemini for prompted delivery | `--tts gemini` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` |
+| Kokoro, LocalAI or Chatterbox | `--tts openai` | A running compatible server and its preset |
+
+For the CLI, set credentials in your shell environment. In the WebUI,
+use **Settings** for Azure, Gemini or official OpenAI credentials.
+See the [provider guide](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/providers.md)
+for compatible endpoint keys, offline setup, voices and speaking styles.
+
+Listen to examples from [Azure](https://audio.com/paudi/audio/0008-chapter-vii-agricultural-experience),
+[OpenAI](https://audio.com/paudi/audio/openai-0008-chapter-vii-agricultural-experience-i-had-now-been-in),
+[Piper](https://rhasspy.github.io/piper-samples/) and
+[Kokoro](https://huggingface.co/spaces/hexgrad/Kokoro-TTS).
+
+## Prepare a book for listening
+
+- **Check the narration text.** Export chapters with `--preview --output_text`
+  and an output folder. Read footnotes inline, omit references and URLs,
+  or apply pronunciation rules before paying for synthesis.
+- **Organize chapters.** Keep the EPUB reading order, choose how to extract
+  titles and customize filenames with `--filename_template`.
+- **Resume interrupted work.** Use `--skip_existing` to verify existing
+  audio and regenerate missing or damaged chapters.
+- **Import into [Audiobookshelf](https://github.com/advplyr/audiobookshelf).**
+  Wait for `book_ready: true` in the manifest, then import either the chapter
+  tracks or the complete M4B to avoid duplicate playback.
+
+## AI agents and scripts
+
+In a source checkout, use uv to install the locked dependencies.
+Omit `--extra ui` for a CLI-only environment.
+The included sample book makes a useful first check.
 
 ```sh
-epub-to-audiobook --tts openai --openai_preset kokoro --list_voices
-epub-to-audiobook book.epub output --tts openai --openai_preset localai --model_name my-model --voice_name my-voice
-epub-to-audiobook book.epub output --tts openai --openai_base_url https://speech.example.org/api/v1 --model_name my-model --voice_name my-voice
+uv sync --locked --extra ui
+uv run --no-sync epub-to-audiobook examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub --tts edge --preview --json
 ```
 
-Voice discovery queries `/audio/voices` under the API root. If the server lacks this route, the CLI warns and prints suggestions. You can always supply `--voice_name`. Local presets omit style instructions. Inside the example Compose network, use `http://kokoro:8880/v1` to reach the Kokoro service.
-
-Set `OPENAI_COMPATIBLE_API_KEY` to a key intended for the selected compatible server. Local presets on loopback or the matching Compose service name use `not-needed` when this variable is unset. For another keyless deployment, explicitly set the compatible key to a dummy value. Credentials in URLs are rejected and redirects are disabled.
-
-**Migration warning** — Existing setups with only `OPENAI_BASE_URL` and `OPENAI_API_KEY` still send that key to the configured server for synthesis. Move the server key to `OPENAI_COMPATIBLE_API_KEY` before using a real OpenAI key in the same environment. Any CLI URL override, a compatible preset, and voice discovery never inherit the official key. Omit the override and preset to use `OPENAI_API_KEY` with the official API.
-
-Only recognized local presets count as free among compatible servers. Other compatible endpoints and unpriced models show unknown cost. The CLI requests confirmation for estimated and unknown costs unless you use `--preview` or `--no_prompt`.
-
-## Gemini TTS
-
-Set `GOOGLE_API_KEY` (preferred) or `GEMINI_API_KEY`. The default model is `gemini-3.8-flash-tts` and the default voice is `Kore`.
+With the installed wheel, run `epub-to-audiobook` directly.
+For a cost estimate, preview the intended provider, model and range.
 
 ```sh
-epub-to-audiobook --tts gemini --list_voices
-epub-to-audiobook book.epub output --tts gemini --voice_name Kore --instructions "Read slowly and calmly."
+epub-to-audiobook book.epub --tts azure --chapter_start 2 --chapter_end 4 --preview --json
 ```
 
-Use `--model_name` to select a different compatible model and `--language` to guide text splitting. Style instructions are sent separately from the text. FFmpeg encodes each chapter once to MP3 by default. Other formats are WAV, FLAC, Opus, Ogg, AAC and M4A. Audio token usage determines cost. Retrying a timed-out request may incur another charge.
+Check the exit code before parsing stdout. A successful preview writes
+one JSON object. Diagnostics go to stderr.
 
-## Trusted CLI plugins
+- Read `chapters` for each chapter’s `idx`, `title` and `char_count`.
+- Check `selected_chapters`, `total_chars` and `cost_estimate.kind`
+  (`free`, `estimated` or `unknown`). An unknown amount is `null`.
+- Confirm the destination and any spending with the user before synthesis.
+  Use `--no_prompt` only for an approved unattended run.
 
-Third-party providers are disabled by default. Installed packages can expose a `ProviderSpec` or a zero-argument function returning one in the `epub_to_audiobook.tts_providers` entry point group. Import `ProviderSpec` and `ProviderCapabilities` from `audiobook_generator.tts_providers.registry`. The spec ID must match the entry point name, and its factory receives a `GeneralConfig`.
+## Documentation
 
-Allow only trusted packages because selection executes their code in the CLI process. For example, set `ETA_ALLOWED_PLUGINS=my-distribution:myvoice` and select `--tts myvoice`. Comma-separated entries and unqualified entry point names are accepted. Duplicate matches fail on selection. Built-in IDs are reserved. The Web UI cannot select plugins.
+| Guide | Topics |
+| --- | --- |
+| [Installation](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/installation.md) | Windows, source builds, uv extras and upgrades |
+| [CLI](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/cli.md) | Text cleanup, filenames, M4B, recovery and library imports |
+| [WebUI](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/webui.md) | Jobs, credentials, storage and self-hosting |
+| [Providers](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/providers.md) | Voice selection, model options, endpoints and plugins |
+| [Docker](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/docker.md) | Compose, NAS permissions and Kokoro |
+| [Troubleshooting](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/troubleshooting.md) | Installation, audio and conversion failures |
+| [Development](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/development.md) | Project layout, tests and frontend builds |
 
-### Examples Using Edge TTS
+Join the [Discord community](https://discord.com/invite/pgp2G8zhS7) for help
+or report a reproducible problem on [GitHub](https://github.com/p0n1/epub_to_audiobook/issues).
 
-1. **Basic conversion using Edge with default settings**  
-   This command will convert an EPUB file to an audiobook using Edge's default TTS settings.
+Thanks to [epub_to_audiobook_Chinese](https://github.com/Tspm1eca/epub_to_audiobook_Chinese)
+for inspiring the footnote, URL removal and Chinese conversion features.
 
-   ```sh
-   epub-to-audiobook "path/to/book.epub" "path/to/output/folder" --tts edge
-   ```
-
-2. **Edge conversion with custom language, voice and logging level**
-   Converts an EPUB file to an audiobook with a specified voice and a custom log level for debugging purposes.
-
-   ```sh
-   epub-to-audiobook "path/to/book.epub" "path/to/output/folder" --tts edge --language zh-CN --voice_name "zh-CN-YunxiNeural" --log DEBUG
-   ```
-
-3. **Edge conversion with chapter range and break duration**
-   Converts a specified range of chapters from an EPUB file to an audiobook with custom break duration between paragraphs.
-
-   ```sh
-   epub-to-audiobook "path/to/book.epub" "path/to/output/folder" --tts edge --chapter_start 5 --chapter_end 10 --break_duration "1500"
-   ```
-
-### Examples Using Piper TTS
-
-Install Piper using the [Piper documentation](https://github.com/OHF-Voice/piper1-gpl). Pass the executable path with `--piper_path` and the voice ID with `--model_name`. The converter downloads the ONNX model and its config into `espeak-ng-data/voices` next to the executable if they are missing.
-
-```bash
-epub-to-audiobook "path/to/book.epub" "path/to/output/folder" --tts piper --model_name en_US-libritts_r-medium --piper_path /path/to/piper
-```
-
-For a multi-speaker Piper model, select the speaker ID with `--piper_speaker`.
-
-```sh
-epub-to-audiobook "path/to/book.epub" "path/to/output/folder" --tts piper --model_name en_US-libritts_r-medium --piper_path /path/to/piper --piper_speaker 256
-```
-
-You can also specify speed (piper_length_scale) and pause duration (piper_sentence_silence).
-
-```sh
-epub-to-audiobook "path/to/book.epub" "path/to/output/folder" --tts piper --model_name en_US-libritts_r-medium --piper_path /path/to/piper --piper_speaker 256 --piper_length_scale 1.5 --piper_sentence_silence 0.5
-```
-
-Piper defaults to `mp3`. Use `--output_format` to select another supported format such as `wav` or `opus`.
-
-```sh
-epub-to-audiobook "path/to/book.epub" "path/to/output/folder" --tts piper --model_name en_US-libritts_r-medium --piper_path /path/to/piper --piper_speaker 256 --piper_length_scale 1.5 --piper_sentence_silence 0.5 --output_format opus
-```
-
-To run Piper through Docker from the CLI, pass an empty `--piper_path` and run the converter on a host with access to Docker.
-
-```bash
-epub-to-audiobook "path/to/book.epub" "path/to/output/folder" --tts piper --model_name en_US-libritts_r-medium --piper_path ""
-```
-
-**After v0.12.1** — The default LinuxServer image accepts `--piper_speaker`, `--piper_length_scale`, `--piper_noise_scale` and `--piper_noise_w_scale`. For `--piper_sentence_silence`, use a local Piper executable. If a previous conversion used speed or noise overrides that the image ignored, regenerate the book in a fresh directory to keep the voice consistent.
-
-The [Web UI server configuration](#configure-providers-on-the-server) determines which Piper deployment is available.
-
-### Examples using Kokoro TTS
-
-The documented usage of Kokoro TTS with this script uses a docker image with endpoints that are OpenAI compatible. However, since it's a "self-hosted" service, you won't need to get an actual key. See the [Docker installation guide](https://docs.docker.com/get-started/get-docker/) to set up Docker on your machine.
-
-To run, in one terminal tab, run either
-
-```bash
-docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu
-```
-
-Or if you have a GPU that can help with processing, run
-
-```bash
-docker run --gpus all -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-gpu
-```
-
-Then in another tab, run
-
-```bash
-epub-to-audiobook path/to/book.epub output-dir --tts openai --openai_preset kokoro --voice_name "af_bella(3)+af_alloy(1)"
-```
-
-Alternatively, you can do the entire set up through docker compose using the [docker compose file set up for kokoro](./docker-compose.kokoro-example.yml).
-
-From the repository root, set `PATH_TO_EPUB_FILE` to the host EPUB path and start Compose.
-
-```bash
-PATH_TO_EPUB_FILE=./Your_epub_file.epub docker compose -f docker-compose.kokoro-example.yml up --build
-```
-
-The converter reads the mounted book at `/epub_src/book.epub`. By default it writes to `/app/audiobook_output` in the container, which is `./audiobook_output` on the host. Set `OUTPUT_DIR` to a path relative to `/app` to save to another directory under the project mount.
-
-Kokoro chooses the synthesis language from the voice prefix. For example, `af_bella` uses American English, `bf_emma` uses British English, and `zf_xiaobei` uses Mandarin Chinese. Set `VOICE_NAME` in Compose or pass `--voice_name` on the CLI. See the [Kokoro voice list](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md).
-
-For more information on the image used for kokoro tts, visit this [repo](https://github.com/remsky/Kokoro-FastAPI).
-
-## Troubleshooting
-
-### FileNotFoundError: [Errno 2] No such file or directory: 'ffmpeg'
-
-Make sure ffmpeg binary is accessible from your path. If you are on a mac and use homebrew, you can do `brew install ffmpeg`, On Ubuntu you can do `sudo apt install ffmpeg`
-
-### Piper TTS
-
-For installation and platform requirements, see the [Piper TTS project](https://github.com/OHF-Voice/piper1-gpl).
-
-Also check [this](https://github.com/p0n1/epub_to_audiobook/issues/85) if you're having trouble with Piper TTS.
-
-## Related Projects
-
-- [Epub to Audiobook (M4B)](https://github.com/duplaja/epub-to-audiobook-hf): Epub to MB4 Audiobook, with StyleTTS2 via HuggingFace Spaces API.
-- [Storyteller](https://storyteller-platform.gitlab.io/storyteller/): A self-hosted platform for automatically syncing ebooks and audiobooks.
-- [epub_to_audiobook_Chinese](https://github.com/Tspm1eca/epub_to_audiobook_Chinese): A Chinese-focused fork of this project by [@Tspm1eca](https://github.com/Tspm1eca) that inspired our HTML DOM footnote handling (`--footnote_mode`), URL removal (`--remove_urls`), and optional OpenCC Chinese conversion (`--zh_convert`).
-
-## License
-
-This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
+Released under the [MIT License](https://github.com/p0n1/epub_to_audiobook/blob/main/LICENSE).

@@ -1,0 +1,70 @@
+# Development
+
+Start with the [source prerequisites](installation.md#run-from-source).
+Run these commands from the repository root.
+
+```sh
+uv sync --locked --extra ui --extra dev
+npm --prefix frontend ci
+```
+
+Activate the project environment with `source .venv/bin/activate` in a
+POSIX shell or `.\.venv\Scripts\Activate.ps1` in PowerShell. Add
+`--extra zh` when syncing to exercise OpenCC conversion.
+
+## Where to make changes
+
+| Path | Responsibility |
+| --- | --- |
+| `audiobook_generator/cli.py` | Command parsing and CLI entry point |
+| `audiobook_generator/book_parsers/` | EPUB reading order, text and titles |
+| `audiobook_generator/core/` | Conversion, validation, packaging and manifests |
+| `audiobook_generator/tts_providers/` | Provider registry and speech adapters |
+| `audiobook_generator/config/` and `utils/` | Configuration and shared helpers |
+| `audiobook_generator/ui/` and `server/` | Launcher, FastAPI, storage and jobs |
+| `frontend/src/` | React UI and component tests |
+| `tests/` | Python tests |
+
+Edit the React source and rebuild to refresh
+`audiobook_generator/server/static/`. Declare Python dependencies in
+`pyproject.toml` and keep `uv.lock` as the sole Python lockfile.
+
+## Verify a change
+
+Reproduce a bug with a failing test before fixing it. Use fake providers
+that return decodable audio, such as WAV data generated with Python’s
+`wave` module. Keep tests independent of external TTS accounts.
+
+For Python checks in a sandbox without localhost sockets, run
+
+```sh
+python -m pytest -q --ignore=tests/audiobook_generator/server/test_live.py
+ruff check audiobook_generator tests main.py main_ui.py
+```
+
+Test and build the frontend before running integration tests.
+
+```sh
+npm --prefix frontend test
+npm --prefix frontend run build
+```
+
+With localhost sockets available and Playwright Chromium installed,
+run the browser smoke test and full Python suite. These examples use a
+POSIX shell and require the built frontend for integration checks.
+
+```sh
+PYTHON=$(command -v python) npm --prefix frontend run test:e2e
+ETA_REQUIRE_BUILT_SPA=1 python -m unittest discover -v -s tests -p "*test*.py" -t .
+```
+
+For conversion changes, verify that failed writes preserve existing audio,
+older manifests remain readable and retries reuse verified chapters.
+Stage writes on the destination filesystem and validate audio before
+atomic replacement. Keep credentials out of responses and diagnostics.
+
+## Further reading
+
+- [Trusted CLI provider plugins](providers.md#trusted-cli-plugins)
+- [Release maintenance](releasing.md)
+- [Repository instructions](../AGENTS.md)
