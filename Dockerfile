@@ -6,13 +6,13 @@ COPY frontend/index.html frontend/tsconfig.json frontend/vite.config.ts ./
 COPY frontend/src/ ./src/
 RUN npm run build
 
-FROM python:3.11-slim-trixie AS deps
+FROM python:3.15-slim-trixie AS deps
 COPY --from=ghcr.io/astral-sh/uv:0.9.21 /uv /usr/local/bin/uv
 WORKDIR /deps
 COPY pyproject.toml uv.lock ./
 RUN uv export --locked --extra ui --no-dev --no-emit-project -o /tmp/requirements.txt
 
-FROM python:3.11-slim-trixie
+FROM python:3.15-slim-trixie
 ENV PYTHONUNBUFFERED=1
 
 # Keep application sources separate from user files mounted at /app.
