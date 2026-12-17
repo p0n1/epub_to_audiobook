@@ -23,23 +23,25 @@ export function Chapters({
 
   const all = chapters.map((c) => c.idx);
   const chosen = new Set(selected);
-  function apply() {
+  function parseRange(value: string) {
     const valid = new Set(all),
       next = new Set<number>();
-    for (const part of range.split(",")) {
+    for (const part of value.split(",")) {
       const match = part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
-      if (!match) return edit(range, true);
+      if (!match) return null;
       const start = Number(match[1]),
         end = Number(match[2] ?? start);
       if (start > end || !valid.has(start) || !valid.has(end))
-        return edit(range, true);
+        return null;
       for (let i = start; i <= end; i++) if (valid.has(i)) next.add(i);
     }
 
-    set(
-      [...next].sort((a, b) => a - b),
-      range,
-    );
+    return [...next].sort((a, b) => a - b);
+  }
+  function apply() {
+    const indices = parseRange(range);
+    if (indices) set(indices, range);
+    else edit(range, true);
   }
   return (
     <section className="panel stack">
@@ -73,7 +75,15 @@ export function Chapters({
           aria-label={t("Chapter range", "章节范围")}
           placeholder="1-5, 8"
           value={range}
-          onChange={(e) => edit(e.target.value, error && !!e.target.value)}
+          onChange={(e) => {
+            const value = e.target.value;
+            edit(value, !!value.trim() && !parseRange(value));
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+            e.preventDefault();
+            apply();
+          }}
         />
         <button type="button" onClick={apply}>
           {t("Apply range", "应用范围")}

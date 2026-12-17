@@ -1139,6 +1139,66 @@ it("requires reselection when parsing shifts A/B/C to B/C", async () => {
   });
 });
 
+it("blocks an accepted whole-book quote while a valid range is unapplied", async () => {
+  inspectBook();
+  vi.spyOn(api, "upload").mockResolvedValue(book);
+  const post = vi.spyOn(api, "create").mockResolvedValue(job);
+  render(<App />);
+  fireEvent.change(await screen.findByLabelText(/Drop an EPUB/), {
+    target: { files: [new File(["epub"], "test.epub")] },
+  });
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  const submit = screen.getByText("Create audiobook");
+  expect(submit).toBeEnabled();
+  const range = screen.getByLabelText("Chapter range");
+  fireEvent.change(range, { target: { value: "1-2" } });
+  fireEvent.submit(range.closest("form")!);
+  fireEvent.click(submit);
+  expect(post).not.toHaveBeenCalled();
+  expect(screen.queryByText("Create audiobook")).toBeNull();
+  expect(screen.queryByLabelText(/I accept/)).toBeNull();
+  expect(screen.getByText(/Apply range.*Enter/)).toBeInTheDocument();
+  expect(range).toHaveAttribute("aria-invalid", "false");
+});
+
+it.each(["Apply range", "Enter"])(
+  "quotes and submits only the chapters applied with %s",
+  async (action) => {
+    history.replaceState(null, "", "/books/b");
+    const price = inspectBook();
+    const post = vi.spyOn(api, "create").mockResolvedValue(job);
+    render(<App />);
+    const range = await screen.findByLabelText("Chapter range");
+    fireEvent.change(range, { target: { value: "1-2" } });
+    if (action === "Enter")
+      expect(fireEvent.keyDown(range, { key: "Enter" })).toBe(false);
+    else await click(action);
+    expect(screen.getByLabelText("3")).not.toBeChecked();
+    fireEvent.click(await screen.findByLabelText(/I accept/));
+    expect(price.mock.calls.at(-1)?.[1].chapter_indices).toEqual([1, 2]);
+    await click("Create audiobook");
+    await screen.findByText("← All jobs");
+    expect(post).toHaveBeenCalledOnce();
+    expect(post.mock.calls[0][0]).toMatchObject({ chapter_indices: [1, 2] });
+  },
+);
+
+it("restores confirmation when the draft returns to the applied range", async () => {
+  history.replaceState(null, "", "/books/b");
+  inspectBook();
+  render(<App />);
+  const range = await screen.findByLabelText("Chapter range");
+  fireEvent.change(range, { target: { value: "1-2" } });
+  await click("Apply range");
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  fireEvent.change(range, { target: { value: "3" } });
+  expect(screen.queryByText("Create audiobook")).toBeNull();
+  fireEvent.change(range, { target: { value: " 1-2 " } });
+  expect(await screen.findByLabelText(/I accept/)).not.toBeChecked();
+  fireEvent.click(screen.getByLabelText(/I accept/));
+  expect(screen.getByText("Create audiobook")).toBeEnabled();
+});
+
 it("blocks stale submissions and discards consent after every rejected range", async () => {
   history.replaceState(null, "", "/books/b");
   inspectBook();

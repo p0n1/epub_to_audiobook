@@ -194,6 +194,19 @@ class TestOpenAiTtsProvider(unittest.TestCase):
                 tags.assert_not_called()
 
 
+    def test_legacy_key_warning_omits_url_and_key(self):
+        os.environ.update(OPENAI_BASE_URL="https://secret-canary.example.org/v1",
+                          OPENAI_API_KEY="secret-canary")
+        with self.assertLogs(openai_tts.logger, "WARNING") as logs:
+            openai_tts.resolve_endpoint(GeneralConfig())
+        message = " ".join(logs.output)
+        self.assertNotIn("example.org", message)
+        self.assertIn("OPENAI_COMPATIBLE_API_KEY", message)
+        self.assertNotIn("secret-canary", message)
+        os.environ["OPENAI_COMPATIBLE_API_KEY"] = "other-canary"
+        with self.assertNoLogs(openai_tts.logger, "WARNING"):
+            openai_tts.resolve_endpoint(GeneralConfig())
+
     def test_preset_defaults_and_overrides(self):
         for preset, port in (("kokoro", 8880), ("localai", 8080), ("chatterbox", 8004)):
             config = GeneralConfig(None)

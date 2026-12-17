@@ -1,0 +1,7 @@
+/.github/ @p0n1
+/Dockerfile @p0n1
+/entrypoint.sh @p0n1
+/pyproject.toml @p0n1
+/uv.lock @p0n1
+/frontend/package.json @p0n1
+/frontend/package-lock.json @p0n1

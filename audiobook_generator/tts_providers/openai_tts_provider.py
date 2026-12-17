@@ -60,6 +60,16 @@ class Endpoint:
     discovery_key: str | None = field(repr=False)
 
 
+def is_local_preset(url: httpx.URL, preset: str | None) -> bool:
+    if preset not in PRESETS:
+        return False
+    host = url.raw_host.decode("ascii").removesuffix(".")
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return host in ("localhost", preset)
+
+
 def resolve_endpoint(config: GeneralConfig) -> Endpoint:
     if resolved := getattr(config, "_openai_endpoint", None):
         return resolved
@@ -79,11 +89,7 @@ def resolve_endpoint(config: GeneralConfig) -> Endpoint:
         raise ValueError("Expected an HTTP(S) OpenAI base URL without query or fragment")
     host = url.raw_host.decode("ascii").removesuffix(".")
     official = url.scheme == "https" and host == "api.openai.com" and url.port in (None, 443)
-    try:
-        local = ip_address(host).is_loopback
-    except ValueError:
-        local = host in ("localhost", config.openai_preset)
-    local_preset = bool(preset and local)
+    local_preset = is_local_preset(url, config.openai_preset)
     compatible = os.getenv("OPENAI_COMPATIBLE_API_KEY") or None
     if official and override is None and not preset:
         key = os.getenv("OPENAI_API_KEY")
@@ -94,6 +100,11 @@ def resolve_endpoint(config: GeneralConfig) -> Endpoint:
     elif override is None and env_url and not preset:
         # Keep the pre-preset environment pair for synthesis only.
         key = os.getenv("OPENAI_API_KEY")
+        if key:
+            logger.warning(
+                "Legacy OPENAI_BASE_URL inherits OPENAI_API_KEY for non-official "
+                "OpenAI-compatible requests. Set OPENAI_COMPATIBLE_API_KEY instead."
+            )
     else:
         key = None
     return Endpoint(str(url).rstrip("/"), official, local_preset, key, compatible)

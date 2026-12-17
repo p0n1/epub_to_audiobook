@@ -18,7 +18,7 @@ class TestAzureTtsProvider(unittest.TestCase):
     @patch.dict("os.environ", {}, clear=True)
     def test_missing_env_var_keys(self):
         config = get_azure_config()
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, r"docs/providers\.md#azure"):
             get_tts_provider(config)
 
     @patch.dict('os.environ', {'MS_TTS_KEY': 'fake_key', 'MS_TTS_REGION': 'fake_region'})

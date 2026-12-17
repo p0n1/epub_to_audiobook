@@ -1,9 +1,9 @@
 services:
   kokoro:
     image: ghcr.io/remsky/kokoro-fastapi-cpu
-    #image: ghcr.io/remsky/kokoro-fastapi-gpu # Uncomment this line if you have a GPU and want to use it
+    # See docs/docker.md for GPU setup.
     container_name: kokoro
-    environment: #comment this section out if you are using the GPU image
+    environment:
       # ONNX Optimization Settings for vectorized operations
       - ONNX_NUM_THREADS=8  # Maximize core usage for vectorized ops
       - ONNX_INTER_OP_THREADS=4  # Higher inter-op for parallel matrix operations
@@ -11,24 +11,13 @@ services:
       - ONNX_OPTIMIZATION_LEVEL=all
       - ONNX_MEMORY_PATTERN=true
       - ONNX_ARENA_EXTEND_STRATEGY=kNextPowerOfTwo
-    # environment: #uncomment this section if you are using the GPU image
-    #   - PYTHONPATH=/app:/app/api
-    #   - USE_GPU=true
-    #   - PYTHONUNBUFFERED=1
     ports:
-      - 8880:8880
+      - "127.0.0.1:8880:8880"
     healthcheck:
       test: ['CMD-SHELL', 'curl -f http://localhost:8880/health || exit 1']
       interval: 10s
       timeout: 5s
       retries: 5
-#    deploy: #uncomment this section if you are using the GPU image
-#      resources:
-#        reservations:
-#          devices:
-#            - driver: nvidia
-#              count: all
-#              capabilities: [gpu]
 
   epub_to_audiobook:
     build:
@@ -37,7 +26,6 @@ services:
     container_name: epub_to_audiobook
     environment:
       - OPENAI_BASE_URL=http://kokoro:8880/v1
-      - OPENAI_COMPATIBLE_API_KEY=not-needed
     volumes:
       - ./:/app
       - "${PATH_TO_EPUB_FILE:?Set PATH_TO_EPUB_FILE to a host EPUB file}:/epub_src/book.epub:ro"
@@ -46,9 +34,8 @@ services:
       - "${OUTPUT_DIR:-audiobook_output}"
       - --tts
       - openai
-      - --no_prompt
-      - --model_name
-      - tts-1
+      - --openai_preset
+      - kokoro
       - --voice_name
       - "${VOICE_NAME:-af_bella}"
     depends_on:

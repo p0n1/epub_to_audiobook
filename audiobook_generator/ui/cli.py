@@ -29,6 +29,7 @@ def main():
             raise
         print(
             "Web UI dependencies are not installed.\n"
+            'From PyPI, run uv tool install --reinstall "epub-to-audiobook[ui]"\n'
             "From source, run uv sync --locked --extra ui\n"
             "With a wheel URL from GitHub Releases, run "
             'uv tool install --reinstall "epub-to-audiobook[ui] @ <wheel-url>"\n'

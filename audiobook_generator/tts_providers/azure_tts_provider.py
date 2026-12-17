@@ -13,6 +13,11 @@ from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_io import RAW_FORMATS, merge_audio_segments
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
+from audiobook_generator.tts_providers.microsoft import (
+    DEFAULT_VOICES,
+    language_voices,
+    validate_break_duration,
+)
 from audiobook_generator.utils.pauses import BREAK_MARKER, synthesis_text
 from audiobook_generator.utils.utils import set_audio_tags, split_text
 
@@ -71,11 +76,10 @@ def synthesis_chunks(text, language):
 
 class AzureTTSProvider(BaseTTSProvider):
     def __init__(self, config: GeneralConfig):
-        # TTS provider specific config
-        if config.language == "zh-CN":
-            config.voice_name = config.voice_name or "zh-CN-YunyeNeural"
-        else:
-            config.voice_name = config.voice_name or "en-US-GuyNeural"
+        if not config.voice_name:
+            _, config.voice_name = language_voices(
+                config.language or "en-US", get_azure_supported_voices(), DEFAULT_VOICES["azure"]
+            )
         config.output_format = config.output_format or "audio-24khz-48kbitrate-mono-mp3"
 
         # 16$ per 1 million characters
@@ -94,7 +98,7 @@ class AzureTTSProvider(BaseTTSProvider):
 
         if not subscription_key or not region:
             raise ValueError(
-                "Please set MS_TTS_KEY and MS_TTS_REGION environment variables. Check https://github.com/p0n1/epub_to_audiobook#how-to-get-your-azure-cognitive-service-key."
+                "Please set MS_TTS_KEY and MS_TTS_REGION environment variables. Check https://github.com/p0n1/epub_to_audiobook/blob/main/docs/providers.md#azure."
             )
 
         self.TOKEN_URL = (
@@ -282,6 +286,7 @@ class AzureTTSProvider(BaseTTSProvider):
             raise NotImplementedError(f"Unknown file extension for output format: {self.config.output_format}")
 
     def validate_config(self):
+        self.config.break_duration = validate_break_duration(self.config.break_duration)
         if self.config.output_m4b and self.get_output_file_extension() in RAW_FORMATS:
             raise ValueError("M4B packaging requires a container audio format")
         if self.config.language not in get_azure_supported_languages():

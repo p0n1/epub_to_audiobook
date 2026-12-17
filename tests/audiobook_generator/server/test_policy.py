@@ -155,13 +155,19 @@ class PolicyTests(unittest.TestCase):
                 ServerConfig(openai_endpoints={"local": value})
 
     def test_local_billing_requires_a_local_preset_host(self):
+        from audiobook_generator.config.general_config import GeneralConfig
+        from audiobook_generator.tts_providers.openai_tts_provider import (
+            OpenAITTSProvider,
+        )
+
         for host, local in (
+            ("[fd00::1]", False),
             ("localhost", True),
             ("127.0.0.1", True),
             ("[::1]", True),
-            ("10.2.3.4", True),
-            ("172.31.0.1", True),
-            ("192.168.1.2", True),
+            ("10.2.3.4", False),
+            ("172.31.0.1", False),
+            ("192.168.1.2", False),
             ("kokoro", True),
             ("localai", False),
             ("172.32.0.1", False),
@@ -171,7 +177,13 @@ class PolicyTests(unittest.TestCase):
                 self.config.openai_endpoints["test"] = dict(
                     url=f"http://{host}/v1", preset="kokoro", allow_private=True
                 )
-                self.assertEqual(endpoint(self.config, "test").local_preset, local)
+                web = endpoint(self.config, "test")
+                cli = OpenAITTSProvider(GeneralConfig(
+                    preview=True, openai_base_url=web.url, openai_preset="kokoro"
+                ))
+                self.assertEqual(web.local_preset, local)
+                self.assertEqual(cli.endpoint.local_preset, web.local_preset)
+                self.assertEqual(cli.get_cost_estimate(100).kind, "free" if local else "unknown")
 
     def test_destination_policy(self):
         with ProfileTransport({"url": "https://example.org/v1"}) as transport:

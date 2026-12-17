@@ -27,9 +27,15 @@ or the [supported languages](https://learn.microsoft.com/en-us/azure/ai-services
 epub-to-audiobook book.epub output --tts azure --language en-GB --voice_name en-GB-LibbyNeural --break_duration 1500
 ```
 
-For Azure and Edge, use `--voice_rate=-10%`, `--voice_volume=+10%`
+For Azure and Edge, `--language` selects a voice when you omit `--voice_name`.
+Both default to `en-US-GuyNeural` for `en-US`. For `zh-CN`, Azure defaults to
+`zh-CN-YunyeNeural` and Edge to `zh-CN-YunxiNeural`. For other supported
+locales, both use the first matching voice in their catalog. An explicit
+`--voice_name` takes precedence.
+
+Use `--voice_rate=-10%`, `--voice_volume=+10%`
 and `--voice_pitch=-5Hz` to adjust delivery. Paragraph pauses default to
-1,250 milliseconds. Azure accepts 0 to 5,000 milliseconds.
+1,250 milliseconds. Both providers accept 0 to 5,000 milliseconds.
 
 ## Official OpenAI
 
@@ -58,13 +64,13 @@ epub-to-audiobook book.epub output --tts openai --openai_preset localai --model_
 epub-to-audiobook book.epub output --tts openai --openai_base_url https://speech.example.org/api/v1 --model_name my-model --voice_name my-voice
 ```
 
-Voice discovery queries `/audio/voices` under the API root. If the server lacks this route, the CLI warns and prints suggestions. You can always supply `--voice_name`. Local presets omit style instructions. Inside the example Compose network, use `http://kokoro:8880/v1` to reach the Kokoro service.
+Voice discovery queries `/audio/voices` under the API root. If the server lacks this route, the CLI warns and prints suggestions. You can always supply `--voice_name`. Local presets reject `--instructions` unless the model supports it (`gpt-4o-mini-tts`). Inside the example Compose network, use `http://kokoro:8880/v1` to reach the Kokoro service.
 
 Set `OPENAI_COMPATIBLE_API_KEY` to a key intended for the selected compatible server. Local presets on loopback or the matching Compose service name use `not-needed` when this variable is unset. For another keyless deployment, explicitly set the compatible key to a dummy value. Credentials in URLs are rejected and redirects are disabled.
 
 **Migration warning** — Existing setups with only `OPENAI_BASE_URL` and `OPENAI_API_KEY` still send that key to the configured server for synthesis. Move the server key to `OPENAI_COMPATIBLE_API_KEY` before using a real OpenAI key in the same environment. Any CLI URL override, a compatible preset, and voice discovery never inherit the official key. Omit the override and preset to use `OPENAI_API_KEY` with the official API.
 
-Only recognized local presets count as free among compatible servers. Other compatible endpoints and unpriced models show unknown cost. The CLI requests confirmation for estimated and unknown costs unless you use `--preview` or `--no_prompt`.
+A compatible preset counts as free only on loopback, `localhost` or its matching service name. Other private IPs have unknown cost even with `allow_private` enabled. Other compatible endpoints and unpriced models show unknown cost. The CLI requests confirmation for estimated and unknown costs unless you use `--preview` or `--no_prompt`.
 
 ## Gemini TTS
 

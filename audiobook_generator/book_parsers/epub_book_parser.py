@@ -104,6 +104,7 @@ def _get_zh_converter(mode: str):
     except ImportError as error:
         raise ImportError(
             "Chinese conversion (--zh_convert) requires opencc-python-reimplemented.\n"
+            'From PyPI, run uv tool install --reinstall "epub-to-audiobook[zh]"\n'
             "From source, run uv sync --locked --extra zh\n"
             "With a wheel URL from GitHub Releases, run "
             'uv tool install --reinstall "epub-to-audiobook[zh] @ <wheel-url>"\n'

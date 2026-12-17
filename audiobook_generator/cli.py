@@ -243,7 +243,7 @@ def handle_args():
         "--break_duration",
         type=int,
         default="1250",
-        help="Break duration in milliseconds for the different paragraphs or sections (default: 1250, means 1.25 s). Valid values range from 0 to 5000 milliseconds for Azure TTS.",
+        help="Pause between paragraphs or sections for Azure and Edge (0–5000 ms, default 1250 ms).",
     )
 
     edge_tts_group = parser.add_argument_group(title="edge specific")

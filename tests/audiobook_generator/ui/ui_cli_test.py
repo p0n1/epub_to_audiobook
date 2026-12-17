@@ -70,7 +70,7 @@ class UiCliTests(unittest.TestCase):
         message = stderr.getvalue()
         self.assertIn("Web UI dependencies", message)
         self.assertIn("uv sync --locked --extra ui", message)
-        self.assertIn("GitHub Releases", message)
+        self.assertLess(message.index('uv tool install --reinstall "epub-to-audiobook[ui]"'), message.index("uv sync"))
         self.assertIn('uv tool install --reinstall "epub-to-audiobook[ui] @ <wheel-url>"', message)
         self.assertIn("--extra zh", message)
         self.assertIn("[ui,zh]", message)

@@ -220,16 +220,16 @@ function Editor({
   }
   const [submitting, setSubmitting] = useState(false);
   const [folder, setFolder] = useState("");
-  const [selection, select] = useState<{
-    id: string;
+  const [manual, select] = useState<{
     indices: number[];
+    range: string;
     table: string | null;
   }>();
   const [draft, setDraft] = useState({ id, range: "", invalid: false });
-  const rangeInvalid = draft.id === id && draft.invalid;
+  const rangeInvalid = draft.invalid;
   function chooseChapters(indices: number[], range = "") {
     if (!id || !table) return;
-    select({ id, indices, table });
+    select({ indices, table, range: range.trim() });
     setDraft({ id, range, invalid: false });
   }
   const options = submitted(provider, values);
@@ -252,10 +252,12 @@ function Editor({
     () => info && JSON.stringify([info.total_chapters, info.chapters]),
     [info],
   );
-  const manual = selection?.id === id ? selection : undefined;
-  // Latch invalidation even if a later inspection restores the original table.
-  if (manual?.table && table && manual.table !== table) {
-    select({ id: manual.id, indices: [], table: null });
+  if (draft.id !== id) {
+    select(undefined);
+    setDraft({ id, range: "", invalid: false });
+  } else if (manual?.table && table && manual.table !== table) {
+    // Latch invalidation even if a later inspection restores the original table.
+    select({ indices: [], range: "", table: null });
     setDraft({ id, range: "", invalid: false });
   }
   const indices = manual?.indices ?? info?.chapters.map((c) => c.idx) ?? [];
@@ -265,7 +267,8 @@ function Editor({
     chapter_indices: indices,
     output: submittedOutput,
   };
-  const canQuote = info && !rangeInvalid && indices.length > 0;
+  const rangeDirty = draft.range.trim() !== (manual?.range ?? "");
+  const canQuote = info && !rangeInvalid && !rangeDirty && indices.length > 0;
   const reuseInspection =
     canQuote &&
     indices.length === info.chapters.length &&
@@ -465,9 +468,13 @@ function Editor({
                 <Chapters
                   chapters={info.chapters}
                   selected={indices}
-                  range={draft.id === id ? draft.range : ""}
+                  range={draft.range}
                   error={rangeInvalid}
-                  edit={(range, invalid) => setDraft({ id, range, invalid })}
+                  edit={(range, invalid) => {
+                    if (!invalid && !range.trim() && manual?.range)
+                      select(undefined);
+                    setDraft({ id, range, invalid });
+                  }}
                   set={chooseChapters}
                 />
               )}
@@ -479,6 +486,13 @@ function Editor({
                       {t(
                         "Fix or clear the invalid chapter range before starting.",
                         "请先修正或清空无效的章节范围。",
+                      )}
+                    </p>
+                  ) : rangeDirty ? (
+                    <p role="status">
+                      {t(
+                        "Click “Apply range” or press Enter to apply the chapter range before continuing.",
+                        "请先点击“应用范围”或按 Enter 键应用章节范围，再继续。",
                       )}
                     </p>
                   ) : manual?.table === null ? (

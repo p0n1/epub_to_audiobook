@@ -51,9 +51,9 @@ docker run --rm -it -v "$PWD:/app" -e MS_TTS_KEY -e MS_TTS_REGION ghcr.io/p0n1/e
 docker run --rm -it -v "$PWD:/app" -e OPENAI_API_KEY ghcr.io/p0n1/epub_to_audiobook:latest book.epub output --tts openai
 ```
 
-The [CLI Compose example](../docker-compose.example.yml) uses `--no_prompt`.
-Review the estimate first and replace credential placeholders with environment
-references before use.
+The [CLI Compose example](../docker-compose.example.yml) uses `--preview` by default.
+Export `MS_TTS_KEY` and `MS_TTS_REGION` before running it. Review the estimate,
+then remove `--preview` to synthesize the audiobook.
 
 ## Permissions and storage
 
@@ -82,7 +82,7 @@ epub-to-audiobook path/to/book.epub output-dir --tts openai --openai_preset koko
 
 Alternatively, use the [Kokoro Compose example](../docker-compose.kokoro-example.yml).
 
-The example publishes port 8880 on all interfaces. For local use, change the mapping to `127.0.0.1:8880:8880`. From the repository root, set `PATH_TO_EPUB_FILE` to the host EPUB path and start Compose.
+The example binds Kokoro to localhost by default (`127.0.0.1:8880:8880`). From the repository root, set `PATH_TO_EPUB_FILE` to the host EPUB path and start Compose.
 
 ```bash
 PATH_TO_EPUB_FILE=./Your_epub_file.epub docker compose -f docker-compose.kokoro-example.yml up --build

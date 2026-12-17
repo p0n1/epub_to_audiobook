@@ -13,6 +13,11 @@ from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core import audio_io
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
+from audiobook_generator.tts_providers.microsoft import (
+    DEFAULT_VOICES,
+    language_voices,
+    validate_break_duration,
+)
 from audiobook_generator.utils.pauses import synthesis_text
 from audiobook_generator.utils.utils import (
     set_audio_tags,
@@ -139,11 +144,13 @@ class CommWithPauses:
 
 class EdgeTTSProvider(BaseTTSProvider):
     def __init__(self, config: GeneralConfig):
-        # TTS provider specific config
-        if config.language == "zh-CN":
-            config.voice_name = config.voice_name or "zh-CN-YunxiNeural"
-        else:
-            config.voice_name = config.voice_name or "en-US-GuyNeural"
+        if not config.voice_name:
+            language = config.language or "en-US"
+            if language not in get_edge_tts_supported_language():
+                raise ValueError(f"EdgeTTS: Unsupported language: {language}")
+            _, config.voice_name = language_voices(
+                language, get_edge_tts_supported_voices(), DEFAULT_VOICES["edge"]
+            )
         config.output_format = config.output_format or "audio-24khz-48kbitrate-mono-mp3"
         config.voice_rate = config.voice_rate or "+0%"
         config.voice_volume = config.voice_volume or "+0%"
@@ -159,6 +166,7 @@ class EdgeTTSProvider(BaseTTSProvider):
         return f"{self.config}"
 
     def validate_config(self):
+        self.config.break_duration = validate_break_duration(self.config.break_duration)
         # no need to send request to edge-tts to get supported voices, just use the hardcoded list.
         supported_voices = get_edge_tts_supported_voices()
         # logger.debug(f"Supported voices: {supported_voices}")
@@ -190,7 +198,7 @@ class EdgeTTSProvider(BaseTTSProvider):
             with chapter.open("wb") as output:
                 for i, (chunk, pause_before) in enumerate(chunks, 1):
                     comm = CommWithPauses(
-                        chunk, self.config.voice_name, marker, int(self.config.break_duration),
+                        chunk, self.config.voice_name, marker, self.config.break_duration,
                         rate=self.config.voice_rate, volume=self.config.voice_volume,
                         pitch=self.config.voice_pitch, proxy=self.config.proxy,
                     )

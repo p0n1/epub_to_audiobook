@@ -12,7 +12,9 @@ Start the server using the [installation instructions](installation.md). The def
 In **Studio**, choose an available provider such as Edge, upload your book and select chapters. Check the text preview after changing parsing options. Review the quote, acknowledge any cost and choose **Create audiobook**. In **Jobs**, open the job to play or download results. Use **Retry** to review the remaining work after a failure.
 
 To select nonconsecutive chapters, enter a range such as `1-5, 8` in
-**Chapter range** and choose **Apply range**. Check the selected count
+**Chapter range**. Clearing the field immediately selects all chapters.
+Other edits stay in draft until you choose **Apply range**,
+which updates the selection and quote. Check the selected count
 before creating the job.
 
 ### Recover a submission or refresh a quote

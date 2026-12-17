@@ -7,6 +7,11 @@ able to download Actions artifacts.
 
 ## Release permissions
 
+GitHub **Immutable Releases** is enabled. Published release tags and assets
+cannot be changed. [CODEOWNERS](../.github/CODEOWNERS) assigns review of
+release, build and dependency files to `@p0n1`. We recommend enabling
+**Require review from Code Owners** in branch protection for `main`.
+
 Only `p0n1` (GitHub user ID `36690236`) may start or rerun these workflows in
 `p0n1/epub_to_audiobook`. Publish also checks the original actor and any
 reported rerun actor and repository on the preparation run.

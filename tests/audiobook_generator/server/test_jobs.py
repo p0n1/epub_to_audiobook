@@ -463,16 +463,18 @@ class JobTests(Base):
 
         self.upload()
         self.config.provider_factory_path = None
-        self.config.openai_endpoints["remote"] = dict(
-            url="https://tts.example.org/v1", preset="kokoro", allow_private=True
-        )
-        self.assertFalse(endpoint(self.config, "remote").local_preset)
-        tts = dict(id="openai", options=dict(endpoint_id="remote"))
-        quote = self.client.post(self.book + "/quote", json=dict(tts=tts))
-        self.assertEqual(quote.status_code, 200, quote.text)
-        self.assertEqual(quote.json()["cost_estimate"]["kind"], "unknown")
-        error = self.submit(dict(book_id=self.bid, tts=tts), expected=409)
-        self.assertEqual(error["error"]["code"], "cost_acknowledgement_required")
+        for url in ("https://tts.example.org/v1", "http://10.2.3.4/v1"):
+            with self.subTest(url=url):
+                self.config.openai_endpoints["remote"] = dict(
+                    url=url, preset="kokoro", allow_private=True
+                )
+                self.assertFalse(endpoint(self.config, "remote").local_preset)
+                tts = dict(id="openai", options=dict(endpoint_id="remote"))
+                quote = self.client.post(self.book + "/quote", json=dict(tts=tts))
+                self.assertEqual(quote.status_code, 200, quote.text)
+                self.assertEqual(quote.json()["cost_estimate"]["kind"], "unknown")
+                error = self.submit(dict(book_id=self.bid, tts=tts), expected=409)
+                self.assertEqual(error["error"]["code"], "cost_acknowledgement_required")
 
     def test_release_folder_and_prune_only_deleted_upload(self):
         self.upload()

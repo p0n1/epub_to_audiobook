@@ -289,33 +289,19 @@ def profile(config, identifier):
     return config.openai_endpoints[identifier]
 
 
-PRIVATE_NETWORKS = tuple(
-    ipaddress.ip_network(cidr)
-    for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
-)
-
-
 def endpoint(config, identifier):
-    from audiobook_generator.tts_providers.openai_tts_provider import Endpoint
+    from audiobook_generator.tts_providers.openai_tts_provider import (
+        Endpoint,
+        is_local_preset,
+    )
 
     item = profile(config, identifier)
     official = identifier == "official"
     key = _profile_key(config, identifier)
-    host = httpx.URL(item["url"]).host
-    preset = item.get("preset")
-    # Network permissions do not establish the endpoint's billing policy.
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        local = host in ("localhost", preset)
-    else:
-        local = address.is_loopback or any(
-            address in network for network in PRIVATE_NETWORKS
-        )
     return Endpoint(
         item["url"],
         official,
-        bool(local and preset),
+        is_local_preset(httpx.URL(item["url"]), item.get("preset")),
         key if item.get("key_env") else "not-needed",
         key,
     )
@@ -471,18 +457,16 @@ def locales(name):
 
 
 def voices(name, language):
-    values = [
-        v["id"]
-        for v in BUILTINS[name].list_voices(GeneralConfig())
-        if v["id"].lower().startswith(language.lower() + "-")
-    ]
-    if not values:
-        raise Problem(422, "invalid_language")
-    preferred = [
-        "en-US-GuyNeural",
-        "zh-CN-YunyeNeural" if name == "azure" else "zh-CN-YunxiNeural",
-    ]
-    return values, next((v for v in preferred if v in values), values[0])
+    from audiobook_generator.tts_providers.microsoft import (
+        DEFAULT_VOICES,
+        language_voices,
+    )
+
+    catalog = BUILTINS[name].list_voices(GeneralConfig())
+    try:
+        return language_voices(language, (v["id"] for v in catalog), DEFAULT_VOICES[name])
+    except ValueError:
+        raise Problem(422, "invalid_language") from None
 
 
 def choices(config, name, source, params, cache=None):

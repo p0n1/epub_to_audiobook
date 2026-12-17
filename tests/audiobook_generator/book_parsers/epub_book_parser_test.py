@@ -451,7 +451,7 @@ class TestEpubParserRegressions(unittest.TestCase):
                 self.parser.get_chapters(" ")
             message = str(error.exception)
             self.assertIn("uv sync --locked --extra zh", message)
-            self.assertIn("GitHub Releases", message)
+            self.assertLess(message.index('uv tool install --reinstall "epub-to-audiobook[zh]"'), message.index("uv sync"))
             self.assertIn('uv tool install --reinstall "epub-to-audiobook[zh] @ <wheel-url>"', message)
             self.assertIn("--extra ui", message)
             self.assertIn("[ui,zh]", message)
