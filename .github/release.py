@@ -11,6 +11,10 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
+ALLOWED_REPOSITORY = "p0n1/epub_to_audiobook"
+ALLOWED_ACTOR_ID = "36690236"
+ALLOWED_ACTOR = "p0n1"
+
 STABLE = re.compile(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 
 
@@ -42,8 +46,31 @@ def validate(tag, root, tags):
 def authorize(event, ref, target, tag, sha, run):
     if event != "workflow_dispatch" or ref != "refs/heads/main":
         raise ValueError("Dispatch from main only")
-    if target not in ("testpypi", "github-ghcr", "github-ghcr-pypi"):
+    if target not in ("github-ghcr", "github-ghcr-pypi"):
         raise ValueError("Unknown release target")
+    actors = [run.get("actor")]
+    attempt = run.get("run_attempt", 1)
+    if not (type(attempt) is int and attempt >= 1):
+        raise ValueError("Invalid preparation attempt")
+    if attempt > 1 or "triggering_actor" in run:
+        actors.append(run.get("triggering_actor"))
+    for actor in actors:
+        if (
+            not isinstance(actor, dict)
+            or type(actor.get("id")) is not int
+            or actor.get("id") != int(ALLOWED_ACTOR_ID)
+            or not isinstance(actor.get("login"), str)
+            or actor["login"].casefold() != ALLOWED_ACTOR
+        ):
+            raise ValueError("Only the owner may start or rerun preparation")
+    if "repository" in run:
+        repository = run["repository"]
+        if (
+            not isinstance(repository, dict)
+            or not isinstance(repository.get("full_name"), str)
+            or repository["full_name"].casefold() != ALLOWED_REPOSITORY
+        ):
+            raise ValueError("Unexpected preparation repository")
     if not (
         run["path"] == ".github/workflows/prepare.yml"
         and run["event"] == "push"
@@ -79,10 +106,9 @@ def stage(run_id, tag, target):
 
     if target == "github-ghcr":
         return
-    host = "test.pypi.org" if target == "testpypi" else "pypi.org"
     try:
         with urlopen(
-            f"https://{host}/pypi/epub-to-audiobook/{tag[1:]}/json", timeout=30
+            f"https://pypi.org/pypi/epub-to-audiobook/{tag[1:]}/json", timeout=30
         ) as response:
             check_existing(hashes, json.load(response)["urls"])
     except HTTPError as error:
@@ -95,6 +121,12 @@ def git(*args):
 
 
 def main(mode="verify"):
+    if (
+        os.getenv("GITHUB_REPOSITORY", "").casefold() != ALLOWED_REPOSITORY
+        or os.getenv("GITHUB_ACTOR_ID") != ALLOWED_ACTOR_ID
+        or os.getenv("GITHUB_TRIGGERING_ACTOR", "").casefold() != ALLOWED_ACTOR
+    ):
+        raise ValueError("Only the repository owner may start or rerun a release")
     event = os.environ["GITHUB_EVENT_NAME"]
     ref = os.environ["GITHUB_REF"]
     sha = os.environ["GITHUB_SHA"]

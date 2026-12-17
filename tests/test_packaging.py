@@ -140,7 +140,10 @@ class ReleaseTests(unittest.TestCase):
         script = Path(__file__).resolve().parents[1] / ".github/release.py"
         self.release = runpy.run_path(str(script))
         self.tag = "v1.10.0"
-        self.run = dict(path=".github/workflows/prepare.yml", event="push",
+        self.identity = dict(GITHUB_REPOSITORY="p0n1/epub_to_audiobook",
+                             GITHUB_ACTOR_ID="36690236", GITHUB_TRIGGERING_ACTOR="p0n1")
+        self.owner = {"id": 36690236, "login": "p0n1"}
+        self.run = dict(actor=self.owner, path=".github/workflows/prepare.yml", event="push",
                         head_branch=self.tag, head_sha="abc", conclusion="success")
 
     def test_versions_and_tag_order(self):
@@ -173,15 +176,15 @@ class ReleaseTests(unittest.TestCase):
 
     def test_promotion_requires_explicit_main_dispatch_and_matching_run(self):
         authorize = self.release["authorize"]
-        args = dict(event="workflow_dispatch", ref="refs/heads/main", target="testpypi",
+        args = dict(event="workflow_dispatch", ref="refs/heads/main", target="github-ghcr",
                     tag=self.tag, sha="abc", run=self.run)
-        for target in ("testpypi", "github-ghcr", "github-ghcr-pypi"):
+        for target in ("github-ghcr", "github-ghcr-pypi"):
             authorize(**(args | {"target": target}))
         for change in (
             {"event": "push", "ref": f"refs/tags/{self.tag}"},
             {"event": "push"}, {"event": "pull_request"}, {"ref": "refs/heads/dev"},
             {"ref": f"refs/tags/{self.tag}"}, {"target": ""}, {"target": "pypi"},
-            {"tag": "v1.9.9"}, {"sha": "old"},
+            {"target": "testpypi"}, {"tag": "v1.9.9"}, {"sha": "old"},
         ):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 authorize(**(args | change))
@@ -190,10 +193,45 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 authorize(**(args | {"run": self.run | change}))
 
+        for key in ("actor", "triggering_actor"):
+            for actor in (None, "p0n1", self.owner | {"id": 1}, self.owner | {"id": 36690236.0}, self.owner | {"login": "other"}):
+                with self.subTest(key=key, actor=actor), self.assertRaises(ValueError):
+                    authorize(**(args | {"run": self.run | {key: actor}}))
+        for repo in (None, "foo", {"full_name": "other/repo"}):
+            with self.subTest(repo=repo), self.assertRaises(ValueError):
+                authorize(**(args | {"run": self.run | {"repository": repo}}))
+        for attempt in (True, 0, -1, 2):
+            with self.subTest(attempt=attempt), self.assertRaises(ValueError):
+                authorize(**(args | {"run": self.run | {"run_attempt": attempt}}))
+        owner = self.owner | {"login": "P0N1"}
+        authorize(**(args | {"run": self.run | {
+            "actor": owner, "run_attempt": 2, "triggering_actor": owner,
+            "repository": {"full_name": "P0N1/EPUB_TO_AUDIOBOOK"},
+        }}))
+        authorize(**(args | {"run": self.run | {
+            "triggering_actor": self.owner, "repository": {"full_name": "p0n1/epub_to_audiobook"},
+        }}))
+
+    def test_release_identity_before_git(self):
+        main = self.release["main"]
+        for mode, event, ref in (("prepare", "push", f"refs/tags/{self.tag}"),
+                                 ("verify", "workflow_dispatch", "refs/heads/main")):
+            env = dict(**self.identity, GITHUB_EVENT_NAME=event, GITHUB_REF=ref,
+                       GITHUB_SHA="abc", TAG=self.tag)
+            for key in self.identity:
+                with (
+                    self.subTest(mode=mode, key=key),
+                    patch.dict(os.environ, env | {key: "other"}, clear=True),
+                    patch("subprocess.check_output", side_effect=AssertionError("reached git")),
+                    self.assertRaises(ValueError),
+                ):
+                    main(mode)
+
     def test_moved_refs_stop_before_artifact_lookup(self):
         main = self.release["main"]
-        env = dict(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
+        env = dict(**self.identity, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
                    GITHUB_SHA="abc", TAG=self.tag)
+        env.update(GITHUB_REPOSITORY="P0N1/EPUB_TO_AUDIOBOOK", GITHUB_TRIGGERING_ACTOR="P0N1")
         for moved in ("HEAD", "refs/remotes/origin/main", f"refs/tags/{self.tag}"):
             def git(command, revision="", moved=moved):
                 return "old" if revision == moved + "^{commit}" else "abc"
@@ -208,7 +246,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_verify_never_accepts_a_tag_push(self):
         main = self.release["main"]
-        env = dict(GITHUB_EVENT_NAME="push", GITHUB_REF=f"refs/tags/{self.tag}",
+        env = dict(**self.identity, GITHUB_EVENT_NAME="push", GITHUB_REF=f"refs/tags/{self.tag}",
                    GITHUB_SHA="abc", TAG=self.tag)
         with (
             patch.dict("os.environ", env, clear=True),
@@ -230,7 +268,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_prepare_uses_only_the_matching_release_notes(self):
         main = self.release["main"]
-        env = dict(GITHUB_EVENT_NAME="push", GITHUB_REF=f"refs/tags/{self.tag}", GITHUB_SHA="abc")
+        env = dict(**self.identity, GITHUB_EVENT_NAME="push", GITHUB_REF=f"refs/tags/{self.tag}", GITHUB_SHA="abc")
 
         def git(command, *args):
             if command == "log":
@@ -258,8 +296,8 @@ class ReleaseTests(unittest.TestCase):
 
     def test_prepare_only_writes_notes_and_verify_stages_matching_build(self):
         main = self.release["main"]
-        env = dict(GITHUB_EVENT_NAME="push", GITHUB_REF=f"refs/tags/{self.tag}",
-                   GITHUB_SHA="abc", TAG=self.tag, GITHUB_REPOSITORY="owner/repo",
+        env = dict(**self.identity, GITHUB_EVENT_NAME="push", GITHUB_REF=f"refs/tags/{self.tag}",
+                   GITHUB_SHA="abc", TAG=self.tag,
                    TARGET="github-ghcr", RUN_ID="123")
         with (
             patch.dict("os.environ", env, clear=True),
@@ -280,12 +318,34 @@ class ReleaseTests(unittest.TestCase):
                 api.assert_not_called()
                 with self.assertRaisesRegex(ValueError, "wheel and one sdist"):
                     main("verify")
-                api.assert_called_once_with(["gh", "api", "repos/owner/repo/actions/runs/123"])
+                api.assert_called_once_with(["gh", "api", "repos/p0n1/epub_to_audiobook/actions/runs/123"])
                 download.assert_called_once_with(
                     ["gh", "run", "download", "123", "-n", f"dist-{self.tag}", "-D", "dist"],
                     check=True,
                 )
                 files.assert_called_once()
+
+    def test_workflow_identity_and_targets(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        for name, jobs in (("prepare", ("validate", "ci", "image")),
+                           ("publish", ("verify", "release", "python"))):
+            workflow = (workflows / f"{name}.yml").read_text()
+            parts = re.split(r"^  (\w+):\n", workflow.split("\njobs:\n")[1], flags=re.M)
+            sections = dict(zip(parts[1::2], parts[2::2], strict=True))
+            for job in jobs:
+                with self.subTest(job=job):
+                    gate = re.search(r"^    if:.*(?:\n      .*)*", sections[job], re.M)
+                    self.assertIsNotNone(gate)
+                    self.assertIn("github.repository == 'p0n1/epub_to_audiobook'", gate[0])
+                    self.assertIn("github.actor_id == '36690236'", gate[0])
+                    self.assertIn("github.triggering_actor == 'p0n1'", gate[0])
+            self.assertIn("GITHUB_ACTOR_ID: ${{ github.actor_id }}", workflow)
+            self.assertIn("GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}", workflow)
+        publish = (workflows / "publish.yml").read_text()
+        self.assertIn("default: github-ghcr\n", publish)
+        self.assertIn("options: [github-ghcr, github-ghcr-pypi]", publish)
+        self.assertNotIn("testpypi", publish)
+        self.assertNotIn("test.pypi.org", publish)
 
     def test_approval_rechecks(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/publish.yml").read_text()
@@ -298,7 +358,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertLess(release.index("&check_refs"), release.index("gh release create"))
         self.assertLess(python.index("*check_refs"), python.index("pypa/"))
         self.assertLess(python.index("pypa/"), python.index("Verify uploaded files"))
-        self.assertLess(release.index("Check and publish image"), release.index("gh release edit"))
+        self.assertLess(release.index("Check and publish image"), release.rindex("*check_refs"))
+        self.assertLess(release.rindex("*check_refs"), release.index("gh api -X PATCH"))
 
     def test_remote_refs_after_approval(self):
         refs = "abc refs/heads/main\ndef refs/tags/v1.10.0\nabc refs/tags/v1.10.0^{}\n"
@@ -307,6 +368,97 @@ class ReleaseTests(unittest.TestCase):
                      refs.replace("abc refs/tags", "old refs/tags"), refs + "abc refs/tags/v1.11.0\n"):
             result = self.step("Check remote refs", 'git() { printf "%s" "$REFS"; }', REFS=data)
             self.assertEqual(result.returncode == 0, data == refs, result.stderr)
+
+    def test_draft_recovery(self):
+        fake = r"""
+        mkdir dist
+        printf wheel > dist/file.whl
+        printf source > dist/file.tar.gz
+        printf 'Title\nNotes\n' > notes.md
+        gh() {
+          case "$*" in
+            "api --paginate --slurp repos/org/repo/releases?per_page=100")
+              echo list >&2
+              if [ "$STATE" = error ]; then return 1; fi
+              if [ "$STATE" = new ] && [ ! -f created ]; then
+                printf '[[]]'
+              elif [ "$STATE" = duplicate ]; then
+                printf '[[%s],[%s]]' "$RELEASE" "$RELEASE"
+              else
+                printf '[[{"tag_name":"old"}],[%s]]' "$RELEASE"
+              fi ;;
+            "release create "*)
+              echo create >&2
+              touch created ;;
+            "api repos/org/repo/releases/42")
+              echo recheck >&2
+              touch rechecked
+              jq "$MUTATION" <<< "$RELEASE" ;;
+            "api -H Accept: application/octet-stream repos/org/repo/releases/assets/72")
+              echo source >&2
+              cat dist/file.tar.gz ;;
+            "api -H Accept: application/octet-stream repos/org/repo/releases/assets/71")
+              echo wheel >&2
+              if [[ "$STATE" = changed || ( "$STATE" = tampered && -f rechecked ) ]]; then
+                printf other
+              else
+                cat dist/file.whl
+              fi ;;
+            "api -X PATCH repos/org/repo/releases/42 -F draft=false -f make_latest=true")
+              echo patch >&2 ;;
+            *) echo "unexpected $*" >&2; return 1 ;;
+          esac
+        }
+        """
+        ids = {"file.whl": 71, "file.tar.gz": 72, "extra": 73}
+        names = ["file.whl", "file.tar.gz"]
+        for state, assets, body in (
+            ("valid", names, "Title\r\nNotes"),
+            ("valid", names[::-1], "Title\nNotes\n"),
+            ("extra", names + ["extra"], "Title\nNotes\n"),
+            ("missing", names[:1], "Title\nNotes\n"),
+            ("changed", names, "Title\nNotes\n"),
+            ("notes", names, "Title\nOther\n"),
+            ("blank lines", names, "Title\nNotes\n\n\n"),
+            ("error", names, "Title\nNotes"),
+            ("duplicate", names, "Title\nNotes"),
+            ("new", names, "Title\nNotes"),
+            ("public", names, "Title\nNotes"),
+            ("prerelease", names, "Title\nNotes"),
+            ("tampered", names, "Title\nNotes"),
+            ('.body = "edited"', names, "Title\nNotes"),
+            ('.tag_name = "other"', names, "Title\nNotes"),
+            (".draft = false", names, "Title\nNotes"),
+            (".prerelease = true", names, "Title\nNotes"),
+            *((".assets[1].id = " + value, names, "Title\nNotes")
+              for value in ("null", "0", "-1", "1.5", '"72"', "true")),
+            (".assets = []", names, "Title\nNotes"),
+        ):
+            release = dict(id=42, tag_name=self.tag, draft=state not in ("public", "prerelease"),
+                           prerelease=state == "prerelease", body=body,
+                           assets=[{"name": name, "id": ids[name]} for name in assets])
+            with self.subTest(state=state, body=body):
+                result = self.step(("Check or create GitHub draft", "Publish GitHub draft"),
+                                   fake, STATE=state, RELEASE=json.dumps(release),
+                                   MUTATION=state if state.startswith(".") else ".")
+                calls = [line for line in result.stderr.splitlines() if not line.startswith("jq:")]
+                self.assertIn("list", calls)
+                self.assertNotIn("unexpected", result.stderr)
+                if state in ("error", "duplicate"):
+                    self.assertEqual(calls, ["list"])
+                self.assertEqual(calls.count("create"), int(state == "new"))
+                self.assertEqual(calls.count("patch"), int(state in ("valid", "new")))
+                if state.startswith(".") or state in ("tampered", "valid", "new"):
+                    self.assertIn("recheck", calls)
+                if state in ("valid", "tampered"):
+                    self.assertEqual(calls.count("source"), 2)
+                    self.assertEqual(calls.count("wheel"), 2)
+                if state.startswith(".assets[1]"):
+                    self.assertEqual(calls, ["list", "source", "wheel", "recheck"])
+                if state == "public":
+                    self.assertEqual(calls, ["list", "source", "wheel"])
+                self.assertEqual(result.returncode == 0, state in ("valid", "new", "public"),
+                                 result.stderr)
 
     def test_image_retry(self):
         fake = """
@@ -381,10 +533,13 @@ class ReleaseTests(unittest.TestCase):
         if os.name == "nt" or not all(shutil.which(cmd) for cmd in ("bash", "jq", "sha256sum")):
             self.skipTest("Workflow shell tests require Bash, jq and sha256sum")
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/publish.yml").read_text()
-        body = workflow.split("name: " + name, 1)[1].split("run: |", 1)[1].split("\n      - ", 1)[0]
+        for step in (name,) if isinstance(name, str) else name:
+            script = workflow.split("name: " + step, 1)[1].split("run: |", 1)[1]
+            body = re.split(r"^ {0,9}\S", script, maxsplit=1, flags=re.M)[0]
+            fake += "\n(\n" + textwrap.dedent(body) + "\n)\n"
         with TemporaryDirectory() as temp:
             return subprocess.run(
-                ["bash", "-eo", "pipefail", "-c", fake + textwrap.dedent(body)],
+                ["bash", "-eo", "pipefail", "-c", fake],
                 cwd=temp, text=True, capture_output=True,
                 env=dict(PATH=os.environ["PATH"], GITHUB_SHA="abc", TAG=self.tag,
                          GITHUB_REPOSITORY="org/repo", GH_REPO="org/repo", **env),

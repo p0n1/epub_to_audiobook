@@ -9,7 +9,10 @@ permissions:
 
 jobs:
   validate:
-    if: github.event.created && !github.event.deleted
+    if: >-
+      github.repository == 'p0n1/epub_to_audiobook' &&
+      github.actor_id == '36690236' && github.triggering_actor == 'p0n1' &&
+      github.event.created && !github.event.deleted
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -17,6 +20,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: python3 .github/release.py prepare
+        env:
+          GITHUB_ACTOR_ID: ${{ github.actor_id }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
       - uses: actions/upload-artifact@v4
         with:
           name: notes-${{ github.ref_name }}
@@ -25,10 +31,16 @@ jobs:
 
   ci:
     needs: validate
+    if: >-
+      success() && github.repository == 'p0n1/epub_to_audiobook' &&
+      github.actor_id == '36690236' && github.triggering_actor == 'p0n1'
     uses: ./.github/workflows/ci.yml
 
   image:
     needs: ci
+    if: >-
+      success() && github.repository == 'p0n1/epub_to_audiobook' &&
+      github.actor_id == '36690236' && github.triggering_actor == 'p0n1'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

@@ -16,8 +16,8 @@ on:
         description: Destinations
         required: true
         type: choice
-        default: testpypi
-        options: [testpypi, github-ghcr, github-ghcr-pypi]
+        default: github-ghcr
+        options: [github-ghcr, github-ghcr-pypi]
 
 permissions: {}
 concurrency:
@@ -26,7 +26,10 @@ concurrency:
 
 jobs:
   verify:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'p0n1/epub_to_audiobook' &&
+      github.actor_id == '36690236' && github.triggering_actor == 'p0n1' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -38,6 +41,8 @@ jobs:
           persist-credentials: false
       - name: Verify tag, versions, main and preparation run
         env:
+          GITHUB_ACTOR_ID: ${{ github.actor_id }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.run_id }}
           TAG: ${{ inputs.tag }}
@@ -54,7 +59,10 @@ jobs:
 
   release:
     needs: verify
-    if: inputs.target == 'github-ghcr' || inputs.target == 'github-ghcr-pypi'
+    if: >-
+      success() && github.repository == 'p0n1/epub_to_audiobook' &&
+      github.actor_id == '36690236' && github.triggering_actor == 'p0n1' &&
+      (inputs.target == 'github-ghcr' || inputs.target == 'github-ghcr-pypi')
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -92,13 +100,52 @@ jobs:
             END {print commit ? commit : id}' refs)" = "$GITHUB_SHA"
       - name: Check or create GitHub draft
         run: |
-          if gh release view "$TAG" --json isDraft --jq .isDraft > draft; then
-            gh release download "$TAG" -D existing
-            for file in dist/*; do cmp "$file" "existing/${file#dist/}"; done
-          else
+          find_release() {
+            gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" > pages.json
+            jq -e --arg tag "$TAG" '
+              if type != "array" or length == 0 or any(.[]; type != "array") then
+                error("Invalid release listing") else . end |
+              [.[][] | select(.tag_name == $tag)] |
+              if length > 1 then error("Multiple releases for " + $tag) else . end
+            ' pages.json > matches.json
+          }
+
+          cat > check-release.sh <<'CHECK'
+          jq -e --arg tag "$TAG" --argjson id "$release_id" --argjson draft "$draft" \
+            --rawfile notes notes.md --args '
+            def normalize: gsub("\r\n"; "\n");
+            ((.body // "") | normalize) as $body | ($notes | normalize) as $expected |
+            .id == $id and .tag_name == $tag and .draft == $draft and .prerelease == false and
+            ([.assets[].name] | sort) == ($ARGS.positional | map(ltrimstr("dist/")) | sort) and
+            ($body == $expected or $body == ($expected + "\n") or ($body + "\n") == $expected)
+          ' dist/* < release.json
+          rm -rf existing && mkdir -p existing
+          for file in dist/*; do
+            name=${file#dist/}
+            asset_id=$(jq -e --arg name "$name" '
+              .assets[] | select(.name == $name) |
+              .id | numbers | select(. > 0 and . == floor)
+            ' release.json)
+            gh api -H 'Accept: application/octet-stream' \
+              "repos/$GH_REPO/releases/assets/$asset_id" > "existing/$name"
+            cmp "$file" "existing/$name"
+          done
+          CHECK
+
+          find_release
+          if jq -e 'length == 0' matches.json; then
             gh release create "$TAG" --verify-tag --draft --title "$TAG" --notes-file notes.md dist/*
-            echo true > draft
+            find_release
+            draft=true
+          else
+            draft=$(jq -r '.[0].draft | booleans' matches.json)
+            test -n "$draft"
           fi
+          jq -e '.[0]' matches.json > release.json
+          release_id=$(jq -e '.id | numbers | select(. > 0 and . == floor)' release.json)
+          source check-release.sh
+          echo "$release_id" > release_id
+          echo "$draft" > draft
       - *check_refs
       - name: Check and publish image
         run: |
@@ -125,18 +172,22 @@ jobs:
       - *check_refs
       - name: Publish GitHub draft
         run: |
-          if grep -qx true draft; then
-            gh release edit "$TAG" --draft=false --latest
+          draft=$(cat draft)
+          if [ "$draft" = true ]; then
+            release_id=$(cat release_id)
+            gh api "repos/$GH_REPO/releases/$release_id" > release.json
+            source check-release.sh
+            gh api -X PATCH "repos/$GH_REPO/releases/$release_id" -F draft=false -f make_latest=true
           fi
 
   python:
-    needs: [verify, release]
+    needs: release
     if: >-
-      !cancelled() && needs.verify.result == 'success' &&
-      (inputs.target == 'testpypi' ||
-       (inputs.target == 'github-ghcr-pypi' && needs.release.result == 'success'))
+      success() && github.repository == 'p0n1/epub_to_audiobook' &&
+      github.actor_id == '36690236' && github.triggering_actor == 'p0n1' &&
+      inputs.target == 'github-ghcr-pypi' && needs.release.result == 'success'
     runs-on: ubuntu-24.04
-    environment: ${{ inputs.target == 'testpypi' && 'testpypi' || 'pypi' }}
+    environment: pypi
     permissions:
       id-token: write
     steps:
@@ -147,17 +198,15 @@ jobs:
       - *check_refs
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          repository-url: ${{ inputs.target == 'testpypi' && 'https://test.pypi.org/legacy/' || 'https://upload.pypi.org/legacy/' }}
           skip-existing: true
       - name: Verify uploaded files
         env:
           TAG: ${{ inputs.tag }}
-          HOST: ${{ inputs.target == 'testpypi' && 'test.pypi.org' || 'pypi.org' }}
         run: |
           (cd dist && sha256sum *.whl *.tar.gz) | sort > expected
           for delay in 0 2 4 8 16; do
             sleep "$delay"
-            status=$(curl -sS --max-time 30 -o index.json -w '%{http_code}' "https://$HOST/pypi/epub-to-audiobook/${TAG#v}/json")
+            status=$(curl -sS --max-time 30 -o index.json -w '%{http_code}' "https://pypi.org/pypi/epub-to-audiobook/${TAG#v}/json")
             if [ "$status" = 404 ]; then continue; fi
             test "$status" = 200
             jq -r '.urls[] | "\(.digests.sha256)  \(.filename)"' index.json | sort > actual
