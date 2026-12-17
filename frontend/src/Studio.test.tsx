@@ -1,0 +1,495 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { beforeEach, expect, it, vi } from "vitest";
+import { App } from "./App";
+import { api } from "./api/client";
+import { job, provider, quote } from "./fixtures";
+import {
+  auth,
+  book,
+  chapters,
+  click,
+  failure,
+  inspectBook,
+  json,
+  setupAppTest,
+} from "./appTestHelpers";
+
+beforeEach(setupAppTest);
+
+it("uploads, re-inspects, quotes disjoint chapters and reuses a key only on transient retry", async () => {
+  const creates: RequestInit[] = [];
+  let inspections = 0;
+  const requests = vi.fn(async (path: string, init: RequestInit) => {
+    expect(init.credentials).toBe("same-origin");
+    if (path === "/api/auth/status") return json(auth);
+    expect(new Headers(init.headers).get("X-ETA-CSRF")).toBe("bootstrap");
+    if (path === "/api/books") {
+      expect((init.body as FormData).get("file")).toBeInstanceOf(File);
+      return json(book, 201);
+    }
+    if (path.endsWith("/inspect"))
+      return json({
+        ...book,
+        ...quote,
+        inspection_id: "i" + ++inspections,
+        chapters,
+        total_chapters: 3,
+      });
+    if (path.endsWith("/quote")) return json(quote);
+    if (path === "/api/jobs") {
+      creates.push(init);
+      return creates.length === 1 ? failure(503, "Busy") : json(job, 202);
+    }
+    throw Error(path);
+  });
+  vi.stubGlobal("fetch", requests);
+  render(<App />);
+  const picker = await screen.findByLabelText(/Drop an EPUB/);
+  fireEvent.change(picker, {
+    target: { files: [new File(["epub"], "test.epub")] },
+  });
+  fireEvent.click(await screen.findByLabelText("2"));
+  expect(location.pathname).toBe("/books/b");
+  expect(screen.getAllByText("<b>unsafe</b>")).toHaveLength(3);
+  const button = await screen.findByRole("button", {
+    name: "Create audiobook",
+  });
+  expect(button).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/I accept/));
+  expect(button).toBeEnabled();
+  fireEvent.click(screen.getByText("Text & pronunciation"));
+  fireEvent.change(screen.getByLabelText(/Footnotes/), {
+    target: { value: "inline" },
+  });
+  expect(screen.queryByText("Create audiobook")).toBeNull();
+  expect(screen.getByText(/Updating inspection/)).toBeInTheDocument();
+  const updated = await screen.findByRole("button", {
+    name: "Create audiobook",
+  });
+  expect(updated).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/I accept/));
+  fireEvent.click(updated);
+  fireEvent.click(updated);
+  await screen.findByText(/Server busy/);
+  expect(creates).toHaveLength(1);
+  await click("Create audiobook");
+  await screen.findByText("← All jobs");
+  expect(location.pathname).toBe("/jobs/a");
+  const keys = creates.map((c) =>
+    new Headers(c.headers).get("Idempotency-Key"),
+  );
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+  expect(JSON.parse(String(creates[0].body))).toMatchObject({
+    chapter_indices: [1, 3],
+    quote_fingerprint: quote.quote_fingerprint,
+    inspection_id: "i2",
+    parse: { footnote_mode: "inline" },
+    acknowledge_cost: true,
+  });
+});
+
+it("quotes a custom range without acknowledgement when free and enforces M4B eligibility", async () => {
+  history.replaceState(null, "", "/books/b");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.spyOn(api, "inspect").mockResolvedValue({
+    ...book,
+    ...quote,
+    chapters,
+    total_chapters: 3,
+    inspection_id: "i",
+  });
+  const price = vi.spyOn(api, "quote").mockResolvedValue({
+    ...quote,
+    cost_estimate: { kind: "free", amount: null, note: "" },
+  });
+  render(<App />);
+  const range = await screen.findByLabelText("Chapter range");
+  fireEvent.change(range, { target: { value: "1, 3" } });
+  await click("Apply range");
+  expect(
+    await screen.findByRole("button", { name: "Create audiobook" }),
+  ).toBeEnabled();
+  expect(screen.getByText("80 characters to synthesize")).toBeInTheDocument();
+  expect(price.mock.calls.at(-1)?.[1].chapter_indices).toEqual([1, 3]);
+  expect(screen.queryByLabelText(/I accept/)).toBeNull();
+  fireEvent.click(screen.getByText("Output settings"));
+  fireEvent.click(screen.getByLabelText("Create M4B"));
+  fireEvent.change(screen.getByLabelText(/M4B bitrate/), {
+    target: { value: "" },
+  });
+  fireEvent.change(screen.getByLabelText("output_format"), {
+    target: { value: "raw" },
+  });
+  expect(screen.getByLabelText("Create M4B")).toBeDisabled();
+  expect(screen.getByLabelText("Create M4B")).not.toBeChecked();
+  await screen.findByRole("button", { name: "Create audiobook" });
+  expect(price.mock.calls.at(-1)?.[1].output).toMatchObject({
+    output_m4b: false,
+    m4b_bitrate: "64k",
+  });
+});
+
+it("loads recent books from the API and inspects a selection without uploading", async () => {
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.books).mockRestore();
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(json([{ ...book, created_at: 1 }]));
+  vi.stubGlobal("fetch", fetcher);
+  const inspect = vi.spyOn(api, "inspect").mockResolvedValue({
+    ...book,
+    ...quote,
+    chapters,
+    total_chapters: 3,
+    inspection_id: "i",
+  });
+  render(<App />);
+  await screen.findByText("Recent books");
+  expect(fetcher).toHaveBeenCalledWith(
+    "/api/books",
+    expect.objectContaining({ method: "GET" }),
+  );
+  fireEvent.click(screen.getByText("Book"));
+  expect(location.pathname).toBe("/books/b");
+  await screen.findByText("Title 1");
+  expect(inspect).toHaveBeenCalledWith(
+    "b",
+    expect.objectContaining({
+      tts: { id: provider.id, options: { output_format: "mp3" } },
+    }),
+    expect.any(AbortSignal),
+  );
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("restores schema-validated settings and resets the Studio", async () => {
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  localStorage.setItem(
+    "eta_studio_prefs_v1",
+    JSON.stringify({
+      ...job.config,
+      tts: {
+        id: provider.id,
+        options: { obsolete: "old", output_format: "invalid" },
+      },
+    }),
+  );
+  const first = render(<App />);
+  const format = await screen.findByLabelText("output_format");
+  expect(format).toHaveValue("mp3");
+  fireEvent.change(format, { target: { value: "raw" } });
+  fireEvent.change(screen.getByLabelText("Workers"), {
+    target: { value: "4" },
+  });
+  fireEvent.click(screen.getByLabelText("Save text"));
+  expect(
+    JSON.parse(localStorage.getItem("eta_studio_prefs_v1")!).tts.options,
+  ).toEqual({ output_format: "raw" });
+  first.unmount();
+  render(<App />);
+  expect(await screen.findByLabelText("output_format")).toHaveValue("raw");
+  expect(screen.getByLabelText("Workers")).toHaveValue(4);
+  expect(screen.getByLabelText("Save text")).toBeChecked();
+  await click("Reset defaults");
+  expect(screen.getByLabelText("Workers")).toHaveValue(1);
+  expect(screen.getByLabelText("Save text")).not.toBeChecked();
+  expect(screen.getByLabelText("output_format")).toHaveValue("mp3");
+});
+
+it("uses the inspection quote for default output and all chapters", async () => {
+  history.replaceState(null, "", "/books/b");
+  const price = inspectBook();
+  const create = vi.spyOn(api, "create").mockResolvedValue(job);
+  vi.mocked(api.inspect).mockResolvedValue({
+    ...book,
+    ...quote,
+    chapters,
+    total_chapters: 3,
+    inspection_id: "i",
+    selected_count: 3,
+    billable_count: 3,
+    total_chars: 120,
+    billable_chars: 120,
+  });
+  render(<App />);
+  await screen.findByLabelText("Chapter range");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  });
+  expect(api.inspect).toHaveBeenCalledTimes(1);
+  expect(price).not.toHaveBeenCalled();
+  expect(screen.getByText(/120 of 120 characters billable/)).toBeInTheDocument();
+  expect(screen.getByText("Prices vary")).toBeInTheDocument();
+  expect(screen.getByText("Create audiobook")).toBeDisabled();
+
+  fireEvent.click(screen.getByText("Output settings"));
+  const save = screen.getByLabelText("Save text");
+  fireEvent.click(save);
+  await waitFor(() => expect(price).toHaveBeenCalledTimes(1));
+  expect(price.mock.calls[0][1].output.output_text).toBe(true);
+  fireEvent.click(save);
+  fireEvent.click(screen.getByLabelText("2"));
+  await waitFor(() => expect(price).toHaveBeenCalledTimes(2));
+  expect(price.mock.calls[1][1].chapter_indices).toEqual([1, 3]);
+  fireEvent.click(screen.getByLabelText("2"));
+  expect(screen.getByText(/120 of 120 characters billable/)).toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText(/I accept/));
+  await click("Create audiobook");
+  expect(create.mock.calls[0][0]).toMatchObject({
+    inspection_id: "i",
+    chapter_indices: [1, 2, 3],
+    acknowledge_cost: true,
+  });
+});
+
+it("requires reselection when parsing shifts A/B/C to B/C", async () => {
+  history.replaceState(null, "", "/books/b");
+  inspectBook();
+  const table = (titles: string[], inspection_id: string) => ({
+    ...book,
+    ...quote,
+    inspection_id,
+    total_chapters: titles.length,
+    chapters: titles.map((title, i) => ({ ...chapters[i], title })),
+  });
+  vi.mocked(api.inspect)
+    .mockResolvedValueOnce(table(["A", "B", "C"], "before"))
+    .mockResolvedValueOnce(table(["B", "C"], "after"));
+  const post = vi.spyOn(api, "create").mockResolvedValue(job);
+  render(<App />);
+  const range = await screen.findByLabelText("Chapter range");
+  fireEvent.change(range, { target: { value: "2" } });
+  await click("Apply range");
+  expect(screen.getByLabelText("2")).toBeChecked();
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  fireEvent.click(screen.getByText("Text & pronunciation"));
+  fireEvent.change(screen.getByLabelText(/Footnotes/), {
+    target: { value: "inline" },
+  });
+  await screen.findByText(/Please reselect chapters/);
+  expect(screen.getByLabelText("Chapter range")).toHaveValue("");
+  expect(screen.getByLabelText("1")).not.toBeChecked();
+  expect(screen.getByLabelText("2")).not.toBeChecked();
+  expect(screen.queryByText("Create audiobook")).toBeNull();
+  fireEvent.submit(screen.getByLabelText("1").closest("form")!);
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText("1"));
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  await click("Create audiobook");
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  expect(post.mock.calls[0][0]).toMatchObject({
+    inspection_id: "after",
+    chapter_indices: [1],
+  });
+});
+
+it("blocks an accepted whole-book quote while a valid range is unapplied", async () => {
+  inspectBook();
+  vi.spyOn(api, "upload").mockResolvedValue(book);
+  const post = vi.spyOn(api, "create").mockResolvedValue(job);
+  render(<App />);
+  fireEvent.change(await screen.findByLabelText(/Drop an EPUB/), {
+    target: { files: [new File(["epub"], "test.epub")] },
+  });
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  const submit = screen.getByText("Create audiobook");
+  expect(submit).toBeEnabled();
+  const range = screen.getByLabelText("Chapter range");
+  fireEvent.change(range, { target: { value: "1-2" } });
+  fireEvent.submit(range.closest("form")!);
+  fireEvent.click(submit);
+  expect(post).not.toHaveBeenCalled();
+  expect(screen.queryByText("Create audiobook")).toBeNull();
+  expect(screen.queryByLabelText(/I accept/)).toBeNull();
+  expect(screen.getByText(/Apply range.*Enter/)).toBeInTheDocument();
+  expect(range).toHaveAttribute("aria-invalid", "false");
+});
+
+it.each(["Apply range", "Enter"])(
+  "quotes and submits only the chapters applied with %s",
+  async (action) => {
+    history.replaceState(null, "", "/books/b");
+    const price = inspectBook();
+    const post = vi.spyOn(api, "create").mockResolvedValue(job);
+    render(<App />);
+    const range = await screen.findByLabelText("Chapter range");
+    fireEvent.change(range, { target: { value: "1-2" } });
+    if (action === "Enter")
+      expect(fireEvent.keyDown(range, { key: "Enter" })).toBe(false);
+    else await click(action);
+    expect(screen.getByLabelText("3")).not.toBeChecked();
+    fireEvent.click(await screen.findByLabelText(/I accept/));
+    expect(price.mock.calls.at(-1)?.[1].chapter_indices).toEqual([1, 2]);
+    await click("Create audiobook");
+    await screen.findByText("← All jobs");
+    expect(post).toHaveBeenCalledOnce();
+    expect(post.mock.calls[0][0]).toMatchObject({ chapter_indices: [1, 2] });
+  },
+);
+
+it("restores confirmation when the draft returns to the applied range", async () => {
+  history.replaceState(null, "", "/books/b");
+  inspectBook();
+  render(<App />);
+  const range = await screen.findByLabelText("Chapter range");
+  fireEvent.change(range, { target: { value: "1-2" } });
+  await click("Apply range");
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  fireEvent.change(range, { target: { value: "3" } });
+  expect(screen.queryByText("Create audiobook")).toBeNull();
+  fireEvent.change(range, { target: { value: " 1-2 " } });
+  expect(await screen.findByLabelText(/I accept/)).not.toBeChecked();
+  fireEvent.click(screen.getByLabelText(/I accept/));
+  expect(screen.getByText("Create audiobook")).toBeEnabled();
+});
+
+it("blocks stale submissions and discards consent after every rejected range", async () => {
+  history.replaceState(null, "", "/books/b");
+  inspectBook();
+  const post = vi.spyOn(api, "create").mockResolvedValue(job);
+  render(<App />);
+  const range = await screen.findByLabelText("Chapter range");
+  const apply = (value: string) => {
+    fireEvent.change(range, { target: { value } });
+    fireEvent.click(screen.getByText("Apply range"));
+  };
+  apply("1-3");
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  const submit = screen.getByText("Create audiobook");
+  expect(submit).toBeEnabled();
+  for (const value of ["2,", "3-1", "4", "1-4", "garbage", ""]) {
+    apply(value);
+    expect(range).toHaveAttribute("aria-invalid", "true");
+    expect(range).toHaveAccessibleDescription(
+      "Enter valid chapter numbers or ranges.",
+    );
+    expect(screen.getByText(/Fix or clear/)).toBeInTheDocument();
+    expect(screen.queryByText("Create audiobook")).toBeNull();
+    expect(screen.queryByLabelText(/I accept/)).toBeNull();
+    fireEvent.submit(range.closest("form")!);
+    fireEvent.click(submit);
+    expect(post).not.toHaveBeenCalled();
+  }
+  apply("2");
+  expect(await screen.findByLabelText(/I accept/)).not.toBeChecked();
+  expect(screen.getByText("Create audiobook")).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/I accept/));
+  apply("2,");
+  fireEvent.change(range, { target: { value: "" } });
+  expect(await screen.findByLabelText(/I accept/)).not.toBeChecked();
+  apply("0");
+  fireEvent.click(screen.getByLabelText("1"));
+  expect(range).toHaveAttribute("aria-invalid", "false");
+  expect(await screen.findByLabelText(/I accept/)).not.toBeChecked();
+  apply("3-1");
+  await click("Clear");
+  expect(range).toHaveValue("");
+  expect(screen.getByText(/Select chapters to continue/)).toBeInTheDocument();
+  apply("2,");
+  await click("Select all");
+  expect(screen.queryByText(/Enter valid chapter/)).toBeNull();
+  expect(await screen.findByLabelText(/I accept/)).not.toBeChecked();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["en", "Chapter range", "Apply range", "Change book"],
+  ["zh", "章节范围", "应用范围", "更换书籍"],
+])(
+  "separates the %s range row and book action for mobile layout",
+  async (lang, label, apply, change) => {
+    localStorage.setItem("eta_lang", lang);
+    history.replaceState(null, "", "/books/b");
+    inspectBook();
+    render(<App />);
+    const input = await screen.findByLabelText(label);
+    fireEvent.change(input, { target: { value: "1-5, 8, 20-25" } });
+    expect(input).toHaveAttribute("type", "text");
+    expect(input).toHaveClass("range-input");
+    expect(input.parentElement).toHaveClass("range-row");
+    expect(within(input.parentElement!).getAllByRole("button")).toEqual([
+      screen.getByText(apply),
+    ]);
+    expect(screen.getByText(change).parentElement).toHaveClass("book-card");
+  },
+);
+
+it.each([
+  [1, 3],
+  [1, 4],
+])(
+  "validates reused chapters %i and %i against the current book",
+  async (first, last) => {
+    history.replaceState(null, "", "/jobs/a");
+    const price = inspectBook();
+    vi.mocked(api.detail).mockResolvedValue({
+      ...job,
+      config: { ...job.config, chapter_indices: [first, last] },
+    });
+    render(<App />);
+    await click("Reuse settings");
+    await screen.findByText(/All 3 chapters are selected/);
+    expect(screen.getByLabelText("2")).toBeChecked();
+    expect(localStorage.getItem("eta_studio_prefs_v1")).not.toMatch(
+      /book_id|chapter_indices/,
+    );
+    if (last === 4) {
+      expect(screen.queryByText(/Select previous chapters/)).toBeNull();
+      return;
+    }
+    expect(screen.getByText(/Previous job used: 1, 3/)).toBeInTheDocument();
+    await click("Select previous chapters (2)");
+    expect(screen.getByLabelText("2")).not.toBeChecked();
+    await screen.findByText("Create audiobook");
+    expect(price.mock.calls.at(-1)?.[1].chapter_indices).toEqual([1, 3]);
+    expect(screen.getByText(/2 of 3 chapters selected/)).toBeInTheDocument();
+  },
+);
+
+it.each([true, false])(
+  "keeps book metadata with an unavailable provider (previously inspected %s)",
+  async (loaded) => {
+    history.replaceState(null, "", "/books/b");
+    inspectBook();
+    const unavailable = {
+      ...provider,
+      id: "piper",
+      display_name: "Piper",
+      available: false,
+    };
+    vi.mocked(api.providers).mockResolvedValue({
+      providers: loaded ? [provider, unavailable] : [unavailable],
+      version: 1,
+    });
+    if (!loaded)
+      vi.mocked(api.books).mockResolvedValue([
+        { ...book, created_at: 0, cover_url: "/cover" },
+      ]);
+    render(<App />);
+    if (loaded) {
+      await screen.findByText("Create audiobook");
+      await click("Piper");
+    }
+    await screen.findByText(/Configure provider to inspect/);
+    expect(await screen.findByText("Book")).toBeInTheDocument();
+    expect(screen.getByText("Change book")).toHaveAttribute("href", "/");
+    if (!loaded) {
+      expect(document.querySelector(".book-cover img")).toHaveAttribute(
+        "src",
+        "/cover",
+      );
+      expect(screen.getByText(/Author · 1.0 KB/)).toBeInTheDocument();
+      expect(api.inspect).not.toHaveBeenCalled();
+    }
+    expect(screen.queryByLabelText("Chapter range")).toBeNull();
+    expect(screen.queryByText("Create audiobook")).toBeNull();
+  },
+);

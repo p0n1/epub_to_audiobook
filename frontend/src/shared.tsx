@@ -135,3 +135,17 @@ export function AudioToolsGuide() {
     </a>
   );
 }
+
+export function providerName(id: string) {
+  return (
+    (
+      {
+        openai: "OpenAI",
+        edge: "Edge",
+        azure: "Azure",
+        gemini: "Gemini",
+        piper: "Piper",
+      } as Record<string, string>
+    )[id] ?? id
+  );
+}

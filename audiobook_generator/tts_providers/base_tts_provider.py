@@ -27,8 +27,7 @@ class CostEstimate:
             raise ValueError("Invalid cost kind or amount")
 
 
-class BaseTTSProvider:  # Base interface for TTS providers
-    # Base provider interface
+class BaseTTSProvider:
     def __init__(self, config: GeneralConfig):
         self.config = config
         self.validate_config()

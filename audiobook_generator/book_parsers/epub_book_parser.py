@@ -1,7 +1,7 @@
 import logging
 import posixpath
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from itertools import chain, dropwhile, groupby, pairwise
 from urllib.parse import quote, unquote, urlsplit
@@ -59,8 +59,50 @@ _LEADING_NOTE_MARKER = re.compile(
     rf"(?:[注註]{_NUMBER_MARKER}|{_SYMBOL_MARKER})(?=\s|$))\s*"
 )
 _BACK_ARROW = re.compile(r"[↩⤴↑↺⏎][\ufe0e\ufe0f]?")
-_ENDNOTE_NUMBER = re.compile(r'(?<!\d\.)(?<=[a-zA-Z.,!?;”")])(?!\d+\.\d)\d+')
+# Keep legacy word2 markers, but spare single-letter labels, acronyms and decimals.
+_ENDNOTE_NUMBER = re.compile(r'(?<!\d[.,])(?:(?<=[a-z]{3})|(?<=[.,!?;”")]))(?!\d+[.,]\d)\d+\b')
+_PLAIN_MARKER = re.compile(r"\[(?:\d+|[a-zA-Z])\]")
+_CJK = r"[\u3001-\u30ff\u3400-\u9fff\uf900-\ufaff\U00020000-\U000323af，。！？：；（）“”‘’]"
+_SOFT_WRAP = re.compile(rf"(?<={_CJK})\r?\n(?={_CJK})")
+_PLAIN_REFERENCE = re.compile(rf"(?<!\])(?!\[\d+\]\[){_PLAIN_MARKER.pattern}(?!\w)")
+_HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 _REFERENCE_NUMBER = re.compile(r"\[\d+(\.\d+)?\]")
+
+
+def _is_display_none(style: str) -> bool:
+    style = re.sub(r"/\*.*?\*/", " ", style, flags=re.S).lower()
+    # Quoted strings and functions may contain semicolons.
+    if "/*" in style or any(c in style for c in "'\"()"):
+        return False
+    hidden = important = False
+    for declaration in style.split(";"):
+        prop, _, value = declaration.partition(":")
+        if prop.strip() != "display":
+            continue
+        match = re.fullmatch(r"\s*([\w-]+)(?:\s*(!\s*important))?\s*", value)
+        if not match:
+            return False
+        if match[2] or not important:
+            important = bool(match[2])
+            hidden = match[1] == "none"
+    return hidden
+
+
+def _illustration_captions(body):
+    # Gutenberg sometimes substitutes an empty span for an illustration.
+    image = 'img, svg, [id^="img_images_"]'
+    for node in body.select("figcaption, .caption, .figcaption, h1, h2, h3"):
+        if node.name == "figcaption":
+            yield node
+            continue
+        figure = node.find_parent("figure") or node.find_parent("div", class_="fig")
+        if figure and figure.select_one(image):
+            yield node
+        elif {"caption", "figcaption"}.intersection(node.get("class", "").split()):
+            previous = node.find_previous_sibling(lambda tag: tag.name != "br")
+            if previous and (previous.name in ("img", "svg") or previous.get("id", "").startswith("img_images_")
+                             or previous.select_one(image)):
+                yield node
 
 
 def _strip_url(match: re.Match[str]) -> str:
@@ -132,6 +174,8 @@ class _SpineDocument:
     soup: BeautifulSoup
     body: Tag
     title: str
+    excluded_ids: set[str]
+    captions: list[Tag]
 
 
 class EpubBookParser(BaseBookParser):
@@ -143,9 +187,6 @@ class EpubBookParser(BaseBookParser):
         self._conversion_mode = "none"
         self._converter = None
         self.book = read_book(self.config.input_file)
-
-    def __str__(self) -> str:
-        return super().__str__()
 
     def validate_config(self):
         if self.config.input_file is None:
@@ -231,7 +272,7 @@ class EpubBookParser(BaseBookParser):
         for spine_index, doc in enumerate(documents):
             notes = inline_notes.get(id(doc.body), ())
             paragraphs = list(self._paragraphs(doc.body, notes, rules))
-            display = self._display_title(doc, toc, paragraphs)
+            display = self._display_title(doc, toc, paragraphs, notes, rules)
             if break_string.strip() == BREAK_MARKER:
                 text = MarkedText(tuple(self._convert(p) for p in paragraphs))
             else:
@@ -245,8 +286,8 @@ class EpubBookParser(BaseBookParser):
             yield ParsedChapter(idx, self._convert(display), text, doc.path, spine_index)
             doc.soup.decompose()
 
-    def _paragraphs(self, body, notes, rules):
-        for nodes in self._blocks(body):
+    def _paragraphs(self, body, notes, rules, skip=()):
+        for nodes in self._blocks(body, skip):
             raw = self._prose(nodes, notes)
             if self.config.newline_mode == "single":
                 parts = raw.split("\n")
@@ -256,26 +297,51 @@ class EpubBookParser(BaseBookParser):
                 parts = [raw]
             # Rules are scoped to each paragraph so even \s+ cannot erase pauses.
             for part in parts:
-                part = re.sub(r"\s+", " ", part.strip())
+                part = _SOFT_WRAP.sub("", part)
+                part = re.sub(r"[^\S\u3000]+", " ", part.strip())
                 if part:
                     cleaned = self._replace(part, rules).strip()
                     if cleaned:
                         yield cleaned
 
-    def _display_title(self, doc, toc, paragraphs):
+    def _display_title(self, doc, toc, paragraphs, notes, rules):
         if self.config.title_mode == "tag_text":
             title = _label(doc.title)
             if not _symbol_only(title):
                 return title
             return self._first_tag(doc.body) or "<blank>"
         if self.config.title_mode == "auto":
-            if doc.path in toc:
-                return toc[doc.path]
-            for level in ("h1", "h2", "h3"):
-                for node in doc.body.find_all(level):
-                    heading = _label(" ".join("".join(block) for block in self._blocks(node)))
-                    if _effective(heading):
-                        return heading
+            candidates = {entry for entry in toc.get(doc.path, ()) if entry[0] not in doc.excluded_ids}
+            choices = {entry for entry in candidates if not entry[0]} or candidates
+            if len(choices) == 1:
+                _, label = next(iter(choices))
+                if _effective(label):
+                    return label
+
+            # Gutenberg often repeats a later heading verbatim in the XHTML title.
+            captions = [tag for tag in doc.captions if tag.parent is not None]
+            skip = {id(t) for tag in captions for t in tag.strings}
+            rejected = {_label(tag.get_text(" ")) for tag in captions}
+            opening = []
+            preceding = 0
+            after_contents = False
+            for node in doc.body.descendants:
+                if type(node) in (NavigableString, CData):
+                    if id(node) not in skip and preceding <= 1000 and node.strip():
+                        if not node.find_parent("blockquote") and not node.find_parent(class_="epigraph"):
+                            preceding += len(node.strip())
+                elif node.name and (node.name == "nav" or "toc" in node.get("class", "").split()):
+                    after_contents = True
+                elif node.name in ("h1", "h2", "h3"):
+                    if not after_contents and preceding <= 200:
+                        opening.append(node)
+                    elif after_contents or preceding > 1000 or any(id(t) in skip for t in node.strings):
+                        # Allow a matching title after a short introductory passage.
+                        rejected.add(_label(node.get_text(" ")))
+            for node in sorted(opening, key=lambda tag: tag.name):
+                heading = _label(" ".join("".join(block) for block in self._blocks(node, skip)))
+                if _effective(heading):
+                    return heading
             # EbookLib rebuilds the head and usually discards the original title.
             title = doc.title
             if doc.item.content:
@@ -285,10 +351,14 @@ class EpubBookParser(BaseBookParser):
                     title = title_node.get_text()
                 original.decompose()
             title = _label(title)
-            if (_effective(title) and title.casefold() not in _GENERIC_TITLES
+            if doc.excluded_ids and title.casefold().startswith("the project gutenberg ebook of "):
+                return self._metadata("title", "Untitled")
+            if (_effective(title) and title not in rejected and title.casefold() not in _GENERIC_TITLES
                     and title.casefold() != _label(self._metadata("title", "Untitled")).casefold()
                     and not _DOCUMENT_ID.fullmatch(title)):
                 return title
+            if captions:
+                paragraphs = self._paragraphs(doc.body, notes, rules, skip)
         prefix = _label(" ".join(dropwhile(_symbol_only, paragraphs)))[:60].strip()
         return "Untitled" if _symbol_only(prefix) else prefix
 
@@ -302,7 +372,7 @@ class EpubBookParser(BaseBookParser):
         return ""
 
     @staticmethod
-    def _blocks(body):
+    def _blocks(body, skip=()):
         nodes = []
         previous = None
         for node in body.descendants:
@@ -311,6 +381,8 @@ class EpubBookParser(BaseBookParser):
                     yield nodes
                     nodes = []
             elif type(node) in (NavigableString, CData):
+                if id(node) in skip:
+                    continue
                 block = next((parent for parent in node.parents if parent.name in _BLOCK_TAGS), None)
                 if nodes and block is not previous:
                     yield nodes
@@ -376,26 +448,47 @@ class EpubBookParser(BaseBookParser):
 
         if isinstance(self.book.toc, (list, tuple)):
             visit(self.book.toc)
-        titles = {}
-        for path, candidates in entries.items():
-            direct = {entry for entry in candidates if not entry[0]}
-            choices = direct or candidates
-            if len(choices) == 1:
-                _, label = next(iter(choices))
-                if _effective(label):
-                    titles[path] = label
-        return titles
+        return entries
 
     def _spine_documents(self):
+        gutenberg = any(
+            "project gutenberg" in (value or "").casefold()
+            for value, _ in self.book.get_metadata("DC", "publisher")
+        )
         for idref, _ in self.book.spine:
             item = self.book.get_item_with_id(idref)
             if item is None or item.get_type() != ebooklib.ITEM_DOCUMENT:
                 raise ValueError(f"Missing or invalid spine document idref {idref!r}. Repair or re-export the EPUB.")
             soup = BeautifulSoup(item.get_content(), "lxml-xml")
             title = soup.title.get_text() if soup.title else ""
-            for tag in reversed(soup.find_all(("head", "title", "style", "script", "noscript"))):
+            # Identify image associations before decorative SVGs are removed.
+            captions = list(_illustration_captions(soup.body or soup)) if self.config.title_mode == "auto" else []
+            excluded = set()
+            for tag in reversed(soup.find_all(True)):
+                pg_id = tag.get("id") in ("pg-header", "pg-footer")
+                pg_class = "pg-boilerplate" in tag.get("class", "").split()
+                if (pg_id or pg_class) and (
+                    gutenberg or (pg_id and pg_class) or "project gutenberg" in tag.get_text(" ").casefold()
+                ):
+                    if tag.has_attr("id"):
+                        excluded.add(tag["id"])
+                    excluded.update(child["id"] for child in tag.find_all(id=True))
+                elif not (
+                    tag.name in ("head", "title", "style", "script", "noscript")
+                    or tag.name == "svg" and not any(
+                        t.get_text(strip=True) for t in tag.find_all(("text", "tspan"))
+                    )
+                    or tag.name in ("rt", "rp") and tag.find_parent("ruby")
+                    or tag.has_attr("hidden") or tag.get("aria-hidden", "").lower() == "true"
+                    or tag.has_attr("style") and _is_display_none(tag["style"])
+                    or self._has_epub_type(tag, "pagebreak") or tag.get("role") == "doc-pagebreak"
+                ):
+                    continue
                 tag.decompose()
-            yield _SpineDocument(posixpath.normpath(item.get_name()), item, soup, soup.body or soup, title)
+            body = soup.body or soup
+            if excluded:
+                excluded.difference_update(tag["id"] for tag in body.find_all(id=True))
+            yield _SpineDocument(posixpath.normpath(item.get_name()), item, soup, body, title, excluded, captions)
 
     def _remove_reference_markers(self, text: str) -> str:
         if self.config.remove_endnotes:
@@ -430,6 +523,10 @@ class EpubBookParser(BaseBookParser):
         # Resolve every citation before removing any targets. Group by container
         # identity because several fragment IDs can point into the same note.
         paths = {id(soup): path for path, soup in documents}
+        targets = defaultdict(dict)
+        for _, soup in documents:
+            for tag in soup.find_all(id=True):
+                targets[id(soup)].setdefault(tag["id"], tag)
         target_matches, marker_matches, backlink_candidates = [], [], []
         references = defaultdict(list)
         containers = {}
@@ -446,7 +543,7 @@ class EpubBookParser(BaseBookParser):
                     _FOOTNOTE_MARKER.fullmatch(label)
                 )
                 target_soup, fragment = resolve(path, soup, anchor["href"])
-                target = target_soup.find(id=fragment) if target_soup is not None else None
+                target = targets[id(target_soup)].get(fragment)
                 container = self._note_container(target)
                 if container is None or any(parent is container for parent in anchor.parents):
                     continue
@@ -492,13 +589,13 @@ class EpubBookParser(BaseBookParser):
             if needs_backlink and not returning_links:
                 continue
             key = id(container)
-            containers[key] = container
+            containers[key] = (container, target_soup)
             references[key].append((source, anchor, citation))
             backlinks[key].update(returning_links)
             backlink_ids.update(returning_links)
 
         note_texts = {}
-        for key, container in containers.items():
+        for key, (container, _) in containers.items():
             references[key] = [ref for ref in references[key] if id(ref[1]) not in backlink_ids]
             if not references[key]:
                 continue
@@ -511,8 +608,10 @@ class EpubBookParser(BaseBookParser):
                 note_text = " ".join(note_text.split())
                 note_texts[key] = _LEADING_NOTE_MARKER.sub("", note_text, count=1)
 
-        for key, container in containers.items():
+        changed = set()
+        for key, (container, target_soup) in containers.items():
             if references[key] and container.parent is not None:
+                changed.add(id(target_soup))
                 container.decompose()
 
         inline_notes = defaultdict(set)
@@ -527,7 +626,78 @@ class EpubBookParser(BaseBookParser):
                     inline_notes[id(source)].add(id(node))
                 else:
                     citation.decompose()
+        for _, body in documents:
+            removed = self._plain_notes(body, inline_notes[id(body)])
+            if (removed or id(body) in changed) and not inline_notes[id(body)] and self._is_note_shell(body):
+                body.clear()
         return inline_notes
+
+    def _is_note_shell(self, body):
+        remaining = [t for t in body.strings if t.strip()]
+        if not remaining or not all(t.find_parent(_HEADINGS) for t in remaining):
+            return False
+        if _label(body.get_text()).casefold() in ("notes", "endnotes", "footnotes", "rearnotes", "注释", "註釋"):
+            return True
+        return all(any(self._is_notes_section(parent) for parent in t.parents) for t in remaining)
+
+    def _is_notes_section(self, tag):
+        roles = tag.get("role", "").split()
+        return any(
+            self._has_epub_type(tag, kind) or f"doc-{kind}" in roles or kind in roles
+            for kind in ("endnotes", "footnotes", "rearnotes")
+        )
+
+    def _plain_notes(self, body, inline):
+        notes = [
+            p for p in body.find_all("p")
+            if "footnote" in p.get("class", "").split()
+            and (self._is_typed_note(p) or _PLAIN_MARKER.match(p.get_text().lstrip()))
+        ]
+        if not notes:
+            return False
+
+        # Match only one-to-one pairs within this spine item. Never treat a
+        # linked citation or text inside another note as a plain reference.
+        definitions = defaultdict(list)
+        for note in notes:
+            text = note.get_text().strip()
+            marker = _PLAIN_MARKER.match(text)
+            if marker:
+                definitions[marker[0]].append((note, text[marker.end():].strip()))
+        note_ids = {id(note) for note in notes}
+        candidates = [
+            node for node in body.strings
+            if "[" in node and id(node) not in inline
+            and not any(id(p) in note_ids or p.name in ("a", "code", "pre", "kbd", "samp") for p in node.parents)
+        ]
+        counts = Counter(label for node in candidates for label in _PLAIN_REFERENCE.findall(node))
+        remove = self.config.footnote_mode == "remove"
+        if remove:
+            for note in notes:
+                note.decompose()
+
+        changed = remove
+        for node in candidates:
+            start = 0
+            for marker in _PLAIN_REFERENCE.finditer(node):
+                label = marker[0]
+                if counts[label] != 1 or len(definitions[label]) != 1:
+                    continue
+                note, text = definitions[label][0]
+                node.insert_before(node[start:marker.start()])
+                start = marker.end()
+                if not remove:
+                    note.decompose()
+                    formatted = self._format_inline_note(text)
+                    if start < len(node) and node[start] in _SENTENCE_PUNCTUATION:
+                        formatted = formatted.rstrip()
+                    spoken = NavigableString(formatted)
+                    inline.add(id(spoken))
+                    node.insert_before(spoken)
+            if start:
+                node.replace_with(node[start:])
+                changed = True
+        return changed
 
     @staticmethod
     def _has_epub_type(tag, value: str) -> bool:

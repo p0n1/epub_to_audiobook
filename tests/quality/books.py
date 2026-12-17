@@ -32,6 +32,23 @@ BOOKS = {
          "<p>¡Qué&#160;d&#xED;a! —dijo <strong>Inés</strong>.</p>"
          "<p>¿Otro café, se&#241;or?</p>"),
     ],
+    "markup": [
+        ("story.xhtml", "1", "Story",
+         '<h2><img src="art.jpg"/><span class="caption">Sketch</span>旅</h2>'
+         '<p><ruby>東京<rp>(</rp><rt>とうきょう</rt><rp>)</rp></ruby>'
+         '<span hidden="hidden">A</span><span aria-hidden="true">B</span>'
+         '<span style="color:red; DISPLAY: none !important">C</span>'
+         '<svg><rect/></svg><svg><text>D</text></svg><ruby>旅</ruby>'
+         '<svg aria-hidden="true"><text>Hidden</text></svg><span epub:type="pagebreak">12</span>'
+         '<span role="doc-pagebreak">13</span>へ。</p>'),
+    ],
+
+    "links": [
+        ("story.xhtml", "Story", "Story",
+         "<p>" + "".join(f'X<a href="#fn{i}">[1]</a>' for i in range(300)) + "</p>"
+         + "".join(f'<aside id="fn{i}">Note {i}</aside>' for i in range(300))
+         + '<p id="fn0">Duplicate ID</p>'),
+    ],
 }
 
 

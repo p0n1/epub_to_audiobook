@@ -211,6 +211,132 @@ class TestEpubParserRegressions(unittest.TestCase):
         self.book.add_item(item)
         self.book.spine.append((chapter_id, "yes"))
 
+    def test_local_plain_notes_and_ambiguous_markers(self):
+        self.add_chapter("one", '<body><p>A[a][2]</p><p class="footnote">[a] First</p></body>')
+        self.add_chapter("two", '<body><p>B[a][2][2]</p><p class="footnote">[a] Second</p>'
+                         '<p class="footnote">[2] Uncertain</p></body>')
+        self.config.language = "zh-CN"
+        self.config.footnote_mode = "inline"
+        self.assertEqual([t for _, t in self.parser.get_chapters(" ")], [
+            "A（注解：First 回到正文）[2]", "B（注解：Second 回到正文）[2][2] [2] Uncertain"])
+        self.config.footnote_mode = "remove"
+        self.assertEqual([t for _, t in self.parser.get_chapters(" ")], ["A[2]", "B[2][2]"])
+
+    def test_dedication_with_notes(self):
+        self.add_chapter("linked", '<body><h1>For Alice<a href="#fn1">[1]</a></h1>'
+                         '<aside id="fn1">With love</aside></body>')
+        self.add_chapter("plain", '<body><h1>For Alice[1]</h1><p class="footnote">[1] With love</p></body>')
+        self.add_chapter("unlinked", '<body><h1>For Alice</h1><p class="footnote">[1] With love</p></body>')
+        self.config.language = "en"
+        for mode in ("remove", "inline"):
+            with self.subTest(mode=mode):
+                self.config.footnote_mode = mode
+                expected = "For Alice" + (" (Note: With love End of note.)" if mode == "inline" else "")
+                last = "For Alice" + (" [1] With love" if mode == "inline" else "")
+                self.assertEqual([c.text for c in self.parser.get_parsed_chapters(" ")], [expected, expected, last])
+
+    def test_footnote_class_alone_does_not_identify_a_note(self):
+        self.add_chapter("a", '<body><h1>For Alice</h1><p class="footnote">For my sister</p>'
+                         '<p class="footnote" role="doc-footnote">Actual note</p></body>')
+        self.config.footnote_mode = "remove"
+        self.assertEqual(self.parser.get_chapters(" ")[0][1], "For Alice For my sister")
+
+    def test_semantic_notes_section_and_inline_heading(self):
+        self.add_chapter("a", '<body><section role="doc-endnotes"><h2>Anmerkungen</h2>'
+                         '<p class="footnote">[1] Text</p></section></body>')
+        self.add_chapter("b", '<body><section role="doc-endnotes"><h2>Notes[1]</h2>'
+                         '<p class="footnote">[1] Text</p></section></body>')
+        self.config.footnote_mode = "remove"
+        self.assertEqual(self.parser.get_parsed_chapters(" "), [])
+        self.config.footnote_mode = "inline"
+        self.assertIn("Text", self.parser.get_parsed_chapters(" ")[1].text)
+
+    def test_caption_after_image_and_break(self):
+        self.add_chapter("a", '<body><h2><img/><br/><span class="caption">Plate</span>Story</h2></body>')
+        self.assertEqual(self.parser.get_chapters(" "), [("Story", "PlateStory")])
+
+    def test_literal_markers(self):
+        self.add_chapter("a", '<body><p><code>data[1]</code> equals 7.</p><pre>arr[a]</pre>'
+                         '<p><kbd>key[2]</kbd> <samp>val[b]</samp> x[3][4]</p>'
+                         + "".join(f'<p class="footnote">[{i}] Explanation</p>' for i in "1a2b34") + '</body>')
+        for mode in ("remove", "inline"):
+            with self.subTest(mode=mode):
+                self.config.footnote_mode = mode
+                self.assertTrue(self.parser.get_chapters(" ")[0][1].startswith(
+                    "data[1] equals 7. arr[a] key[2] val[b] x[3][4]"))
+
+    def test_publisher_content(self):
+        self.add_chapter("a", '<body><p id="pg-header">Visible</p><p id="pg-footer">Rest</p>'
+                         '<div class="pg-boilerplate">Publisher</div></body>')
+        self.assertEqual(self.parser.get_chapters(" ")[0][1], "Visible Rest Publisher")
+
+    def test_css_comment_does_not_join_display_value(self):
+        self.add_chapter("a", '<body><p style="display:no/**/ne">Visible</p></body>')
+        self.assertEqual(self.parser.get_chapters(" ")[0][1], "Visible")
+
+    def test_inline_css_visibility(self):
+        self.add_chapter("a", '<body><p style="/* color:red; display:none; */">Visible</p>'
+                         '<p style="display:none; display:block">Shown</p>'
+                         '<p style="display:block !important; display:none">Important</p>'
+                         '<p style="display:none !important; display:block">Hidden</p>'
+                         '<p style="display:block;display: none ! important">Hidden</p>'
+                         '<p aria-hidden="false">Here</p></body>')
+        self.assertEqual(self.parser.get_chapters(" ")[0][1], "Visible Shown Important Here")
+
+    def test_real_headings_and_illustrations(self):
+        self.add_chapter("a", '<body><h2 class="caption">Chapter Nine</h2><p>We began.</p></body>')
+        self.add_chapter("b", '<body><figure><h2>Poem</h2></figure><p>Verse</p></body>')
+        self.add_chapter("c", '<body><figure><img/><h2>Plate</h2><p>Prose</p></figure></body>')
+        self.add_chapter("d", '<body><div class="fig"><svg><rect/></svg><h2>Map</h2></div><h3>Story</h3></body>')
+        self.assertEqual(self.parser.get_chapters(" "), [
+            ("Chapter Nine", "Chapter Nine We began."), ("Poem", "Poem Verse"),
+            ("Prose", "Plate Prose"), ("Story", "Map Story")])
+
+    def test_title_after_epigraph(self):
+        self.add_chapter("a", "<html><head><title>Arrival</title></head><body><blockquote>"
+                         + "Long introduction " * 30 + "</blockquote><h2>Arrival</h2></body></html>")
+        self.assertEqual(self.parser.get_chapters(" ")[0][0], "Arrival")
+
+    def test_title_after_contents_is_a_later_heading(self):
+        self.add_chapter("a", '<html><head><title>Arrival</title></head><body><p class="toc">'
+                         + "Contents " * 40 + "</p><h2>Arrival</h2></body></html>")
+        self.assertTrue(self.parser.get_chapters(" ")[0][0].startswith("Contents"))
+
+    def test_mixed_script_spacing(self):
+        self.add_chapter("a", "<p>甲 Latin 乙　丙&#10;ABC&#10;丁 戊</p>")
+        self.assertEqual(self.parser.get_chapters(" ")[0][1], "甲 Latin 乙　丙 ABC 丁 戊")
+
+    def test_localized_numbers(self):
+        self.config.remove_endnotes = True
+        text = "1,000 1,5 3.14 volume in-i8."
+        self.add_chapter("a", f"<p>{text}</p>")
+        self.assertEqual(self.parser.get_chapters(" ")[0][1], text)
+
+    def test_pg_toc_and_standalone_license(self):
+        self.book.add_metadata("DC", "publisher", "Project Gutenberg")
+        self.add_chapter("one", '<body><div id="pg-header">Header</div><p id="story">Imprint</p>'
+                         '<div class="pg-boilerplate"><h2 id="legal">License</h2></div></body>')
+        self.add_chapter("two", '<body><div id="pg-footer">License</div></body>')
+        self.book.toc = [epub.Link("one.xhtml#story", "Story"), epub.Link("one.xhtml#legal", "License")]
+        chapter, = self.parser.get_parsed_chapters(" ")
+        self.assertEqual((chapter.display_title, chapter.text), ("Story", "Imprint"))
+
+    def test_caption_before_prose_is_not_a_title(self):
+        self.add_chapter("a", '<body><figure><img/><figcaption>Sketch</figcaption></figure>'
+                         '<div class="caption">Copyright</div><p>Story begins.</p></body>')
+        self.assertEqual(self.parser.get_chapters(" "), [("Story begins.", "Sketch Copyright Story begins.")])
+
+    def test_cjk_breaks_and_spaces(self):
+        self.add_chapter("a", "<body><p>甲\r\n乙 あ\nイ。\n字　文<br/>春\n\n夏</p><p>秋</p></body>")
+        self.assertEqual(self.parser.get_chapters("|")[0][1], "甲乙 あイ。字　文|春|夏|秋")
+        self.config.newline_mode = "single"
+        self.assertEqual(self.parser.get_chapters("|")[0][1], "甲|乙 あ|イ。|字　文|春|夏|秋")
+
+    def test_endnote_tokens(self):
+        self.config.remove_endnotes = True
+        self.add_chapter("a", "<p>Table A2 B12 R2D2 in-i8. MP3 word2</p>")
+        self.assertEqual(self.parser.get_chapters(" ")[0][1], "Table A2 B12 R2D2 in-i8. MP3 word")
+
     def test_same_file_footnote_modes_and_spoken_markers(self):
         self.add_chapter("chapter", (
             '<body xmlns:epub="http://www.idpf.org/2007/ops">'

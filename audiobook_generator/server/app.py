@@ -19,7 +19,8 @@ from starlette.staticfiles import StaticFiles
 from . import credentials, providers, streaming
 from . import models as m
 from .config import ServerConfig
-from .job_manager import JobManager, book, quote_response
+from .job_manager import JobManager, book
+from .job_views import quote_response
 from .security import AuthManager, SecurityMiddleware, error_response
 from .storage import open_verified_file, receive_upload
 

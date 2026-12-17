@@ -162,9 +162,6 @@ class EdgeTTSProvider(BaseTTSProvider):
         self.price = 0.000
         super().__init__(config)
 
-    def __str__(self) -> str:
-        return f"{self.config}"
-
     def validate_config(self):
         self.config.break_duration = validate_break_duration(self.config.break_duration)
         # no need to send request to edge-tts to get supported voices, just use the hardcoded list.

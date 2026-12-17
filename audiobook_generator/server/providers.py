@@ -489,7 +489,8 @@ def choices(config, name, source, params, cache=None):
     if name == "piper":
         from audiobook_generator.tts_providers import piper_tts_provider as pp
 
-        if params.get("deployment", deployment(config)) != deployment(config):
+        mode = deployment(config)
+        if params.get("deployment", mode) != mode:
             raise Problem(422, "invalid_deployment")
         lang = params.get("language", "en_US")
         voice = params.get("voice_name")
@@ -519,11 +520,14 @@ def choices(config, name, source, params, cache=None):
         identifier = params.get("endpoint_id", "official")
         item = profile(config, identifier)
         if source == "models":
-            values = (
-                ["tts-1"]
-                if item.get("preset") == "kokoro"
-                else ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"]
-            )
+            if item.get("preset") == "kokoro":
+                values = ["tts-1"]
+            else:
+                from audiobook_generator.tts_providers.openai_tts_provider import (
+                    get_openai_supported_models,
+                )
+
+                values = get_openai_supported_models()
         else:
             values, provenance = (
                 cache.get(identifier) if cache else discover(config, identifier)

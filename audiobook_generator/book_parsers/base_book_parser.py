@@ -15,8 +15,7 @@ class ParsedChapter:
     spine_index: int | None = None
 
 
-class BaseBookParser:  # Base interface for books parsers
-    # Base Book Parser interface
+class BaseBookParser:
     def __init__(self, config: GeneralConfig):
         self.config = config
         self.validate_config()
@@ -49,12 +48,8 @@ class BaseBookParser:  # Base interface for books parsers
                 for idx, (title, text) in enumerate(nonempty, 1)]
 
 
-# Common support methods for all book parsers
-
 def get_book_parser(config) -> BaseBookParser:
     if config.input_file.lower().endswith(f".{EPUB}"):
         from audiobook_generator.book_parsers.epub_book_parser import EpubBookParser
         return EpubBookParser(config)
-    # elif <- new book parser goes here
-    else:
-        raise NotImplementedError(f"Unsupported file format: {config.input_file}")
+    raise NotImplementedError(f"Unsupported file format: {config.input_file}")

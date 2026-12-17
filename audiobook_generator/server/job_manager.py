@@ -1,7 +1,6 @@
 """Durable admission, process supervision and publication reconciliation."""
 
 import json
-import mimetypes
 import os
 import re
 import sqlite3
@@ -21,11 +20,12 @@ from audiobook_generator.core.job_manifest import (
 
 from . import db, worker
 from ._files import check_root, is_link, private_directory, regular_file
+from .job_views import artifacts, job_summary, quote_response, retry_history, summary
 from .models import ACTIVE, CreateJobRequest, Problem
+from .publication import published
 from .storage import (
     canonical,
     checked_file,
-    open_verified_file,
     reserve,
     verify_owner,
 )
@@ -36,169 +36,11 @@ def uid(prefix):
     return prefix + "_" + uuid4().hex
 
 
-def quote_response(plan):
-    return dict(plan["quote"], quote_fingerprint=plan["digest"])
-
-
 def book(conn, bid):
     row = conn.execute("SELECT * FROM books WHERE book_id=?", (bid,)).fetchone()
     if not row:
         raise Problem(404, "book_not_found")
     return dict(row)
-
-
-def retry_history(conn, rows):
-    """Batch the page's output families, including tombstones for ownership."""
-    outputs = {row["output_id"] for row in rows}
-    if not outputs:
-        return {}
-    placeholders = ",".join("?" for _ in outputs)
-    counts = Counter()
-    visible = set()
-    children = {}
-    for job in conn.execute(
-        f"""SELECT job_id, parent_job_id, output_id, deleted FROM jobs
-        WHERE output_id IN ({placeholders}) ORDER BY created_at DESC, job_id DESC""",
-        tuple(outputs),
-    ):
-        counts[job["output_id"]] += 1
-        if not job["deleted"]:
-            visible.add(job["job_id"])
-            children.setdefault(job["parent_job_id"], []).append(job["job_id"])
-    return {
-        row["job_id"]: dict(
-            parent_deleted=row["parent_job_id"] is not None
-            and row["parent_job_id"] not in visible,
-            child_job_ids=children.get(row["job_id"], []),
-            output_shared=counts[row["output_id"]] > 1,
-        )
-        for row in rows
-    }
-
-
-def job_summary(conn, jid):
-    row = db.job(conn, jid)
-    return summary(row, db.chapter_counts(conn, [jid])[jid], retry_history(conn, [row]))
-
-
-def summary(row, counts, history, config=None):
-    metadata = json.loads(row["metadata"])
-    if config is None:
-        config = json.loads(row["config"])
-    tts = config["tts"]
-    options = tts["options"]
-    url = "/api/jobs/" + row["job_id"]
-    return dict(
-        job_id=row["job_id"],
-        book_id=row["book_id"],
-        output_id=row["output_id"],
-        parent_job_id=row["parent_job_id"],
-        **history[row["job_id"]],
-        status=row["status"],
-        created_at=row["created_at"],
-        updated_at=row["updated_at"],
-        last_seq=row["last_seq"],
-        error_code=row["error_code"],
-        book_ready=bool(row["book_ready"]),
-        detail_url=url,
-        events_url=url + "/events",
-        book_title=metadata["book_title"],
-        book_author=metadata["book_author"],
-        cover_url=metadata["cover_url"],
-        output_subdir=row["folder"],
-        tts_id=tts["id"],
-        voice_name=options.get("voice_name"),
-        model_name=options.get("model_name"),
-        output_format=options.get("output_format"),
-        output_m4b=config["output"]["output_m4b"],
-        total_chapters=sum(counts.values()),
-        completed_chapters=counts["completed"],
-        skipped_chapters=counts["skipped"],
-        failed_chapters=counts["failed"],
-    )
-
-
-def artifacts(conn, jid):
-    return [
-        dict(r)
-        for r in conn.execute(
-            """SELECT artifact_id,kind,filename,chapter_idx,mime,size_bytes,sha256 FROM artifacts
-        WHERE job_id=? ORDER BY chapter_idx IS NULL,chapter_idx,kind""",
-            (jid,),
-        )
-    ]
-
-
-def artifact(folder, name, sha, kind, idx=None):
-    with checked_file(folder, name, sha) as stream:
-        size = os.fstat(stream.fileno()).st_size
-    mime = (
-        {".m4b": "audio/mp4", ".opus": "audio/ogg", ".m4a": "audio/mp4"}.get(
-            Path(name).suffix
-        )
-        or mimetypes.guess_type(name)[0]
-        or "application/octet-stream"
-    )
-    return (kind, name, idx, mime, size, sha)
-
-
-def published(folder, row):
-    """Only records written by this run prove publication, including on restart."""
-    with open_verified_file(folder, ".eta_manifest.json") as f:
-        data = json.load(f)
-    plan = json.loads(row["plan"])
-    selection = json.loads(row["selection"])
-    if (
-        data["run_id"] != row["run_id"]
-        or data["selected_chapters"] != selection
-        or data["synthesis_fingerprint"] != plan["synthesis"]
-        or fingerprint(data["synthesis"]) != plan["synthesis"]
-        or data["source_fingerprint"] != plan["source"]
-    ):
-        raise ValueError("wrong run")
-    files = []
-    states = {}
-    for idx in selection:
-        record = data["chapters"].get(str(idx), {})
-        if record.get("run_id") != row["run_id"]:
-            continue
-        state = record["status"]
-        if state in ("skipped", "completed") and record["verified"]:
-            files.append(
-                artifact(
-                    folder, record["filename"], record["audio_sha256"], "audio", idx
-                )
-            )
-        elif state != "failed":
-            raise ValueError("invalid record")
-        states[idx] = state
-    for entry in data.get("published_files", []):
-        files.append(
-            artifact(
-                folder, entry["filename"], entry["sha256"], entry["kind"], entry["idx"]
-            )
-        )
-    status = data["status"]
-    if not data.get("completed_at") or status not in (
-        "succeeded",
-        "failed",
-        "partial",
-        "cancelled",
-    ):
-        status = "interrupted"
-    if status in ("succeeded", "partial"):
-        failed = list(states.values()).count("failed")
-        if (
-            len(states) != len(selection)
-            or (status == "succeeded" and failed)
-            or (status == "partial" and not 0 < failed < len(selection))
-        ):
-            raise ValueError("incomplete publication")
-        if status == "succeeded" and json.loads(row["config"])["output"]["output_m4b"]:
-            files.append(
-                artifact(folder, data["m4b_filename"], data["m4b_sha256"], "m4b")
-            )
-    return status, states, files, bool(data["book_ready"] and status == "succeeded")
 
 
 class JobManager:
