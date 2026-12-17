@@ -86,7 +86,7 @@ the service's `PATH` and restart the service.
 
 ## Run from source
 
-Use a checkout for development or unreleased changes. For the WebUI install Node.js 22.22.2+ on the 22.x line or 24.15.0+ on the 24.x line. The frontend also accepts Node.js 26+. The following works in PowerShell and POSIX shells.
+Use a checkout for development or unreleased changes. For the WebUI, use Node.js 26.15.0 (Active LTS) from [`.node-version`](../.node-version). The frontend supports 22.x from 22.22.2, 24.x from 24.15.0, and 26 or later. The following works in PowerShell and POSIX shells.
 
 ```sh
 git clone https://github.com/p0n1/epub_to_audiobook.git

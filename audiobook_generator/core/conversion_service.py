@@ -43,6 +43,7 @@ from audiobook_generator.utils.filename_sanitizer import (
     make_safe_filename,
     plan_chapter_paths,
 )
+from audiobook_generator.utils.logging_utils import redact_message
 from audiobook_generator.utils.pauses import MarkedText
 
 logger = logging.getLogger(__name__)
@@ -451,7 +452,7 @@ class ConversionService:
             except Exception as exc:
                 if cancel_event.is_set():
                     return
-                logger.debug("Chapter %s failed", idx, exc_info=True)
+                logger.debug("Chapter %s failed: %s", idx, redact_message(exc))
                 error = str(exc) or type(exc).__name__
                 event_type = "chapter_failed"
 

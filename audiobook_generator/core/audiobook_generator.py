@@ -1,6 +1,8 @@
 import json
 import logging
+import sys
 import threading
+from contextlib import nullcontext, redirect_stdout
 from copy import copy
 from dataclasses import asdict
 
@@ -25,16 +27,45 @@ from audiobook_generator.core.conversion_service import (
 )
 from audiobook_generator.core.job_manifest import JobManifest, input_hashes
 from audiobook_generator.tts_providers.base_tts_provider import get_tts_provider
+from audiobook_generator.utils.logging_utils import redact_message
 
 logger = logging.getLogger(__name__)
 
 
+EXIT_OK = 0
+EXIT_FAILURE = 1
+EXIT_USAGE = 2
+EXIT_PARTIAL = 3
+EXIT_DECLINED = 4
+EXIT_INTERRUPTED = 130
+
+
 def confirm_conversion():
-    logger.info("Do you want to continue? (y/n)")
-    answer = input()
-    if answer.lower() != "y":
-        logger.info("Aborted.")
-        exit(0)
+    print("Do you want to continue? (y/n)", file=sys.stderr)
+    try:
+        return input().lower() == "y"
+    except (EOFError, OSError):
+        return False
+
+
+def _preview(job, inspection):
+    config = job.config
+    skipped = sorted(job.skips)
+    return dict(
+        schema_version=1, book_title=inspection.book_title, book_author=inspection.book_author,
+        tts=config.tts, language=config.language, voice_name=config.voice_name, model_name=config.model_name,
+        chapter_start=config.chapter_start, chapter_end=job.indices[-1], total_chapters=len(job.expected),
+        selected_chapters=len(inspection.chapters), total_chars=inspection.total_chars,
+        skipped_count=len(skipped), skipped_chapters=skipped,
+        billable_count=len(job.indices) - len(skipped),
+        billable_chars=sum(ch.char_count for ch in inspection.chapters if ch.idx not in job.skips),
+        cost_estimate=asdict(inspection.cost_estimate),
+        chapters=[
+            dict(idx=ch.idx, title=ch.title, char_count=ch.char_count,
+                 action="reuse" if ch.idx in job.skips else "synthesize")
+            for ch in inspection.chapters
+        ],
+    )
 
 
 def _log_chapter_event(event: ConversionEvent) -> None:
@@ -46,9 +77,9 @@ def _log_chapter_event(event: ConversionEvent) -> None:
     elif event.event_type == "chapter_skipped":
         logger.info("Skipping chapter %s because the audio file exists: %s", idx, output_file)
     elif event.event_type == "chapter_failed":
-        logger.error("Error processing chapter %s, error: %s", idx, event.error)
+        logger.error("Error processing chapter %s: %s", idx, redact_message(event.error))
     elif event.event_type == "failed":
-        logger.error("Conversion failed: %s", event.error or "all selected chapters failed")
+        logger.error("Conversion failed: %s", redact_message(event.error or "see chapter errors"))
     elif event.event_type == "partial":
         logger.warning("Some chapters failed to convert.")
 
@@ -97,7 +128,7 @@ class AudiobookGenerator:
             logger.error("%s", exc)
             return False
         except Exception as e:
-            logger.exception("Error processing chapter %s, error: %s", idx, e)
+            logger.error("Error processing chapter %s: %s", idx, redact_message(e))
             return False
 
     def run(self, cancel_event=None) -> int:
@@ -105,6 +136,20 @@ class AudiobookGenerator:
             cancel_event = threading.Event()
         chapter_titles = {}
         declined = False
+        preview = None
+        result = None
+        # Packaging and publication can raise before convert returns its result.
+        progress = {"chapter_completed": [], "chapter_skipped": [], "chapter_failed": []}
+
+        def report_event(event):
+            if self.config.json and event.event_type in progress:
+                progress[event.event_type].append(event.chapter_idx)
+            _log_chapter_event(event)
+
+        def report_plan(job, inspection):
+            nonlocal preview
+            if self.config.preview and self.config.json:
+                preview = json.dumps(_preview(job, inspection), allow_nan=False)
 
         def report_inspection(inspection: BookInspection, chapter_count: int) -> None:
             self.book_title = inspection.book_title
@@ -126,21 +171,6 @@ class AudiobookGenerator:
                         f" ({estimate.note})" if estimate and estimate.note else "")
 
             if self.config.preview and self.config.json:
-                print(json.dumps({
-                    "book_title": inspection.book_title,
-                    "book_author": inspection.book_author,
-                    "tts": self.config.tts,
-                    "chapter_start": self.config.chapter_start,
-                    "chapter_end": self.config.chapter_end,
-                    "total_chapters": chapter_count,
-                    "selected_chapters": len(inspection.chapters),
-                    "total_chars": inspection.total_chars,
-                    "cost_estimate": asdict(estimate),
-                    "chapters": [
-                        {"idx": ch.idx, "title": ch.title, "char_count": ch.char_count}
-                        for ch in inspection.chapters
-                    ],
-                }, ensure_ascii=True))
                 return
 
             if inspection.is_free:
@@ -156,13 +186,11 @@ class AudiobookGenerator:
         def confirm(_inspection: BookInspection) -> bool:
             nonlocal declined
             try:
-                confirm_conversion()
-            except SystemExit as exc:
-                if exc.code != 0:
-                    raise
+                declined = sys.stdin is None or (self.config.json and not sys.stdin.isatty()) or not confirm_conversion()
+            except (OSError, ValueError):
+                # A closed stream can fail even during isatty().
                 declined = True
-                return False
-            return True
+            return not declined
 
         try:
             logger.info("Starting audiobook generation...")
@@ -171,45 +199,62 @@ class AudiobookGenerator:
                 tts_provider_factory=get_tts_provider,
                 on_inspection=report_inspection,
             )
-            result = service.convert(
-                self.config,
-                on_event=_log_chapter_event,
-                cancel_event=cancel_event,
-                confirm_callback=confirm,
-            )
-
+            with redirect_stdout(sys.stderr) if self.config.json else nullcontext():
+                result = service.convert(
+                    self.config, on_event=report_event, on_plan=report_plan,
+                    cancel_event=cancel_event, confirm_callback=confirm,
+                )
             if result.cover_path is not None:
                 logger.info("Cover saved: %s", result.cover_path)
-            if result.failed_chapters:
-                logger.warning("The following chapters failed to convert:")
-                for idx, _error in result.failed_chapters:
-                    logger.warning("  - Chapter %s: %s", idx, chapter_titles[idx])
+            for idx, _error in result.failed_chapters:
+                logger.warning("Failed chapter %s: %s", idx, chapter_titles[idx])
             if result.status == "cancelled":
-                if declined and not cancel_event.is_set():
-                    return 0
-                logger.info("Audiobook generation process interrupted by user (Ctrl+C).")
-                return 130
-            if result.status == "failed":
-                return 1
-            if result.status == "partial":
-                logger.info(
-                    "Check your output directory: %s and log file: %s for more details.",
-                    result.output_folder, self.config.log_file,
-                )
-                return 2
-            if not self.config.preview:
-                logger.info("All chapters converted successfully. Check your output directory: %s", result.output_folder)
-            return 0
-
+                code = EXIT_DECLINED if declined and not cancel_event.is_set() else EXIT_INTERRUPTED
+            elif result.status == "failed":
+                code = EXIT_FAILURE
+            elif result.status == "partial":
+                code = EXIT_PARTIAL
+            else:
+                code = EXIT_OK
+                if not self.config.preview:
+                    logger.info("All chapters converted successfully. Check your output directory: %s", result.output_folder)
         except KeyboardInterrupt:
             cancel_event.set()
-            logger.info("Audiobook generation process interrupted by user (Ctrl+C).")
-            return 130
+            code = EXIT_INTERRUPTED
         except audio_tools.AudioToolsUnavailable as exc:
             logger.error("%s", exc)
-            return 1
-        except Exception as e:
-            logger.exception("Error during audiobook generation: %s", e)
-            return 1
-        finally:
-            logger.debug("AudiobookGenerator.run() method finished.")
+            code = EXIT_FAILURE
+        except Exception as exc:
+            if self.config.json:
+                logger.error("Conversion failed (%s)", type(exc).__name__)
+            else:
+                logger.error("Error during audiobook generation: %s", redact_message(exc))
+            code = EXIT_FAILURE
+
+        status = {
+            EXIT_OK: "completed", EXIT_FAILURE: "failed", EXIT_PARTIAL: "partial",
+            EXIT_DECLINED: "declined", EXIT_INTERRUPTED: "cancelled",
+        }[code]
+        if code in (EXIT_DECLINED, EXIT_INTERRUPTED):
+            logger.info("Conversion %s", status)
+        if self.config.json:
+            if preview is not None and code == EXIT_OK:
+                print(preview)
+            else:
+                failed = sorted(progress["chapter_failed"])
+                # Provider exception messages can contain arbitrary credentials.
+                errors = [f"Chapter {idx} failed" for idx in failed]
+                if code == EXIT_FAILURE and not errors:
+                    errors.append("Conversion failed")
+                print(json.dumps(dict(
+                    schema_version=1, ok=code == EXIT_OK, status=status, exit_code=code,
+                    book_title=self.book_title, book_author=self.book_author, tts=self.config.tts,
+                    output_folder=str(self.config.output_folder),
+                    completed_chapters=sorted(progress["chapter_completed"]),
+                    skipped_chapters=sorted(progress["chapter_skipped"]),
+                    failed_chapters=failed, book_ready=bool(result and result.book_ready),
+                    manifest=result.manifest_path if result else None,
+                    m4b=str(result.m4b_path) if result and result.m4b_path else None,
+                    errors=errors,
+                ), allow_nan=False))
+        return code

@@ -20,6 +20,11 @@ import main
 from audiobook_generator import cli
 
 
+def workflow_jobs(workflow):
+    parts = re.split(r"^  ([\w-]+):\n", workflow.split("\njobs:\n")[1], flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
 class TestPackaging(unittest.TestCase):
     def test_project_metadata(self):
         pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
@@ -64,7 +69,7 @@ class TestPackaging(unittest.TestCase):
         self.assertFalse((root / "requirements.txt").exists())
         export = "uv export --locked --extra ui --no-dev --no-emit-project -o /tmp/requirements.txt"
         dockerfile = (root / "Dockerfile").read_text()
-        self.assertIn("FROM --platform=$BUILDPLATFORM node:22-slim AS frontend", dockerfile)
+        self.assertIn("FROM --platform=$BUILDPLATFORM node:26.15.0-slim AS frontend", dockerfile)
         self.assertIn("FROM python:3.11-slim-trixie", dockerfile)
         self.assertIn("COPY pyproject.toml uv.lock ./", dockerfile)
         self.assertIn(export, dockerfile)
@@ -77,15 +82,25 @@ class TestPackaging(unittest.TestCase):
         self.assertNotIn("COPY . .", dockerfile)
         self.assertNotIn("README.md", (root / ".dockerignore").read_text().splitlines())
         ci = (root / ".github/workflows/ci.yml").read_text()
-        self.assertIn("ruff check audiobook_generator tests main.py main_ui.py", ci)
-        self.assertIn("uv lock --check", ci)
-        check = ci.index("python .github/check_dist.py /tmp/dist")
-        self.assertLess(ci.index("python -m build --outdir /tmp/dist"), check)
-        self.assertLess(check, ci.index("name: dist-${{ github.ref_name }}"))
-        self.assertEqual(ci.count(export), 2)
-        self.assertEqual(ci.count("python -m pip install -r /tmp/requirements.txt"), 2)
+        jobs = workflow_jobs(ci)
+        self.assertIn("uv run --no-sync ruff check audiobook_generator tests examples/submit_book.py main.py main_ui.py", jobs["lint"])
+        self.assertIn("uv lock --check", jobs["lint"])
+        self.assertNotIn("ruff", jobs["test"])
+        self.assertIn("command -v ffmpeg && command -v ffprobe", jobs["offline-quality"])
+        self.assertIn("uv run --offline --no-sync python -m tests.quality", jobs["offline-quality"])
+        self.assertIn('node-version: ["26.15.0", "22.22.2"]', jobs["frontend"])
+        self.assertIn("node-version: ${{ matrix.node-version }}", jobs["frontend"])
+        for job in ("windows-webui", "packaging"):
+            self.assertIn("node-version-file: .node-version", jobs[job])
+        for job in ("test", "packaging"):
+            install = "python -m pip install -r /tmp/requirements.txt"
+            self.assertLess(jobs[job].index(export), jobs[job].index(install))
+        packaging = jobs["packaging"]
+        check = packaging.index("python .github/check_dist.py /tmp/dist")
+        self.assertLess(packaging.index("python -m build --outdir /tmp/dist"), check)
+        self.assertLess(check, packaging.index("name: dist-${{ github.ref_name }}"))
         for command in ("ci", "test", "run build"):
-            self.assertIn(f"npm --prefix frontend {command}", ci)
+            self.assertIn(f"npm --prefix frontend {command}", jobs["frontend"])
         self.assertNotIn("npm --prefix frontend run typecheck", ci)
         self.assertIn("ETA_REQUIRE_BUILT_SPA=1 python -m unittest -v "
                       "tests.audiobook_generator.server.test_spa_integration ", ci)
@@ -95,6 +110,34 @@ class TestPackaging(unittest.TestCase):
         self.assertIn("assert not forbidden & installed", ci)
         for env in ("base", "ui"):
             self.assertIn(f"{env}/bin/python check_deps.py", ci)
+
+    def test_workflow_supply_chain(self):
+        root = Path(__file__).resolve().parents[1]
+        workflows = root / ".github/workflows"
+        for path in workflows.glob("*.yml"):
+            for action in re.findall(r"""^ +(?:- +)?uses: +["']?([^\s"'#]+)""", path.read_text(), re.M):
+                if not action.startswith("./"):
+                    self.assertRegex(action, r"^[^@]+@[0-9a-f]{40}$", path.name)
+
+        jobs = workflow_jobs((workflows / "ci.yml").read_text())
+        for name, job in jobs.items():
+            self.assertRegex(job, r"(?m)^    timeout-minutes: [1-9]\d*$", name)
+            for step in re.split(r"^      - ", job, flags=re.M):
+                if "actions/checkout@" in step:
+                    self.assertRegex(step, r"(?m)^          persist-credentials: false$", name)
+
+        gate = jobs["ci-gate"]
+        self.assertIn("name: CI Gate", gate)
+        self.assertIn("if: always()", gate)
+        needs = re.search(r"^    needs: \[([^]]+)\]", gate, re.M)
+        self.assertIsNotNone(needs)
+        self.assertEqual({job.strip() for job in needs[1].split(",")}, jobs.keys() - {"ci-gate"})
+
+        node = (root / ".node-version").read_text().strip()
+        self.assertIn(f"node:{node}-slim AS frontend", (root / "Dockerfile").read_text())
+        dependabot = (root / ".github/dependabot.yml").read_text()
+        ecosystems = set(re.findall(r"^  - package-ecosystem: (\S+)", dependabot, re.M))
+        self.assertTrue({"uv", "npm", "github-actions", "docker"} <= ecosystems)
 
 
 class DistributionPrivacyTests(unittest.TestCase):
@@ -330,8 +373,7 @@ class ReleaseTests(unittest.TestCase):
         for name, jobs in (("prepare", ("validate", "ci", "image")),
                            ("publish", ("verify", "release", "python"))):
             workflow = (workflows / f"{name}.yml").read_text()
-            parts = re.split(r"^  (\w+):\n", workflow.split("\njobs:\n")[1], flags=re.M)
-            sections = dict(zip(parts[1::2], parts[2::2], strict=True))
+            sections = workflow_jobs(workflow)
             for job in jobs:
                 with self.subTest(job=job):
                     gate = re.search(r"^    if:.*(?:\n      .*)*", sections[job], re.M)

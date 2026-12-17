@@ -9,14 +9,54 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.9.21"
+      - run: uv sync --locked --python 3.11 --extra dev --no-install-project
+      - run: uv run --no-sync python -c "import tomllib; tomllib.load(open('pyproject.toml', 'rb'))"
+      - run: uv lock --check
+      - run: uv run --no-sync ruff check audiobook_generator tests examples/submit_book.py main.py main_ui.py
+
+  offline-quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.9.21"
+      - name: Ensure FFmpeg is available
+        run: command -v ffmpeg && command -v ffprobe || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - run: uv sync --locked --python 3.11
+      - run: uv run --offline --no-sync python -m tests.quality
+
   frontend:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        node-version: ["26.15.0", "22.22.2"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          node-version: "22.22.2"
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node-version }}
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm --prefix frontend ci
@@ -30,13 +70,15 @@ jobs:
       PYTHONUTF8: "1"
       ETA_REQUIRE_BUILT_SPA: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.9.21"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "24"
+          node-version-file: .node-version
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: choco install ffmpeg -y --no-progress
@@ -79,27 +121,27 @@ jobs:
 
   test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
 
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: uv.lock
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.9.21"
-      - name: Validate pyproject.toml
-        run: python -c "import tomllib; tomllib.load(open('pyproject.toml', 'rb'))"
       - name: Install dependencies
         run: |
           uv export --locked --extra ui --no-dev --no-emit-project -o /tmp/requirements.txt
           python -m pip install -r /tmp/requirements.txt
-          python -m pip install ruff
       - name: Ensure FFmpeg is available
         run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - name: Run unit tests
@@ -108,26 +150,27 @@ jobs:
           python -m unittest discover -v -s tests -p "*test*.py" -t . 2>&1 | tee "$RUNNER_TEMP/tests.log"
           grep -q 'tests.audiobook_generator.server.test_live' "$RUNNER_TEMP/tests.log"
           if grep -E 'tests.audiobook_generator.server.*skipped|^OK .*skipped=' "$RUNNER_TEMP/tests.log"; then exit 1; fi
-      - name: Run Ruff
-        run: ruff check audiobook_generator tests main.py main_ui.py
 
   packaging:
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.9.21"
       - name: Check locked dependencies and requirements export
         run: |
           uv lock --check
           uv export --locked --extra ui --no-dev --no-emit-project -o /tmp/requirements.txt
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "22"
+          node-version-file: .node-version
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm --prefix frontend ci
@@ -198,7 +241,7 @@ jobs:
                   assert client.get("/api/health").raise_for_status().json()["ui_built"] is True
           PYTHON
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: github.ref_type == 'tag' && github.event_name == 'push'
         with:
           name: dist-${{ github.ref_name }}
@@ -207,8 +250,11 @@ jobs:
 
   container:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Check non-root writes and atomic replacement
         run: |
           docker build -t eta-smoke .
@@ -244,3 +290,21 @@ jobs:
           }
           check_preview
           check_preview epub-to-audiobook
+
+  ci-gate:
+    name: CI Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: always()
+    needs: [lint, offline-quality, frontend, test, packaging, container, windows-webui]
+    steps:
+      - name: Require all jobs to succeed
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 -c '
+          import json, os
+          for name, job in json.loads(os.environ["NEEDS_JSON"]).items():
+              if job["result"] != "success":
+                  raise SystemExit(f"{name} did not succeed")
+          '

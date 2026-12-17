@@ -1,6 +1,8 @@
 # Development
 
 Start with the [source prerequisites](installation.md#run-from-source).
+Use Node.js 26.15.0 (Active LTS) from [`.node-version`](../.node-version).
+The frontend supports `^22.22.2 || ^24.15.0 || >=26.0.0`. CI also tests 22.22.2.
 Run these commands from the repository root.
 
 ```sh

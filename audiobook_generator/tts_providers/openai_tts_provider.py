@@ -17,6 +17,7 @@ from audiobook_generator.tts_providers.base_tts_provider import (
     CostEstimate,
 )
 from audiobook_generator.tts_providers.registry import BUILTINS
+from audiobook_generator.utils.logging_utils import redact_message
 from audiobook_generator.utils.pauses import punctuate_paragraphs
 from audiobook_generator.utils.utils import set_audio_tags, split_text
 
@@ -138,7 +139,10 @@ def list_openai_compatible_voices(config: GeneralConfig) -> list[dict]:
                 voices.append(item)
             return voices
         except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
-            logger.warning("Voice discovery failed (%s). Showing suggestions. Use --voice_name to override.", exc)
+            logger.warning(
+                "Voice discovery failed (%s). Showing suggestions. Use --voice_name to override.",
+                redact_message(exc),
+            )
             if config.openai_preset == "kokoro":
                 suggestions = ["af_bella"]
     return [{"id": name, "name": name} for name in suggestions]

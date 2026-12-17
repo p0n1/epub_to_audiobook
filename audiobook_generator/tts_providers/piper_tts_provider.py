@@ -323,13 +323,13 @@ class PiperTTSProvider(BaseTTSProvider):
             check_cancelled(cancel_event)
             input_bytes = text.encode("utf-8")
             if cancel_event is None:
-                subprocess.run(cmd, input=input_bytes, check=True)
+                subprocess.run(cmd, input=input_bytes, check=True, stdout=subprocess.DEVNULL)
             else:
                 # A file-backed stdin lets Piper read at its own pace while we poll.
                 with tempfile.TemporaryFile() as stdin:
                     stdin.write(input_bytes)
                     stdin.seek(0)
-                    with subprocess.Popen(cmd, stdin=stdin) as process:
+                    with subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.DEVNULL) as process:
                         while process.poll() is None and not cancel_event.wait(0.1):
                             pass
                         if process.poll() is None:

@@ -2,7 +2,10 @@ import argparse
 import json
 import logging
 import sys
+import tomllib
+from contextlib import redirect_stdout
 from dataclasses import replace
+from importlib import metadata
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -11,7 +14,12 @@ from audiobook_generator.config.general_config import (
     normalize_m4b_bitrate,
 )
 from audiobook_generator.core import audio_tools
-from audiobook_generator.core.audiobook_generator import AudiobookGenerator
+from audiobook_generator.core.audiobook_generator import (
+    EXIT_FAILURE,
+    EXIT_OK,
+    EXIT_USAGE,
+    AudiobookGenerator,
+)
 from audiobook_generator.tts_providers.registry import (
     get_provider_spec,
     get_supported_tts_providers,
@@ -20,6 +28,14 @@ from audiobook_generator.utils.log_handler import (
     generate_unique_log_path,
     setup_logging,
 )
+
+
+def _version():
+    try:
+        return metadata.version("epub-to-audiobook")
+    except metadata.PackageNotFoundError:
+        project = Path(__file__).resolve().parents[1] / "pyproject.toml"
+        return tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
 
 
 def _doctor(as_json: bool) -> int:
@@ -32,7 +48,7 @@ def _doctor(as_json: bool) -> int:
     tools = {name: audio_tools.available(name) for name in audio_tools.TOOLS}
     ok = python["ok"] and all(tools.values())
     if as_json:
-        print(json.dumps(dict(ok=ok, python=python, **tools)))
+        print(json.dumps(dict(ok=ok, python=python, **tools), allow_nan=False))
     else:
         print(f"Python {python['version']} (requires >= {python['minimum']})")
         if not python["ok"]:
@@ -41,15 +57,16 @@ def _doctor(as_json: bool) -> int:
             print(f"{name}: {'OK' if ready else 'unavailable'}")
         if not all(tools.values()):
             print(audio_tools.INSTALL_HINT)
-    return 0 if ok else 1
+    return EXIT_OK if ok else EXIT_FAILURE
 
 
 def handle_args():
     parser = argparse.ArgumentParser(description="Convert text book to audiobook")
+    parser.add_argument("--version", action="version", version=f"epub-to-audiobook {_version()}")
     parser.add_argument("--doctor", action="store_true", help="Check Python and audio tools locally and exit.")
     parser.add_argument(
         "--json", action="store_true",
-        help="Write a single JSON object to stdout (requires --preview or --doctor).",
+        help="Write a single JSON object to stdout.",
     )
     # Keep diagnostics independent of provider discovery and conversion defaults.
     argv = sys.argv[1:]
@@ -67,7 +84,9 @@ def handle_args():
         default="azure",
         help="Choose TTS provider (default: azure).",
     )
-    parser.add_argument("--list_voices", action="store_true", help="List provider voices and exit.")
+    discovery = parser.add_mutually_exclusive_group()
+    discovery.add_argument("--list_providers", action="store_true", help="List registered providers and exit.")
+    discovery.add_argument("--list_voices", action="store_true", help="List provider voices and exit.")
     parser.add_argument("--openai_base_url", help="OpenAI-compatible API root including the path prefix.")
     parser.add_argument("--openai_preset", choices=("kokoro", "localai", "chatterbox"))
     parser.add_argument(
@@ -297,8 +316,10 @@ def handle_args():
     args = parser.parse_args()
     if args.doctor:
         parser.error("Use the full --doctor option")
-    if args.json and (not args.preview or args.list_voices):
-        parser.error("--json requires --preview or --doctor and cannot be used with --list_voices")
+    if args.list_providers:
+        return args
+    if args.json and args.preview and args.list_voices:
+        parser.error("Choose either --preview or --list_voices for JSON output")
     if not args.list_voices:
         if not args.input_file:
             parser.error("input_file is required")
@@ -314,19 +335,51 @@ def main(config=None, log_file=None, cancel_event=None) -> int:
     if getattr(config, "doctor", False):
         return _doctor(config.json)
 
-    if getattr(config, "list_voices", False):
+    if getattr(config, "list_providers", False) or getattr(config, "list_voices", False):
         try:
-            discover = get_provider_spec(config.tts).list_voices
-            if discover is None:
-                raise ValueError(f"{config.tts} does not support voice discovery")
-            for voice in discover(config):
-                name = voice.get("name")
-                identifier = voice["id"]
-                print(f"{identifier}  {name}" if name and name != identifier else identifier)
-            return 0
-        except Exception as exc:
-            print(f"Cannot list voices: {exc}", file=sys.stderr)
-            return 1
+            with redirect_stdout(sys.stderr if config.json else sys.stdout):
+                if getattr(config, "list_providers", False):
+                    providers = []
+                    for name in get_supported_tts_providers():
+                        spec = get_provider_spec(name)
+                        providers.append(dict(
+                            name=name, label=spec.display_name,
+                            supports_list_voices=spec.list_voices is not None,
+                            output_formats=spec.capabilities.output_formats,
+                        ))
+                    data = dict(providers=providers)
+                else:
+                    discover = get_provider_spec(config.tts).list_voices
+                    if discover is None:
+                        print(f"{config.tts} does not support voice discovery", file=sys.stderr)
+                        return EXIT_USAGE
+                    voices = []
+                    for voice in discover(config):
+                        if not isinstance(voice, dict):
+                            continue
+                        identifier = voice.get("id")
+                        name = voice.get("name", "")
+                        if not isinstance(identifier, str) or not identifier.strip() or not isinstance(name, str):
+                            continue
+                        voices.append({"id": identifier, "name": name.strip() or identifier})
+                    data = dict(tts=config.tts, voices=voices)
+            if config.json:
+                print(json.dumps(dict(schema_version=1, **data), allow_nan=False))
+            elif "providers" in data:
+                for provider in data["providers"]:
+                    print(f"{provider['name']}  {provider['label']}")
+            else:
+                for voice in data["voices"]:
+                    name = voice.get("name")
+                    identifier = voice["id"]
+                    print(f"{identifier}  {name}" if name and name != identifier else identifier)
+            return EXIT_OK
+        except Exception:
+            if config.json and config.list_voices:
+                print(json.dumps(dict(schema_version=1, ok=False, tts=config.tts,
+                                      error="voice_discovery_failed"), allow_nan=False))
+            print("Provider or voice discovery failed", file=sys.stderr)
+            return EXIT_FAILURE
 
     if config.preview and not config.output_folder:
         # Isolate filename and manifest planning from any output in the current directory.
@@ -337,7 +390,7 @@ def main(config=None, log_file=None, cancel_event=None) -> int:
 
 
 def _run(config, log_file, cancel_event):
-    if config.preview and config.json:
+    if config.json:
         root = logging.getLogger()
         handlers, level = root.handlers, root.level
         try:

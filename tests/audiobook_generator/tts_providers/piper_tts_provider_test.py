@@ -99,7 +99,7 @@ class TestPiperTtsProvider(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.provider.text_to_speech("Hello world.", "chapter.mp3", None)
 
-        self.assertEqual(run.call_args.kwargs, {"input": b"Hello world.", "check": True})
+        self.assertEqual(run.call_args.kwargs, {"input": b"Hello world.", "check": True, "stdout": subprocess.DEVNULL})
         from_wav.assert_not_called()
 
     def test_local_mp3_export_preserves_tags_and_cover(self):
@@ -110,7 +110,8 @@ class TestPiperTtsProvider(unittest.TestCase):
         cover = CoverImage(b"cover-image-bytes", "image/png")
         audio_tags = AudioTags("Chapter", "Author", "Book", 2, cover)
 
-        def write_wav(cmd, *, input, check):
+        def write_wav(cmd, *, input, check, stdout):
+            self.assertEqual(stdout, subprocess.DEVNULL)
             with wave.open(cmd[-1], "wb") as wav:
                 wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
                 wav.writeframes(b"\0\0" * 800)
@@ -247,7 +248,8 @@ class TestPiperTtsProvider(unittest.TestCase):
         process.poll.return_value = None
         process.wait.side_effect = [subprocess.TimeoutExpired("piper", 2), 0]
 
-        def start_child(cmd, *, stdin):
+        def start_child(cmd, *, stdin, stdout):
+            self.assertEqual(stdout, subprocess.DEVNULL)
             self.assertEqual(stdin.read(), b"Hello.")
             cancel.set()
             context = MagicMock()

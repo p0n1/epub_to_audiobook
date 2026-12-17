@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from importlib import metadata
 from pathlib import Path
 from unittest.mock import patch
 
@@ -62,6 +63,118 @@ class TestHandleArgs(unittest.TestCase):
                 else:
                     self.assertIn("PATH", out.getvalue())
 
+    @patch("audiobook_generator.cli.metadata.version", side_effect=metadata.PackageNotFoundError)
+    def test_version(self, version):
+        with patch("sys.argv", ["program", "--version"]), patch("sys.stdout", new_callable=io.StringIO) as out:
+            with self.assertRaises(SystemExit) as raised:
+                main()
+            self.assertEqual(raised.exception.code, 0)
+            self.assertRegex(out.getvalue(), r"^epub-to-audiobook \d+\.")
+
+    def test_json_conversion_failure(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("sys.argv", ["program", str(Path(folder, "missing.epub")), folder, "--json"]),
+            patch("sys.stdout", new_callable=io.StringIO) as out,
+            patch("sys.stderr", new_callable=io.StringIO),
+        ):
+            self.assertEqual(main(), 1)
+            data = json.loads(out.getvalue())
+            self.assertEqual(data["exit_code"], 1)
+            self.assertFalse(data["ok"])
+            self.assertTrue(data["errors"])
+            self.assertIsNone(data["manifest"])
+
+    def test_failed_conversion_has_no_stale_manifest(self):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, ".eta_manifest.json").write_text("{}")
+            for output in (folder, str(Path(folder, "x" * 5000))):
+                with (
+                    self.subTest(output=output[:50]),
+                    patch("sys.argv", ["program", str(Path(folder, "missing.epub")), output, "--json"]),
+                    patch("sys.stdout", new_callable=io.StringIO) as out,
+                ):
+                    self.assertEqual(main(), 1)
+                    self.assertIsNone(json.loads(out.getvalue())["manifest"])
+
+    @patch("sys.argv", ["program", "--list_voices", "--json", "--tts", "gemini"])
+    @patch("audiobook_generator.cli.get_provider_spec")
+    def test_voice_fields_and_failure(self, spec):
+        discover = spec.return_value.list_voices
+        discover.return_value = [
+            {"id": "v1", "token": "sk-CANARY", "extra": 1}, {"id": "v2", "name": " "},
+            None, {"id": 1}, {"id": " "}, {"id": "bad", "name": ["sk-CANARY"]},
+        ]
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(main(), 0)
+            self.assertEqual(json.loads(out.getvalue())["voices"], [
+                {"id": "v1", "name": "v1"}, {"id": "v2", "name": "v2"},
+            ])
+        discover.side_effect = RuntimeError("sk-CANARY")
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(main(), 1)
+            self.assertEqual(json.loads(out.getvalue()), {
+                "schema_version": 1, "ok": False, "tts": "gemini", "error": "voice_discovery_failed",
+            })
+
+    def test_piper_child_stdout_isolated(self):
+        from tests.audiobook_generator.server.test_jobs import synthetic
+
+        with tempfile.TemporaryDirectory() as folder:
+            book = Path(folder, "sample.epub")
+            book.write_bytes(synthetic())
+            model = book.with_suffix(".onnx")
+            model.touch()
+            fake = book.with_suffix(".py")
+            fake.write_text("""
+import sys, wave
+print("Piper noise")
+with wave.open(sys.argv[sys.argv.index("-f") + 1], "wb") as out:
+    out.setparams((1, 2, 16000, 0, "NONE", ""))
+    out.writeframes(bytes(32000))
+""")
+            script = """
+import sys
+from audiobook_generator.tts_providers.piper_tts_provider import PiperTTSProvider
+from main import main
+fake = sys.argv.pop(1)
+original = PiperTTSProvider._build_local_cmd
+def command(*args):
+    exe, *options = original(*args)
+    return [exe, fake, *options]
+PiperTTSProvider._build_local_cmd = command
+raise SystemExit(main())
+"""
+            env = os.environ.copy()
+            env.pop("PIPER_HOST", None)
+            result = subprocess.run(
+                [sys.executable, "-c", script, str(fake), str(book), folder, "--json", "--tts", "piper",
+                 "--piper_path", sys.executable, "--model_name", str(model), "--chapter_end", "1"],
+                capture_output=True, env=env, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(json.loads(result.stdout)["ok"])
+
+    def test_json_discovery(self):
+        for flag in ("--list_providers", "--list_voices"):
+            with patch("sys.argv", ["program", flag, "--json", "--tts", "gemini"]), patch(
+                "sys.stdout", new_callable=io.StringIO
+            ) as out:
+                self.assertEqual(main(), 0)
+                data = json.loads(out.getvalue())
+                self.assertEqual(data["schema_version"], 1)
+                if flag == "--list_providers":
+                    self.assertTrue(next(p for p in data["providers"] if p["name"] == "gemini")["supports_list_voices"])
+                else:
+                    self.assertEqual(data["tts"], "gemini")
+                    self.assertIn("Kore", [v["id"] for v in data["voices"]])
+
+    @patch("sys.argv", ["program", "--list_voices", "--json"])
+    @patch("audiobook_generator.cli.get_provider_spec")
+    def test_unsupported_discovery(self, spec):
+        spec.return_value.list_voices = None
+        self.assertEqual(main(), 2)
+
     def test_preview_arguments(self):
         for flags in ([], ["--json"]):
             with patch("sys.argv", ["program", "book.epub", "--preview", *flags]):
@@ -75,8 +188,8 @@ class TestHandleArgs(unittest.TestCase):
         self.assertEqual(handle_args().input_file, "--doctor")
 
     def test_invalid_preview_arguments(self):
-        for args in (["book.epub", "out", "--json"], ["--preview"], ["--preview", "--list_voices", "--json"],
-                     ["--list_voices", "--json"], ["book.epub", "--preview", "--output_text"]):
+        for args in (["book.epub", "--json"], ["--preview"], ["--preview", "--list_voices", "--json"],
+                     ["--list_providers", "--list_voices"], ["book.epub", "--preview", "--output_text"]):
             with self.subTest(args=args), patch("sys.argv", ["program", *args]), patch("sys.stderr"):
                 with self.assertRaises(SystemExit):
                     handle_args()
@@ -134,10 +247,16 @@ class TestHandleArgs(unittest.TestCase):
                         self.assertEqual(cost["kind"], kind)
                         self.assertEqual(cost["amount"], {"estimated": 0.016, "free": 0.0, "unknown": None}[kind])
                         self.assertEqual(bool(cost["note"]), kind == "unknown")
+                        self.assertEqual(data.pop("language"), "en-US")
+                        voice = data.pop("voice_name")
+                        model = data.pop("model_name")
+                        if tts == "openai":
+                            self.assertEqual((voice, model), ("alloy", "gpt-4o-mini-tts"))
                         self.assertEqual(data, dict(
+                            schema_version=1, skipped_count=0, skipped_chapters=[], billable_count=1, billable_chars=6,
                             book_title="Book", book_author="Author", tts=tts, chapter_start=2, chapter_end=2,
                             total_chapters=2, selected_chapters=1, total_chars=6,
-                            chapters=[dict(idx=2, title=title, char_count=6)],
+                            chapters=[dict(idx=2, title=title, char_count=6, action="synthesize")],
                         ))
             self.assertEqual(list(Path(folder).iterdir()), [])
 

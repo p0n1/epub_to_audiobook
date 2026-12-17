@@ -1,3 +1,5 @@
+import io
+import json
 import subprocess
 import sys
 import unittest
@@ -25,8 +27,6 @@ class TestAudiobookGenerator(unittest.TestCase):
         self.generator = generator.AudiobookGenerator(self.config)
 
     def assert_failed_manifest_only(self):
-        import json
-
         folder = Path(self.output_folder)
         self.assertEqual({p.name for p in folder.iterdir()}, {".eta.lock", ".eta_manifest.json"})
         manifest = json.loads((folder / ".eta_manifest.json").read_bytes())
@@ -126,13 +126,81 @@ class TestAudiobookGenerator(unittest.TestCase):
                     self.assertEqual((tags.idx, tags.title, tags.book_title, tags.author), (1, "Chapter", "Book", "Author"))
                 self.assertEqual(self.generator.book_title, "Book")
 
-    def test_confirmation_preserves_cli_exit_behavior(self):
-        with patch("builtins.input", return_value="Y"):
-            self.assertIsNone(generator.confirm_conversion())
+    def test_confirmation_returns_decision(self):
+        with patch("builtins.input", side_effect=["Y", "n", EOFError]):
+            self.assertTrue(generator.confirm_conversion())
+            self.assertFalse(generator.confirm_conversion())
+            self.assertFalse(generator.confirm_conversion())
 
-        with patch("builtins.input", return_value="n"), self.assertRaises(SystemExit) as raised:
-            generator.confirm_conversion()
-        self.assertEqual(raised.exception.code, 0)
+    def test_nonfinite_preview_returns_json_error(self):
+        from audiobook_generator.tts_providers.base_tts_provider import CostEstimate
+
+        provider = self.mock_conversion_dependencies(is_free=False).return_value
+        provider.get_cost_estimate.return_value = CostEstimate("estimated", float("nan"))
+        self.config.json = self.config.preview = True
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(self.generator.run(), 1)
+            self.assertFalse(json.loads(out.getvalue())["ok"])
+
+    def test_closed_stdin_declines(self):
+        self.mock_conversion_dependencies(is_free=False)
+        self.config.json = True
+        closed = io.StringIO()
+        closed.close()
+        with patch("sys.stdin", closed), patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(self.generator.run(), 4)
+
+    def test_detached_confirmation(self):
+        self.mock_conversion_dependencies(is_free=False)
+        self.config.json = True
+        with patch("sys.stdin", None), patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(self.generator.run(), 4)
+            self.assertEqual(json.loads(out.getvalue())["status"], "declined")
+        with patch("builtins.input", side_effect=OSError):
+            self.assertFalse(generator.confirm_conversion())
+
+    @patch.dict("os.environ", OPENAI_COMPATIBLE_API_KEY="  compatible-secret  ")
+    def test_sanitized_failure_logs(self):
+        provider = self.mock_conversion_dependencies().return_value
+        provider.text_to_speech.side_effect = ValueError("HTTP 429 (compatible-secret) token=CANARY")
+        with self.assertLogs("audiobook_generator.core", "DEBUG") as logs:
+            self.assertEqual(self.generator.run(), 1)
+        self.assertNotIn("CANARY", str(logs.output))
+        self.assertNotIn("compatible-secret", str(logs.output))
+        self.assertTrue(any("HTTP 429" in line and "ERROR" in line for line in logs.output))
+
+    def test_json_noninteractive_decline(self):
+        provider = self.mock_conversion_dependencies(is_free=False).return_value
+        self.config.json = True
+        with patch("sys.stdin", io.StringIO("y")), patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(self.generator.run(), 4)
+            self.assertEqual(json.loads(out.getvalue())["status"], "declined")
+        provider.text_to_speech.assert_not_called()
+
+    def test_json_conversion_and_reuse(self):
+        self.config.input_file = __file__
+        provider = self.mock_conversion_dependencies().return_value
+        self.config.json = True
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(self.generator.run(), 0)
+            data = json.loads(out.getvalue())
+            self.assertEqual(data["completed_chapters"], [1, 2])
+            self.assertEqual(data["status"], "completed")
+            self.assertTrue(Path(data["manifest"]).is_file())
+        self.config.skip_existing = self.config.preview = True
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(self.generator.run(), 0)
+            data = json.loads(out.getvalue())
+            self.assertEqual(data["skipped_chapters"], [1, 2])
+            self.assertEqual(data["billable_chars"], 0)
+            self.assertEqual(data["chapters"][0]["action"], "reuse")
+            self.assertEqual(data["cost_estimate"]["kind"], "free")
+        self.config.preview = self.config.skip_existing = False
+        provider.text_to_speech.side_effect = ValueError("sk-CANARY")
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(self.generator.run(), 1)
+            self.assertNotIn("CANARY", out.getvalue())
+            self.assertEqual(json.loads(out.getvalue())["failed_chapters"], [1, 2])
 
     def test_missing_epub_returns_fatal_error(self):
         self.config.input_file = str(Path(self.output_folder) / "missing.epub")
@@ -174,7 +242,7 @@ class TestAudiobookGenerator(unittest.TestCase):
             self.assertEqual(self.generator.run(), 1)
         self.assert_failed_manifest_only()
 
-    def test_partial_failure_returns_two(self):
+    def test_partial_failure_returns_three(self):
         provider = self.mock_conversion_dependencies().return_value
         export = provider.text_to_speech.side_effect
 
@@ -185,7 +253,7 @@ class TestAudiobookGenerator(unittest.TestCase):
 
         provider.text_to_speech.side_effect = synthesize
         with self.assertLogs(generator.__name__, level="ERROR"):
-            self.assertEqual(self.generator.run(), 2)
+            self.assertEqual(self.generator.run(), 3)
         output, = Path(self.output_folder).glob("*.mp3")
         self.assertEqual(output.read_bytes(), wav_tone(80, 440).getvalue())
 
@@ -215,13 +283,26 @@ class TestAudiobookGenerator(unittest.TestCase):
         self.assertEqual([call.args[0].event_type for call in events.call_args_list], ["cancelled"])
         provider.text_to_speech.assert_not_called()
 
-    def test_declining_confirmation_returns_zero(self):
+    def test_declining_confirmation_returns_four(self):
         provider = self.mock_conversion_dependencies(is_free=False).return_value
         with (patch("builtins.input", return_value="n"),
               patch.object(generator, "_log_chapter_event") as events):
-            self.assertEqual(self.generator.run(), 0)
+            self.assertEqual(self.generator.run(), 4)
         self.assertEqual([call.args[0].event_type for call in events.call_args_list], ["cancelled"])
         provider.text_to_speech.assert_not_called()
+
+    def test_json_packaging_failure_keeps_completed_chapters(self):
+        self.mock_conversion_dependencies()
+        self.config.output_m4b = self.config.json = True
+        with (
+            patch("audiobook_generator.core.conversion_service.package_m4b", side_effect=OSError("bad container")),
+            patch("sys.stdout", new_callable=io.StringIO) as out,
+        ):
+            self.assertEqual(self.generator.run(), 1)
+            data = json.loads(out.getvalue())
+            self.assertEqual(data["completed_chapters"], [1, 2])
+            self.assertEqual(data["status"], "failed")
+            self.assertIsNone(data["m4b"])
 
     def test_m4b_failure_returns_one(self):
         self.mock_conversion_dependencies()

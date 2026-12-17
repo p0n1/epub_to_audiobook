@@ -304,6 +304,17 @@ class TestOpenAiTtsProvider(unittest.TestCase):
                 OpenAITTSProvider(config)
 
     @patch.object(openai_tts.httpx, "stream")
+    def test_voice_discovery_redacts_padded_key(self, stream):
+        config = get_openai_config()
+        config.openai_base_url = "http://localhost:8880/v1"
+        os.environ["OPENAI_COMPATIBLE_API_KEY"] = "compatible-secret "
+        stream.side_effect = httpx.LocalProtocolError("Illegal header value b'Bearer compatible-secret '")
+        with self.assertLogs(openai_tts.logger, "WARNING") as logs:
+            self.assertTrue(openai_tts.list_openai_compatible_voices(config))
+        self.assertIn("Voice discovery failed", logs.output[0])
+        self.assertNotIn("compatible-secret", str(logs.output))
+
+    @patch.object(openai_tts.httpx, "stream")
     def test_discovery_isolation_shapes_and_fallback(self, stream):
         config = get_openai_config()
         config.openai_base_url = "http://localhost:8880/prefix/v1/"

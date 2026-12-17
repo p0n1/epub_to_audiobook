@@ -167,7 +167,7 @@ class LifecycleTests(unittest.TestCase):
             self.assertLogs(module, "INFO") as logs,
         ):
             generator = AudiobookGenerator(self.config)
-            self.assertEqual(generator.run(), 0)
+            self.assertEqual(generator.run(), 4)
             prompt.assert_called_once()
             self.config.preview = True
             self.assertTrue(generator.process_chapter(1, "Title", "Text"))

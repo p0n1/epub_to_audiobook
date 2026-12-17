@@ -2,7 +2,6 @@
 
 import hashlib
 import hmac
-import os
 import re
 import secrets
 import threading
@@ -15,22 +14,11 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from audiobook_generator.utils.logging_utils import redact_message as redact_message
+
 from .models import ErrorResponse, Problem
 
 COOKIE = "eta_session"
-
-
-def redact_message(text):
-    text = str(text)
-    # Child workers have the exact active values, including unprefixed keys.
-    for key in ("MS_TTS_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"):
-        if secret := os.getenv(key):
-            text = text.replace(secret, "[redacted]")
-    return re.sub(
-        r"(?i)https?://\S+|(?:bearer|(?:[\w-]*key|token|password)[\"']?\s*[:=])\s*[\"']?[^\s,]+|sk-[\w-]+|(?:[a-z]:[\\/]|/)[^\s]*",
-        "[redacted]",
-        text,
-    )[:512]
 
 
 def error_response(exc):

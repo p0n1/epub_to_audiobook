@@ -66,6 +66,48 @@ to stderr without creating a log file. The object includes book metadata, the
 selected chapter range, per-chapter counts, total characters and a cost estimate
 (`free`, `estimated` or `unknown`). An unknown cost has a null amount.
 
+## Automation and exit codes
+
+```sh
+epub-to-audiobook --version
+epub-to-audiobook --list_providers --json
+epub-to-audiobook --tts gemini --list_voices --json
+epub-to-audiobook book.epub out --tts edge --skip_existing --preview --json
+epub-to-audiobook book.epub out --tts edge --skip_existing --output_m4b --json
+```
+
+Discovery works without a book. Omit `--json` for plain text. Provider entries
+include `name`, `label`, `supports_list_voices` and `output_formats`. Voice
+discovery with `--json` returns `tts` and `voices`. Each voice includes only string fields
+`id` and `name`. Missing or blank names default to the ID. Malformed entries
+are skipped. Runtime voice discovery failures exit 1 and write
+`{"schema_version":1,"ok":false,"tts":"gemini","error":"voice_discovery_failed"}`
+with the requested provider in `tts`. Some endpoints require network access.
+Unsupported discovery exits 2 with a diagnostic on stderr.
+
+Discovery, preview and conversion objects use `schema_version: 1`. Preview
+includes `language`, `voice_name`, `model_name`, `skipped_count`,
+`skipped_chapters`, `billable_count` and `billable_chars`. Supply the output
+folder and `--skip_existing` to check reuse. Each chapter's `action` is
+`reuse` or `synthesize`. Only billable characters contribute to the estimate.
+
+Conversion writes one final object to stdout. Read `ok`, `status`, `exit_code`,
+`book_title`, `book_author`, `tts`, `output_folder`, `completed_chapters`,
+`skipped_chapters`, `failed_chapters` (index arrays), `book_ready`, nullable
+paths `manifest` and `m4b`, and `errors`. The manifest path refers only to the current run.
+Progress and confirmation go to stderr.
+JSON runs requiring confirmation decline on noninteractive stdin. Use
+`--no_prompt` only after approving the cost. Usage errors can leave stdout empty.
+
+| Exit | Conversion status | Meaning |
+| --- | --- | --- |
+| 0 | completed | Success, including successful discovery, preview or doctor |
+| 1 | failed | Runtime failure, failed doctor or all chapters failed |
+| 2 | — | Usage error or unsupported voice listing |
+| 3 | partial | Some chapters succeeded or were reused and others failed |
+| 4 | declined | Cost confirmation declined or unavailable |
+| 130 | cancelled | Interrupted or cancelled |
+
 ## Text preparation
 
 Use `--footnote_mode inline` to read notes at their citations or `--footnote_mode remove` to omit them. For academic texts, try `--remove_urls`, `--remove_reference_numbers` and `--remove_endnotes` with `--preview --output_text` before synthesis. With the `zh` extra, use `--zh_convert t2s` for simplified Chinese or `--zh_convert s2t` for traditional Chinese.

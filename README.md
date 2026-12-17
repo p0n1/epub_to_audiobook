@@ -59,11 +59,11 @@ Previewing reads the book locally without credentials or synthesis.
 epub-to-audiobook book.epub --tts edge --preview
 ```
 
-Find a chapter you want to hear. The next command converts chapter 1
+Find a chapter you want to hear. The next command converts chapter 2
 using the online Edge service. Change both numbers to try another chapter.
 
 ```sh
-epub-to-audiobook book.epub my-book --tts edge --chapter_start 1 --chapter_end 1
+epub-to-audiobook book.epub my-book --tts edge --chapter_start 2 --chapter_end 2
 ```
 
 Listen to the MP3 in `my-book`. If you like the voice, finish the book
@@ -151,6 +151,7 @@ one JSON object. Diagnostics go to stderr.
 | --- | --- |
 | [Installation](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/installation.md) | Windows, source builds, uv extras and upgrades |
 | [CLI](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/cli.md) | Text cleanup, filenames, M4B, recovery and library imports |
+| [HTTP API](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/api.md) | Automate uploads, quotes, jobs and downloads |
 | [WebUI](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/webui.md) | Jobs, credentials, storage and self-hosting |
 | [Providers](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/providers.md) | Voice selection, model options, endpoints and plugins |
 | [Docker](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/docker.md) | Compose, NAS permissions and Kokoro |

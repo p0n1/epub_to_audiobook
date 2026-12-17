@@ -18,11 +18,13 @@ and the 5-step algorithm):
 Python code lives under `audiobook_generator/`.
 
 - `cli.py` handles command-line conversion.
+- Keep stdout JSON-only under `--json` and preserve CLI exit codes 0/1/2/3/4/130.
 - `core/` coordinates conversion, audio validation, and job manifests.
 - `book_parsers/` extracts chapters and text from books.
 - `tts_providers/` contains provider implementations and their registry.
 - `config/` holds general and UI configuration.
 - `server/` serves the FastAPI API and built frontend and manages jobs.
+- See `docs/api.md` for HTTP API contracts.
 - `ui/` provides the WebUI launcher.
 - `utils/` contains shared filename, logging, and Docker helpers.
 
@@ -72,7 +74,7 @@ python -m unittest discover -v -s tests -p "*test*.py" -t .
 Lint Python changes with Ruff.
 
 ```sh
-ruff check audiobook_generator tests main.py main_ui.py
+ruff check audiobook_generator tests examples/submit_book.py main.py main_ui.py
 ```
 
 ## Conversion and security
@@ -95,5 +97,6 @@ ruff check audiobook_generator tests main.py main_ui.py
 - Keep changes focused and preserve unrelated work.
 - Declare Python dependencies in `pyproject.toml`. Use `uv.lock` as the
   only Python lockfile. Keep exported `requirements.txt` files temporary.
+- Pin all external GitHub Actions to full commit SHAs.
 - Never commit secrets. Get explicit user approval before pushing or
   changing GitHub issues or pull requests.

@@ -1,0 +1,103 @@
+# HTTP API for audiobook jobs
+
+With the UI extra installed, start the server headless from the repository root.
+Set a private token in the environment of both server and client.
+
+```sh
+export ETA_AUTH_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+python -m audiobook_generator.server --host 127.0.0.1 --port 7860
+```
+
+Keep the loopback default for local automation. Binding to `0.0.0.0` exposes the
+listener on every interface. Use authentication, TLS and restricted network
+access, and configure `ETA_ALLOWED_HOSTS` for the external host and port.
+Send `Authorization: Bearer <token>` without cookies or an Origin header.
+Browser sessions and unauthenticated local writes require a matching Origin
+and `X-ETA-CSRF` from `GET /api/auth/status` (`csrf_token`).
+
+## Submit and download
+
+The [Python example](../examples/submit_book.py) uses httpx. Edge sends text
+online. For Calibre or an Audiobookshelf watch folder, choose a unique output
+path in an existing directory. The script checks the download hash before
+replacing that path. Polling stops after 3600 seconds by default. Set
+`--poll-timeout` in seconds to change this limit. A timeout stops polling without cancelling the job.
+Omit `--output` to leave chapter audio on the server.
+
+```sh
+python examples/submit_book.py book.epub --tts edge --output /library/book.m4b
+```
+
+```python
+import httpx
+from examples.submit_book import auth_headers, submit_book
+
+with httpx.Client(base_url="http://127.0.0.1:7860", headers=auth_headers(), trust_env=False, timeout=120) as client:
+    job = submit_book(client, "book.epub", output="book.m4b")
+    print(job["job_id"], job["status"])
+```
+
+## Walk through a submission
+
+Use Bash and jq. Stop on errors. Successful requests return 200 unless noted.
+
+```bash
+base=http://127.0.0.1:7860/api
+api() {
+  printf 'header = "Authorization: Bearer %s"\n' "$ETA_AUTH_TOKEN" |
+    curl --fail-with-body -sS -K - "$@"
+}
+api "$base/health"
+api "$base/providers"
+book=$(api -F file=@book.epub "$base/books" | jq -er .book_id)  # 201
+settings='{"tts":{"id":"edge","options":{}}}'
+inspection=$(api --json "$settings" "$base/books/$book/inspect")
+jq '.chapters[] | {idx,title,char_count}' <<<"$inspection"
+plan=$(jq -cn --argjson s "$settings" --arg id "$(jq -er .inspection_id <<<"$inspection")" \
+  '$s + {inspection_id:$id,chapter_indices:[1],output:{output_m4b:true}}')
+quote=$(api --json "$plan" "$base/books/$book/quote")
+jq '{billable_count,billable_chars,skipped_count,cost_estimate}' <<<"$quote"
+```
+
+Use the provider catalog to choose `tts.options` such as `voice_name` and
+`output_format`. Send the same `parse` and `tts` settings through inspection,
+quote and creation. Include the inspection ID for a selection of one-based
+indices. Omit `chapter_indices` for the whole book.
+
+Review the quote before submitting. Estimated and unknown costs require
+explicit `acknowledge_cost:true` on submission (Python flag `--acknowledge-cost`).
+The following request accepts only free synthesis.
+
+```bash
+key=$(python -c 'import uuid; print(uuid.uuid4().hex)')
+body=$(jq -cn --argjson plan "$plan" --arg book "$book" \
+  --arg fp "$(jq -er .quote_fingerprint <<<"$quote")" \
+  '$plan + {book_id:$book,quote_fingerprint:$fp}')
+api -H "Idempotency-Key: $key" --json "$body" "$base/jobs"  # 202
+api -H "Idempotency-Key: $key" --json '{}' "$base/jobs/lookup"
+```
+
+Save the key and body before POST. After a timeout, lookup returns `job_id`
+or null. If found, poll that job. Otherwise replay the identical request
+with the same key. Changing the body under an accepted key gives 409 `idempotency_conflict`. On 409 `stale_quote`
+(check `error.code`), quote again, review the cost and submit the new
+fingerprint with a fresh key. Reinspect if the inspection expired.
+
+## Monitor, download and retry
+
+- Poll `GET /api/jobs/{job_id}` while `status` is `queued`, `running` or
+  `cancelling`. Terminal states are `succeeded`, `partial`, `failed`,
+  `cancelled` and `interrupted`.
+- Stream SSE with `curl -N` and the bearer header at
+  `GET /api/jobs/{job_id}/events`. Resume with `Last-Event-ID` or
+  `?after_seq=42`. A cursor at the end of a terminal job returns 204.
+  Refetch job detail on a reset event.
+- List `GET /api/jobs/{job_id}/artifacts`. Use the `artifact_id` of the
+  `m4b` entry with `GET /api/jobs/{job_id}/artifacts/{artifact_id}?download=true`.
+  Check `sha256` before publication. The ZIP route is `GET /api/jobs/{job_id}/archive.zip`.
+- POST `{"chapter_indices":[1]}` to `/api/jobs/{job_id}/retry/quote` for a
+  failed chapter. Retry indices must be a subset of the original selection.
+  Send the same selection plus the new `quote_fingerprint` and any required cost acknowledgement to
+  `POST /api/jobs/{job_id}/retry` with a fresh `Idempotency-Key` (202).
+  Omit the selection to retry the original range with reuse. For retry
+  lookup send `{"parent_job_id":"<job_id>"}` and the retry key to the lookup route.
