@@ -34,6 +34,7 @@ private_examples/
 
 # custom
 scripts/
+run.sh
 *.onnx
 *.onnx.json
 
