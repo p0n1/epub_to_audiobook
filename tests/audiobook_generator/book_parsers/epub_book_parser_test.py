@@ -32,7 +32,9 @@ class TestGetBookParser(unittest.TestCase):
         self.assertIsInstance(parser, EpubBookParser)
         self.assertEqual(parser.get_book_author(), "Daniel Defoe")
         self.assertEqual(parser.get_book_title(), "The Life and Adventures of Robinson Crusoe")
-        self.assertEqual(len(parser.get_chapters("   ")), 23)
+        chapters = parser.get_chapters("   ")
+        self.assertEqual(len(chapters), 24)
+        self.assertEqual(chapters[2][0], "Contents")
 
     def test_uppercase_epub_extension(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -210,6 +212,269 @@ class TestEpubParserRegressions(unittest.TestCase):
         item.get_content = Mock(return_value=markup)
         self.book.add_item(item)
         self.book.spine.append((chapter_id, "yes"))
+
+    def test_numeric_backlink_with_wrong_directory_preserves_prose(self):
+        self.add_chapter("a", '<p id="r">See <a href="b.xhtml#p4">[2]</a>.</p>')
+        self.add_chapter("b", '<p id="p4">Story <a href="wrong/a.xhtml#r">2</a></p>')
+        self.config.footnote_mode = "remove"
+        self.assertEqual([text for _, text in self.parser.get_chapters("|")], ["See [2].", "Story 2"])
+
+    def test_invisible_text_in_emptied_notes_wrapper(self):
+        self.add_chapter("a", '<body><p>See<a href="#fn1">1</a>.</p><section id="notes">\ufeff'
+                         '<aside id="fn1">Note</aside></section><h2>Other</h2><p>Text</p></body>')
+        self.book.toc = [epub.Link("a.xhtml#notes", "Notes")]
+        for mode in ("remove", "inline"):
+            with self.subTest(mode=mode):
+                self.config.footnote_mode = mode
+                chapters = self.parser.get_chapters("|")
+                self.assertEqual(len(chapters), 1)
+                self.assertTrue(chapters[0][1].endswith("|Other|Text"))
+
+    def test_repeated_spine_heading_after_cross_document_note_removal(self):
+        self.add_chapter("a", '<body><p>Intro</p><aside id="fn1">Note</aside>'
+                         '<h2>Arrival</h2><p>Body</p></body>')
+        self.book.spine *= 2
+        self.add_chapter("b", '<p>See<a href="a.xhtml#fn1">1</a>.</p>')
+        self.book.toc = [epub.Link("a.xhtml#missing", "Arrival")]
+        self.config.footnote_mode = "remove"
+        self.assertEqual([text for _, text in self.parser.get_chapters("|")],
+                         ["Intro|Note", "Arrival|Body", "Intro", "Arrival|Body", "See."])
+
+    def test_wave4_wrong_backlink_path_preserves_prose(self):
+        self.add_chapter("a", '<p id="r">See <a href="b.xhtml#p4">[2]</a>.</p>')
+        self.add_chapter("b", '<p id="p4">Story <a href="wrong/a.xhtml#r">↩</a></p>')
+        for mode in ("remove", "inline"):
+            with self.subTest(mode=mode):
+                self.config.footnote_mode = mode
+                self.assertTrue(self.parser.get_chapters(" ")[-1][1].startswith("Story"))
+
+    def test_wave4_nested_and_reciprocal_notes(self):
+        self.config.footnote_mode = "inline"
+        for back in ("", '<a href="#a1">see first</a>'):
+            with self.subTest(back=back):
+                self.book.spine.clear()
+                self.add_chapter(str(len(back)), '<body><p>See<a href="#a1">1</a>.</p>'
+                                 '<ol role="doc-endnotes"><li id="a1">First. See <a href="#a2">also</a></li>'
+                                 f'<li id="a2">Second.{back}</li></ol></body>')
+                text = self.parser.get_chapters(" ")[0][1]
+                for note in ("First.", "Second."):
+                    self.assertEqual(text.count(note), 1)
+
+    def test_wave4_pull_quote(self):
+        self.add_chapter("a", '<body><p id="ref">As <a href="#quote">shown here</a></p>'
+                         '<aside id="quote">Pull quote. <a href="#ref">see paragraph</a></aside></body>')
+        for mode in ("remove", "inline"):
+            with self.subTest(mode=mode):
+                self.config.footnote_mode = mode
+                self.assertEqual(self.parser.get_chapters("|")[0][1], "As shown here|Pull quote. see paragraph")
+
+    def test_wave4_single_root_same_document(self):
+        self.add_chapter("a", '<body><p>Intro</p><p id="part">Start</p><p id="one">A</p><p id="two">B</p></body>')
+        self.book.toc = [(epub.Section("Part", href="a.xhtml#part"),
+                          [epub.Link("a.xhtml#one", "One"), epub.Link("a.xhtml#two", "Two")])]
+        self.assertEqual(self.parser.get_chapters("|"), [("Intro", "Intro"), ("Part", "Start|A|B")])
+
+    def test_wave4_single_root_across_documents(self):
+        self.add_chapter("part", "<body><p>Intro</p></body>")
+        self.add_chapter("ch1", '<body><p id="one">A</p><p id="two">B</p></body>')
+        self.add_chapter("ch2", '<body><p id="two">C</p></body>')
+        for extra, expected in [
+            ([], [("One", "A|B"), ("C", "C")]),
+            ([epub.Link("ch1.xhtml#two", "Two")], [("One", "A"), ("Two", "B"), ("C", "C")]),
+            ([epub.Link("ch2.xhtml#two", "Two")], [("One", "A|B"), ("Two", "C")]),
+        ]:
+            with self.subTest(expected=expected):
+                self.book.toc = [(epub.Section("Part", href="part.xhtml"),
+                                  [epub.Link("ch1.xhtml#one", "One"), *extra])]
+                self.assertEqual(self.parser.get_chapters("|"), [("Part", "Intro"), *expected])
+
+    def test_wave4_part_boundary_and_other_document_children(self):
+        self.add_chapter("part", '<body><p>Intro</p><p id="part">Start</p></body>')
+        self.add_chapter("ch1", '<body><p>Opening</p><p id="one">A</p><p id="two">B</p></body>')
+        children = [epub.Link("ch1.xhtml#one", "One"), epub.Link("ch1.xhtml#two", "Two")]
+        root = epub.Section("Part", href="part.xhtml#part")
+        self.book.toc = [(root, children)]
+        expected = [("Intro", "Intro"), ("Part", "Start"), ("Opening", "Opening"), ("One", "A"), ("Two", "B")]
+        self.assertEqual(self.parser.get_chapters("|"), expected)
+
+    def test_wave4_other_document_children_with_sibling_root(self):
+        self.add_chapter("a", "<body>Intro</body>")
+        self.add_chapter("part", "<body>Start</body>")
+        self.add_chapter("ch1", '<body><p>Opening</p><p id="one">A</p><p id="two">B</p></body>')
+        children = [epub.Link("ch1.xhtml#one", "One"), epub.Link("ch1.xhtml#two", "Two")]
+        for count in (1, 2):
+            with self.subTest(count=count):
+                self.book.toc = [epub.Link("a.xhtml", "Intro"),
+                                 (epub.Section("Part", href="part.xhtml"), children[:count])]
+                self.assertEqual(len(self.parser.get_chapters("|")), 3 + count)
+
+    def test_wave4_emptied_notes_wrapper(self):
+        self.add_chapter("a", '<body><p>See<a href="#fn1">1</a>.</p><section id="notes">'
+                         '<aside id="fn1">Note</aside></section><h2>Other</h2><p>Text</p>'
+                         '<div id="next"/><p>End</p></body>')
+        self.book.toc = [epub.Link("a.xhtml#notes", "Notes"), epub.Link("a.xhtml#next", "Next")]
+        for mode in ("remove", "inline"):
+            with self.subTest(mode=mode):
+                self.config.footnote_mode = mode
+                first, last = self.parser.get_chapters("|")
+                self.assertTrue(first[1].endswith("|Other|Text"))
+                self.assertEqual(last, ("Next", "End"))
+
+    def test_wave4_multiline_heading(self):
+        self.add_chapter("a", '<body><p>Intro</p><h2>Chapter<br/><span id="b">Two</span></h2><p>Body</p></body>')
+        self.book.toc = [epub.Link("a.xhtml#b", "Chapter Two")]
+        self.assertEqual(self.parser.get_chapters("\n\n"),
+                         [("Intro", "Intro"), ("Chapter Two", "Chapter\n\nTwo\n\nBody")])
+
+    def test_wave4_empty_label(self):
+        self.add_chapter("a", '<body><p>Intro</p><h2>Earlier</h2><p id="b">New</p>'
+                         '<h2>Later</h2><a id="c"/><p>End</p></body>')
+        self.book.toc = [epub.Link("a.xhtml#b", ""), epub.Link("a.xhtml#c", "")]
+        self.assertEqual([text for _, text in self.parser.get_chapters("|")], ["Intro|Earlier", "New", "Later|End"])
+
+    def test_wave4_repeated_spine(self):
+        self.add_chapter("a", "<body><p>Intro</p><h2>Arrival</h2><p>Body</p></body>")
+        self.book.spine *= 2
+        self.book.toc = [epub.Link("a.xhtml#missing", "Arrival")]
+        self.assertEqual(self.parser.get_chapters("|"), [("Intro", "Intro"), ("Arrival", "Arrival|Body")] * 2)
+
+    def test_wave4_navigation_before_split(self):
+        self.add_chapter("a", '<body><nav>Contents</nav><h2 id="b">Arrival</h2><p>Body</p></body>')
+        self.book.toc = [epub.Link("a.xhtml#b", "")]
+        self.assertEqual(self.parser.get_chapters("|")[-1], ("Arrival", "Arrival|Body"))
+
+    def test_wave4_numeric_title(self):
+        self.add_chapter("a", "<body>Story</body>")
+        self.book.toc = [epub.Link("a.xhtml", "1984")]
+        self.assertEqual(self.parser.get_chapters("|"), [("1984", "Story")])
+
+    def test_wave4_invisible_markers(self):
+        self.add_chapter("a", '<body><p>See<a href="#detail">\ufeff[1]</a>.</p><aside id="detail">Linked</aside>'
+                         '<p>More[2].</p><p class="footnote">\ufeff[2] Plain</p></body>')
+        self.config.footnote_mode = "remove"
+        self.assertEqual(self.parser.get_chapters("|")[0][1], "See.|More.")
+
+    def test_unconfirmed_references_keep_both_sides(self):
+        self.add_chapter("one", '<body><p>See <a href="two.xhtml#p4">[2]</a>.</p>'
+                         '<p>See <a href="#p4">[2]</a>.</p><p id="p4">Ordinary prose.</p>'
+                         '<p id="ref"><a href="#box">see box</a> <a href="#tip">tip</a> '
+                         '<a href="#other">see also</a> <a href="#arrow"><sup>2</sup></a></p>'
+                         '<aside id="box">Quote.</aside><p class="note" id="tip">Advice.</p>'
+                         '<p id="other"><a href="#ref">related</a></p>'
+                         '<p id="arrow">More <a href="#other">↩</a></p></body>')
+        self.add_chapter("two", '<p id="p4">Under the bench...</p>')
+        for mode in ("remove", "inline"):
+            self.config.footnote_mode = mode
+            self.assertEqual([c.text for c in self.parser.get_parsed_chapters(" ")], [
+                "See [2]. See [2]. Ordinary prose. see box tip see also 2 Quote. Advice. related More ↩",
+                "Under the bench..."])
+
+    def test_backlink_must_resolve_to_actual_citation(self):
+        self.add_chapter("a", '<body><p id="ref">Original</p><p id="ref">See <a href="#p4">[2]</a>.</p>'
+                         '<p id="p4">Ordinary prose. <a href="#ref">↩</a></p></body>')
+        for mode in ("remove", "inline"):
+            self.config.footnote_mode = mode
+            self.assertEqual(self.parser.get_chapters(" ")[0][1], "Original See [2]. Ordinary prose. ↩")
+
+    def test_marker_with_real_return_link_and_explicit_reference(self):
+        self.add_chapter("a", '<body><p id="ref">A<a href="#p4">[2]</a> and '
+                         'B<a role="doc-noteref" href="#p5">here</a>.</p>'
+                         '<p id="p4">First. <a href="#ref">↩</a></p><p id="p5">Second.</p></body>')
+        self.config.footnote_mode = "remove"
+        self.assertEqual(self.parser.get_chapters(" ")[0][1], "A and B.")
+
+    def test_notes_ancestor_and_protected_url(self):
+        self.add_chapter("a", '<body><p>See<a href="#filepos1">1</a>.</p>'
+                         '<ol role="doc-endnotes"><li id="filepos1">https://example.org</li></ol></body>')
+        self.config.remove_urls = True
+        self.config.footnote_mode = "inline"
+        self.assertEqual(self.parser.get_chapters(" ")[0][1], "See (Note: https://example.org End of note.) .")
+
+    def test_split_modes_and_hygiene(self):
+        from itertools import product
+
+        self.add_chapter("a", '<body><p>Opening</p><section id="a"><h2>\ufeffTitle<br/>One</h2>'
+                         '<p>co\u00adoperate\nnow ht\u2060tps://example.org</p></section>'
+                         '<a name="b"/><h2>Second</h2><p>beautiful!\u2060—Great\u200b\u200c\u200d'
+                         '<a href="#fn1">[1]</a></p><aside id="fn1">Detail</aside></body>')
+        self.book.toc = [epub.Link("a.xhtml#a", "\ufeffFirst"), epub.Link("a.xhtml#b", "2")]
+        rules = Path(self.enterContext(tempfile.TemporaryDirectory())) / "rules"
+        rules.write_text("cooperate==help\n")
+        self.config.remove_urls = True
+        for title, newline, notes, replace in product(
+            ("auto", "tag_text", "first_few"), ("single", "double", "none"),
+            ("keep", "inline", "remove"), (None, str(rules)),
+        ):
+            with self.subTest(title=title, newline=newline, notes=notes, replace=replace):
+                self.config.title_mode = title
+                self.config.newline_mode = newline
+                self.config.footnote_mode = notes
+                self.config.search_and_replace_file = replace
+                chapters = self.parser.get_parsed_chapters("|")
+                self.assertEqual([c.idx for c in chapters], [1, 2, 3])
+                self.assertEqual([c.boundary_key for c in chapters],
+                                 [("a.xhtml", 0, 0, 1), ("a.xhtml", 0, 1, 4),
+                                  ("a.xhtml", 0, 4, 7 if notes == "keep" else 6)])
+                word = "help" if replace else "cooperate"
+                suffix = {"keep": "[1]|Detail", "inline": " (Note: Detail End of note.)", "remove": ""}[notes]
+                self.assertEqual([c.text for c in chapters], [
+                    "Opening", "Title|One|" + word + ("|" if newline == "single" else " ") + "now",
+                    "Second|beautiful!—Great\u200b\u200c\u200d" + suffix])
+                self.assertEqual([c.display_title for c in chapters][1:], {
+                    "auto": ["First", "Second"], "tag_text": ["Title One", "Second"],
+                    "first_few": [c.text.replace("|", " ")[:60] for c in chapters[1:]],
+                }[title])
+
+    def test_captions_and_deleted_targets_never_recover_as_boundaries(self):
+        self.add_chapter("a", '<body><p>Start<a href="#fn1">[1]</a></p><aside id="fn1">Note</aside>'
+                         '<figure><img/><h2>Picture</h2></figure><h2>Later</h2><p>End</p></body>')
+        self.book.toc = [epub.Link("a.xhtml#missing", "Picture"), epub.Link("a.xhtml#fn1", "Later")]
+        self.config.footnote_mode = "remove"
+        for mode in ("auto", "first_few", "tag_text"):
+            self.config.title_mode = mode
+            chapter, = self.parser.get_parsed_chapters(" ")
+            self.assertEqual(chapter.text, "Start Picture Later End")
+            self.assertIsNone(chapter.boundary_key)
+
+    def test_exact_anchor_precedes_recovery_and_first_duplicate_wins(self):
+        self.add_chapter("a", '<body><p>Start</p><h2 id="x">Later</h2><p id="x">End</p></body>')
+        self.book.toc = [epub.Link("a.xhtml#missing", "Later"), epub.Link("a.xhtml#x", "Finale")]
+        self.assertEqual(self.parser.get_chapters(" "), [("Start", "Start"), ("Finale", "Later End")])
+
+    def test_split_tag_text_uses_first_heading_in_slice(self):
+        self.add_chapter("a", '<body><h1>Start</h1><h3 id="b">Second</h3><h1>Later</h1></body>')
+        self.book.toc = [epub.Link("a.xhtml#b", "2000")]
+        self.config.title_mode = "tag_text"
+        self.assertEqual(self.parser.get_chapters(" "), [("Start", "Start"), ("Second", "Second Later")])
+
+    def test_heading_recovery_and_pullback(self):
+        self.add_chapter("a", '<body><h1>One</h1><p>Start</p><h2>Two</h2><a id="two"/>'
+                         '<p>Middle</p><h3>Other</h3><p id="three">End</p>'
+                         '<h2>Again</h2><h2>Again</h2><h2>Four</h2></body>')
+        self.book.toc = [epub.Link("a.xhtml#" + key, label) for key, label in [
+            ("one", "One"), ("two", "Two"), ("three", "Three"), ("bad", "Again"),
+            ("lost", "Missing"), ("four", "Four")]]
+        self.assertEqual(self.parser.get_chapters(" "), [
+            ("One", "One Start"), ("Two", "Two Middle Other"), ("Three", "End Again Again"), ("Four", "Four")])
+
+    def test_branch_selection_and_empty_slice(self):
+        self.add_chapter("a", '<body><p>Intro</p><p id="one">One</p><p id="sub">Sub</p>'
+                         '<p id="two">Two</p></body>')
+        self.add_chapter("b", '<p>Three</p>')
+        self.add_chapter("c", '<p>Unlisted</p>')
+        self.book.toc = [(epub.Section("Book"), [
+            (epub.Section("Part", href="a.xhtml"), [
+                (epub.Section("First", href="a.xhtml#one"), [epub.Link("a.xhtml#sub", "Sub")]),
+                epub.Link("a.xhtml#two", "Second"), epub.Link("b.xhtml", "Third")]),
+            epub.Link("b.xhtml", "Third")])]
+        self.assertEqual(self.parser.get_chapters(" "), [
+            ("Part", "Intro"), ("First", "One Sub"), ("Second", "Two"), ("Third", "Three"),
+            ("Unlisted", "Unlisted")])
+        rules = Path(self.enterContext(tempfile.TemporaryDirectory())) / "rules"
+        rules.write_text("Two==\n")
+        self.config.search_and_replace_file = str(rules)
+        self.assertEqual([(c.idx, c.text) for c in self.parser.get_parsed_chapters(" ")],
+                         [(1, "Intro"), (2, "One Sub"), (3, "Three"), (4, "Unlisted")])
 
     def test_local_plain_notes_and_ambiguous_markers(self):
         self.add_chapter("one", '<body><p>A[a][2]</p><p class="footnote">[a] First</p></body>')
@@ -533,7 +798,7 @@ class TestEpubParserRegressions(unittest.TestCase):
             'Visit, then email. Try or "". （），再读。 See (). See. Visit example.org. 参见。',
         )
 
-    def test_remove_urls_also_applies_inside_inline_notes(self):
+    def test_inline_notes_protect_urls_from_legacy_cleanup(self):
         self.add_chapter("chapter", (
             '<body><p>Read<a href="#note">[1]</a>.</p>'
             '<aside id="note">[1] Download https://example.org/file1.</aside></body>'
@@ -541,7 +806,7 @@ class TestEpubParserRegressions(unittest.TestCase):
         self.config.footnote_mode = "inline"
         self.config.remove_urls = True
         self.config.remove_endnotes = True
-        self.assertIn("(Note: Download. End of note.)", self.parser.get_chapters(" ")[0][1])
+        self.assertIn("(Note: Download https://example.org/file1. End of note.)", self.parser.get_chapters(" ")[0][1])
 
     def test_remove_urls_preserves_adjacent_chinese_prose(self):
         self.add_chapter("chapter", '<p>详情见<a href="https://example.org">https://example.org</a>了解更多。</p>')
@@ -811,7 +1076,8 @@ class TestMissingAssets(unittest.TestCase):
         self.config = get_azure_config()
         self.config.input_file = str(Path(directory.name) / "book.epub")
 
-    def archive(self, extra="", spine="", chapter=True, title="Raw title", body="Spoken.", prefixed=False):
+    def archive(self, extra="", spine="", chapter=True, title="Raw title", body="Spoken.", prefixed=False,
+                metadata="<dc:title>Book</dc:title>"):
         from zipfile import ZipFile
         with ZipFile(self.config.input_file, "w") as archive:
             archive.writestr("META-INF/container.xml", """
@@ -820,7 +1086,7 @@ class TestMissingAssets(unittest.TestCase):
                 </rootfiles></container>""")
             archive.writestr("OEBPS/content.opf", f"""
                 <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
-                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Book</dc:title></metadata>
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">{metadata}</metadata>
                 <manifest>{extra}
                 <item id="body" href="chapter.xhtml" media-type="application/xhtml+xml"/>
                 </manifest><spine><itemref idref="body"/>{spine}</spine></package>""")
@@ -831,6 +1097,16 @@ class TestMissingAssets(unittest.TestCase):
                                  f"<body><p>{body}</p></body></html>")
 
     css = '<item id="css" href="pgepub.css" media-type="text/css"/>'
+
+    def test_wave4_empty_metadata(self):
+        self.archive(metadata="<dc:title/><dc:creator/>")
+        parser = EpubBookParser(self.config)
+        self.assertEqual(parser.get_book_title(), "Untitled")
+        self.assertEqual(parser.get_book_author(), "Unknown")
+
+    def test_wave4_invisible_author(self):
+        self.archive(metadata="<dc:title>Book</dc:title><dc:creator>A\ufeffB</dc:creator>")
+        self.assertEqual(EpubBookParser(self.config).get_book_author(), "AB")
 
     def test_named_entities_in_fallback_title_and_body(self):
         encoded = "A&nbsp;B&mdash;&ldquo;Jos&eacute;&rdquo; &amp; C"

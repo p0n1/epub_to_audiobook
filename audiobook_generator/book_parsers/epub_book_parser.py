@@ -155,8 +155,11 @@ def _get_zh_converter(mode: str):
     return OpenCC(mode)
 
 
+_INVISIBLE = str.maketrans("", "", "\u00ad\u2060\ufeff")
+
+
 def _label(text):
-    return " ".join((text or "").replace(BREAK_MARKER, " ").split())
+    return " ".join((text or "").translate(_INVISIBLE).replace(BREAK_MARKER, " ").split())
 
 
 def _symbol_only(label):
@@ -176,6 +179,47 @@ class _SpineDocument:
     title: str
     excluded_ids: set[str]
     captions: list[Tag]
+
+
+def _names(tag):
+    return (tag[attr] for attr in ("id", "name") if tag.get(attr))
+
+
+def _anchor_names(body):
+    return (name for tag in body.find_all(True) for name in _names(tag))
+
+
+@dataclass
+class _Block:
+    text: str
+    title_text: str  # Caption-free text for title fallback.
+    level: int
+    group: int
+    epigraph: bool
+    contents: bool
+
+
+@dataclass
+class _Document:
+    path: str
+    title: str
+    original_title: str
+    blocks: list[_Block]
+    anchors: dict[str, int]
+    empty_anchors: set[str]
+    excluded: set[str]
+    headings: dict[int, str]
+
+
+@dataclass
+class _Entry:
+    path: str
+    fragment: str
+    label: str
+    children: list["_Entry"]
+    depth: int
+    index: int | None = None
+    recovered: bool = False
 
 
 class EpubBookParser(BaseBookParser):
@@ -205,13 +249,13 @@ class EpubBookParser(BaseBookParser):
 
     def _metadata(self, key, fallback):
         values = self.book.get_metadata("DC", key)
-        return values[0][0] if values else fallback
+        return values[0][0] if values and values[0][0] else fallback
 
     def get_book_title(self) -> str:
-        return self._convert(self._metadata("title", "Untitled"))
+        return self._convert(self._metadata("title", "Untitled").translate(_INVISIBLE))
 
     def get_book_author(self) -> str:
-        return self._convert(self._metadata("creator", "Unknown"))
+        return self._convert(self._metadata("creator", "Unknown").translate(_INVISIBLE))
 
     def get_book_cover(self) -> CoverImage | None:
         """Return a CoverImage, or None if no cover is found."""
@@ -261,34 +305,47 @@ class EpubBookParser(BaseBookParser):
             raise ValueError("Unsupported title_mode")
         if self.config.newline_mode not in ("single", "double", "none"):
             raise ValueError(f"Invalid newline mode: {self.config.newline_mode}")
-        toc = self._toc_titles() if mode == "auto" else {}
         documents = self._spine_documents()
         inline_notes = {}
         if self.config.footnote_mode in ("remove", "inline"):
             documents = list(documents)
+            for doc in documents:
+                # Removed anchors must not be recovered on unrelated headings.
+                doc.excluded_ids.update(_anchor_names(doc.body))
             inline_notes = self._process_footnotes([(doc.path, doc.body) for doc in documents])
 
-        idx = 0
-        for spine_index, doc in enumerate(documents):
-            notes = inline_notes.get(id(doc.body), ())
-            paragraphs = list(self._paragraphs(doc.body, notes, rules))
-            display = self._display_title(doc, toc, paragraphs, notes, rules)
-            if break_string.strip() == BREAK_MARKER:
-                text = MarkedText(tuple(self._convert(p) for p in paragraphs))
-            else:
-                separator = "\n\n" if break_string in ("   ", ". ") else break_string
-                text = self._convert(separator.join(paragraphs))
-
-            if text.strip():
-                idx += 1
-            else:
-                logger.info("Skipping empty chapter after cleanup at %s", doc.path)
-            yield ParsedChapter(idx, self._convert(display), text, doc.path, spine_index)
+        indexed = []
+        for doc in documents:
+            indexed.append(self._extract(doc, inline_notes.get(id(doc.body), ())))
             doc.soup.decompose()
 
-    def _paragraphs(self, body, notes, rules, skip=()):
-        for nodes in self._blocks(body, skip):
-            raw = self._prose(nodes, notes)
+        boundaries, hints = self._boundaries(indexed)
+        idx = 0
+        for spine_index, doc in enumerate(indexed):
+            labels = boundaries.get(spine_index, {})
+            starts = sorted({0, *labels})
+            split = len(starts) > 1
+            for start, end in pairwise([*starts, len(doc.blocks)]):
+                blocks = doc.blocks[start:end]
+                paragraphs = list(self._paragraphs(blocks, rules))
+                label = labels.get(start, "" if split else hints.get(spine_index, ""))
+                display = self._display_title(doc, blocks, label, split, paragraphs, rules)
+                if break_string.strip() == BREAK_MARKER:
+                    text = MarkedText(tuple(self._convert(p) for p in paragraphs))
+                else:
+                    separator = "\n\n" if break_string in ("   ", ". ") else break_string
+                    text = self._convert(separator.join(paragraphs))
+
+                if text.strip():
+                    idx += 1
+                else:
+                    logger.info("Skipping empty chapter after cleanup at %s", doc.path)
+                key = (doc.path, spine_index, start, end) if split else None
+                yield ParsedChapter(idx, self._convert(display), text, doc.path, spine_index, key)
+
+    def _paragraphs(self, blocks, rules, for_title=False):
+        for block in blocks:
+            raw = block.title_text if for_title else block.text
             if self.config.newline_mode == "single":
                 parts = raw.split("\n")
             elif self.config.newline_mode == "double":
@@ -304,99 +361,119 @@ class EpubBookParser(BaseBookParser):
                     if cleaned:
                         yield cleaned
 
-    def _display_title(self, doc, toc, paragraphs, notes, rules):
+    def _display_title(self, doc, blocks, label, split, paragraphs, rules):
         if self.config.title_mode == "tag_text":
-            title = _label(doc.title)
-            if not _symbol_only(title):
-                return title
-            return self._first_tag(doc.body) or "<blank>"
+            if not split and not _symbol_only(doc.title):
+                return doc.title
+            headings = [b for b in blocks if b.level]
+            if not split:
+                headings.sort(key=lambda b: b.level)
+            for block in headings:
+                if split or block.level <= 3:
+                    heading = doc.headings[block.group]
+                    if not _symbol_only(heading):
+                        return heading
+            return "<blank>"
         if self.config.title_mode == "auto":
-            candidates = {entry for entry in toc.get(doc.path, ()) if entry[0] not in doc.excluded_ids}
-            choices = {entry for entry in candidates if not entry[0]} or candidates
-            if len(choices) == 1:
-                _, label = next(iter(choices))
-                if _effective(label):
-                    return label
-
-            # Gutenberg often repeats a later heading verbatim in the XHTML title.
-            captions = [tag for tag in doc.captions if tag.parent is not None]
-            skip = {id(t) for tag in captions for t in tag.strings}
-            rejected = {_label(tag.get_text(" ")) for tag in captions}
+            if _effective(label):
+                return label
             opening = []
+            rejected = set()
             preceding = 0
             after_contents = False
-            for node in doc.body.descendants:
-                if type(node) in (NavigableString, CData):
-                    if id(node) not in skip and preceding <= 1000 and node.strip():
-                        if not node.find_parent("blockquote") and not node.find_parent(class_="epigraph"):
-                            preceding += len(node.strip())
-                elif node.name and (node.name == "nav" or "toc" in node.get("class", "").split()):
-                    after_contents = True
-                elif node.name in ("h1", "h2", "h3"):
-                    if not after_contents and preceding <= 200:
-                        opening.append(node)
-                    elif after_contents or preceding > 1000 or any(id(t) in skip for t in node.strings):
-                        # Allow a matching title after a short introductory passage.
-                        rejected.add(_label(node.get_text(" ")))
-            for node in sorted(opening, key=lambda tag: tag.name):
-                heading = _label(" ".join("".join(block) for block in self._blocks(node, skip)))
-                if _effective(heading):
-                    return heading
-            # EbookLib rebuilds the head and usually discards the original title.
-            title = doc.title
-            if doc.item.content:
-                original = BeautifulSoup(doc.item.content, "html.parser")
-                title_node = original.find(re.compile(r"^(?:[^:]+:)?title$"))
-                if title_node:
-                    title = title_node.get_text()
-                original.decompose()
-            title = _label(title)
-            if doc.excluded_ids and title.casefold().startswith("the project gutenberg ebook of "):
-                return self._metadata("title", "Untitled")
-            if (_effective(title) and title not in rejected and title.casefold() not in _GENERIC_TITLES
-                    and title.casefold() != _label(self._metadata("title", "Untitled")).casefold()
-                    and not _DOCUMENT_ID.fullmatch(title)):
-                return title
-            if captions:
-                paragraphs = self._paragraphs(doc.body, notes, rules, skip)
+            for block in blocks:
+                after_contents |= block.contents
+                if block.level:
+                    heading = doc.headings[block.group]
+                    if not after_contents and preceding <= 200 and _effective(heading):
+                        opening.append((block.level, heading))
+                    elif after_contents or preceding > 1000:
+                        rejected.add(heading)
+                if not block.epigraph:
+                    preceding += len(block.title_text.strip())
+                if block.text != block.title_text:
+                    rejected.add(_label(block.text))
+            if opening:
+                return min(opening, key=lambda entry: entry[0])[1]
+            if not split:
+                title = doc.original_title
+                book_title = _label(self._metadata("title", "Untitled"))
+                if doc.excluded and title.casefold().startswith("the project gutenberg ebook of "):
+                    return book_title
+                if (_effective(title) and title not in rejected and title.casefold() not in _GENERIC_TITLES
+                        and title.casefold() != book_title.casefold() and not _DOCUMENT_ID.fullmatch(title)):
+                    return title
+            if any(b.text != b.title_text for b in blocks):
+                paragraphs = self._paragraphs(blocks, rules, for_title=True)
         prefix = _label(" ".join(dropwhile(_symbol_only, paragraphs)))[:60].strip()
         return "Untitled" if _symbol_only(prefix) else prefix
 
-    @staticmethod
-    def _first_tag(soup):
-        for level in ("title", "h1", "h2", "h3"):
-            for node in soup.find_all(level):
-                label = _label(node.get_text())
-                if not _symbol_only(label):
-                    return label
-        return ""
-
-    @staticmethod
-    def _blocks(body, skip=()):
+    def _extract(self, doc, notes):
+        captions = {id(t) for tag in doc.captions if tag.parent is not None for t in tag.strings}
+        blocks = []
+        anchors = {}
+        pending = []
+        headings = defaultdict(list)
         nodes = []
         previous = None
-        for node in body.descendants:
-            if node.name == "br":
-                if nodes:
-                    yield nodes
-                    nodes = []
+        empty_anchors = set()
+
+        def flush():
+            if not nodes:
+                return
+            if not "".join(nodes).translate(_INVISIBLE).strip():
+                nodes.clear()
+                return
+            parents = list(nodes[0].parents)
+            heading = next((p for p in parents if p.name in _HEADINGS), None)
+            level = int(heading.name[1]) if heading else 0
+            group = id(heading) if heading else 0
+            prose = self._prose(nodes, notes)
+            visible = [n for n in nodes if id(n) not in captions]
+            title_text = prose if len(visible) == len(nodes) else self._prose(visible, notes)
+            if level:
+                headings[group].append("".join(visible))
+            epigraph = any(p.name == "blockquote" or "epigraph" in p.get("class", "").split() for p in parents)
+            contents = any(p.name == "nav" or "toc" in p.get("class", "").split() for p in parents)
+            blocks.append(_Block(prose, title_text, level, group, epigraph, contents))
+            nodes.clear()
+
+        for node in chain([doc.body], doc.body.descendants):
+            if isinstance(node, Tag):
+                if node.name == "br" or node.name in _BLOCK_TAGS:
+                    flush()
+                pending.extend((name, node) for name in _names(node))
             elif type(node) in (NavigableString, CData):
-                if id(node) in skip:
-                    continue
-                block = next((parent for parent in node.parents if parent.name in _BLOCK_TAGS), None)
-                if nodes and block is not previous:
-                    yield nodes
-                    nodes = []
+                block = next((p for p in node.parents if p.name in _BLOCK_TAGS), None)
+                if block is not previous:
+                    flush()
+                if pending and node.translate(_INVISIBLE).strip():
+                    for name, tag in pending:
+                        if name not in anchors:
+                            anchors[name] = len(blocks)
+                            if tag.name in ("a", "div", "span") and not tag.get_text(strip=True):
+                                empty_anchors.add(name)
+                    pending.clear()
                 nodes.append(node)
                 previous = block
-        if nodes:
-            yield nodes
+        flush()
+        original = doc.title
+        if self.config.title_mode == "auto" and doc.item.content:
+            # EbookLib rebuilds the head and usually discards the original title.
+            soup = BeautifulSoup(doc.item.content, "html.parser")
+            title_node = soup.find(re.compile(r"^(?:[^:]+:)?title$"))
+            if title_node:
+                original = title_node.get_text()
+            soup.decompose()
+        return _Document(doc.path, _label(doc.title), _label(original), blocks, anchors, empty_anchors,
+                         doc.excluded_ids - anchors.keys(),
+                         {group: _label(" ".join(parts)) for group, parts in headings.items()})
 
     def _prose(self, nodes, notes):
         parts = []
         for is_note, strings in groupby(nodes, key=lambda node: id(node) in notes):
-            text = "".join(strings)
-            if self.config.remove_urls:
+            text = "".join(strings).translate(_INVISIBLE)
+            if not is_note and self.config.remove_urls:
                 text = _remove_urls(text)
             parts.append(text if is_note else self._remove_reference_markers(text))
         return "".join(parts)
@@ -407,7 +484,7 @@ class EpubBookParser(BaseBookParser):
             text = pattern.sub(replacement, text)
         return text
 
-    def _toc_titles(self):
+    def _toc_entries(self):
         # EbookLib already joins NAV links to the NAV directory and decodes
         # manifest filenames. NCX links still reference the NCX directory.
         base = ""
@@ -420,13 +497,12 @@ class EpubBookParser(BaseBookParser):
             if ncx:
                 base = posixpath.dirname(ncx.get_name())
 
-        entries = defaultdict(set)
-
-        def visit(items):
+        def visit(items, depth=0):
             for entry in items:
+                children = []
                 if isinstance(entry, tuple):
-                    entry, children = entry
-                    visit(children)
+                    entry, nested = entry
+                    children = list(visit(nested, depth + 1))
                 href = entry.href or ""
                 if nav_dirs:
                     # The retained part of the NAV directory was decoded by
@@ -440,15 +516,109 @@ class EpubBookParser(BaseBookParser):
                 try:
                     link = urlsplit(href)
                 except ValueError:
+                    yield from children
                     continue
                 if link.scheme or link.netloc or not link.path:
+                    yield from children
                     continue
                 path = posixpath.normpath(posixpath.join(base, unquote(link.path)))
-                entries[path].add((unquote(link.fragment), _label(entry.title)))
+                yield _Entry(path, unquote(link.fragment), _label(entry.title), children, depth)
 
-        if isinstance(self.book.toc, (list, tuple)):
-            visit(self.book.toc)
-        return entries
+        return list(visit(self.book.toc)) if isinstance(self.book.toc, (list, tuple)) else []
+
+    def _boundaries(self, documents):
+        # Footnote removal can leave repeated copies with different block offsets.
+        # Resolve one occurrence per path at a time, retaining other paths for
+        # parent/child TOC comparisons.
+        counts = Counter()
+        occurrences = defaultdict(dict)
+        matches = defaultdict(list)
+        for spine_index, doc in enumerate(documents):
+            occurrences[counts[doc.path]][doc.path] = spine_index
+            counts[doc.path] += 1
+            for i, block in enumerate(doc.blocks):
+                if block.level and (not i or doc.blocks[i - 1].group != block.group):
+                    matches[spine_index, doc.headings[block.group].casefold()].append(i)
+
+        boundaries, hints = {}, {}
+        order = {}
+        for current in occurrences.values():
+            order.update(current)
+            labels, fallback = self._resolve_boundaries(documents, order, matches)
+            for path, i in current.items():
+                boundaries[i] = labels.get(path, {})
+                hints[i] = fallback.get(path, "")
+        return boundaries, hints
+
+    def _resolve_boundaries(self, documents, order, matches):
+        by_path = {path: documents[i] for path, i in order.items()}
+        hints = defaultdict(set)
+        claimed = defaultdict(set)
+
+        def resolve(entries):
+            for entry in entries:
+                path, fragment = entry.path, entry.fragment
+                doc = by_path.get(path)
+                if not doc or not doc.blocks or fragment in doc.excluded:
+                    yield from resolve(entry.children)
+                    continue
+                hints[path].add((fragment, entry.label))
+                index = doc.anchors.get(fragment) if fragment else 0
+                label = entry.label.casefold()
+                if index is None:
+                    found = matches[order[path], label]
+                    if label and len(found) == 1:
+                        index = found[0]
+                        entry.recovered = True
+                elif index:
+                    block = doc.blocks[index]
+                    previous = doc.blocks[index - 1]
+                    if block.level:
+                        while index and doc.blocks[index - 1].group == block.group:
+                            index -= 1
+                    elif previous.level and (
+                        fragment in doc.empty_anchors or label and doc.headings[previous.group].casefold() == label
+                    ):
+                        start = index - 1
+                        while start and doc.blocks[start - 1].group == previous.group:
+                            start -= 1
+                        if start not in claimed[path]:
+                            index = start
+                entry.index = index
+                if index is not None:
+                    claimed[path].add(index)
+                entry.children = list(resolve(entry.children))
+                if index is not None or entry.children:
+                    yield entry
+
+        def select(entry):
+            children = [child for branch in entry.children for child in select(branch)]
+            if entry.index is None:
+                return children
+            if all(child.path == entry.path for child in children):
+                return [entry]
+            first = children[0]
+            if (order[entry.path], entry.index) < (order[first.path], first.index):
+                return [entry, *children]
+            return children
+
+        roots = list(resolve(self._toc_entries()))
+        best = defaultdict(dict)
+        for root in roots:
+            for entry in select(root):
+                slots = best[entry.path]
+                old = slots.get(entry.index)
+                if old is None or (entry.recovered, entry.depth) < (old.recovered, old.depth):
+                    slots[entry.index] = entry
+
+        # A lone legacy link can still title a whole document even if its
+        # fragment is stale. It never creates a structural boundary.
+        fallback = {}
+        for path, entries in hints.items():
+            choices = {pair for pair in entries if not pair[0]} or entries
+            if len(choices) == 1 and (not by_path[path].anchors or any(not f for f, _ in choices)):
+                fallback[path] = next(iter(choices))[1]
+        return ({path: {i: e.label for i, e in slots.items()} for path, slots in best.items()}, fallback)
 
     def _spine_documents(self):
         gutenberg = any(
@@ -462,7 +632,7 @@ class EpubBookParser(BaseBookParser):
             soup = BeautifulSoup(item.get_content(), "lxml-xml")
             title = soup.title.get_text() if soup.title else ""
             # Identify image associations before decorative SVGs are removed.
-            captions = list(_illustration_captions(soup.body or soup)) if self.config.title_mode == "auto" else []
+            captions = list(_illustration_captions(soup.body or soup))
             excluded = set()
             for tag in reversed(soup.find_all(True)):
                 pg_id = tag.get("id") in ("pg-header", "pg-footer")
@@ -470,9 +640,8 @@ class EpubBookParser(BaseBookParser):
                 if (pg_id or pg_class) and (
                     gutenberg or (pg_id and pg_class) or "project gutenberg" in tag.get_text(" ").casefold()
                 ):
-                    if tag.has_attr("id"):
-                        excluded.add(tag["id"])
-                    excluded.update(child["id"] for child in tag.find_all(id=True))
+                    excluded.update(_names(tag))
+                    excluded.update(_anchor_names(tag))
                 elif not (
                     tag.name in ("head", "title", "style", "script", "noscript")
                     or tag.name == "svg" and not any(
@@ -486,8 +655,6 @@ class EpubBookParser(BaseBookParser):
                     continue
                 tag.decompose()
             body = soup.body or soup
-            if excluded:
-                excluded.difference_update(tag["id"] for tag in body.find_all(id=True))
             yield _SpineDocument(posixpath.normpath(item.get_name()), item, soup, body, title, excluded, captions)
 
     def _remove_reference_markers(self, text: str) -> str:
@@ -504,7 +671,7 @@ class EpubBookParser(BaseBookParser):
         for path, soup in by_path.items():
             by_basename[posixpath.basename(path)].append(soup)
 
-        def resolve(path, soup, href):
+        def resolve(path, soup, href, *, exact=False):
             try:
                 link = urlsplit(href)
             except ValueError:
@@ -514,8 +681,8 @@ class EpubBookParser(BaseBookParser):
             if link.path:
                 relative_path = unquote(link.path)
                 soup = by_path.get(posixpath.normpath(posixpath.join(posixpath.dirname(path), relative_path)))
-                if soup is None:
-                    matches = by_basename[posixpath.basename(relative_path)]
+                if soup is None and not exact and "/" not in relative_path:
+                    matches = by_basename[relative_path]
                     if len(matches) == 1:
                         soup = matches[0]
             return soup, unquote(link.fragment)
@@ -532,7 +699,7 @@ class EpubBookParser(BaseBookParser):
         containers = {}
         for path, soup in documents:
             for anchor in soup.find_all("a", href=True):
-                label = anchor.get_text(strip=True)
+                label = anchor.get_text(strip=True).translate(_INVISIBLE).strip()
                 if self._is_backlink(anchor, label):
                     continue
                 sup = anchor.find_parent("sup")
@@ -549,12 +716,12 @@ class EpubBookParser(BaseBookParser):
                     continue
                 # A shared superscript may contain multiple links or other text.
                 citation = anchor
-                if sup and len(sup.find_all("a")) == 1 and sup.get_text(strip=True) == label and all(
+                if sup and len(sup.find_all("a")) == 1 and sup.get_text(strip=True).translate(_INVISIBLE).strip() == label and all(
                     image.find_parent("a") is anchor for image in sup.find_all("img")
                 ):
                     citation = sup
-                note_target = self._has_note_target_evidence(container, fragment)
-                candidate = (soup, anchor, citation, target_soup, container, not (note_target or marker))
+                note_target = self._has_note_target_evidence(container, fragment, marker)
+                candidate = (soup, anchor, citation, target_soup, container, not (explicit or note_target), marker)
                 if note_target:
                     target_matches.append(candidate)
                 elif marker:
@@ -566,7 +733,7 @@ class EpubBookParser(BaseBookParser):
         # turn the cited paragraph into a second note.
         backlinks = defaultdict(dict)
         backlink_ids = set()
-        for source, anchor, citation, target_soup, container, needs_backlink in chain(
+        for source, anchor, citation, target_soup, container, needs_backlink, marker in chain(
             target_matches, marker_matches, backlink_candidates,
         ):
             if id(anchor) in backlink_ids:
@@ -575,19 +742,23 @@ class EpubBookParser(BaseBookParser):
             # Backlinks can point to the citation, an inline wrapper, or its paragraph.
             tag = anchor
             while tag is not None:
-                if tag.has_attr("id"):
+                if tag.has_attr("id") and targets[id(source)].get(tag["id"]) is tag:
                     citation_ids.add(tag["id"])
                 if tag.name in _BLOCK_TAGS:
                     break
                 tag = tag.parent
             returning_links = {}
             for link in container.find_all("a", href=True):
-                linked_soup, fragment = resolve(paths[id(target_soup)], target_soup, link["href"])
-                if (linked_soup is source and fragment in citation_ids
-                        or self._is_backlink(link, link.get_text(strip=True))):
+                linked_soup, fragment = resolve(paths[id(target_soup)], target_soup, link["href"], exact=True)
+                if linked_soup is source and fragment in citation_ids:
                     returning_links[id(link)] = link
-            if needs_backlink and not returning_links:
-                continue
+            if needs_backlink:
+                if not returning_links:
+                    continue
+                # Reciprocal prose links alone are ordinary cross-references.
+                if not (marker or anchor.get_text(strip=True).translate(_INVISIBLE).isdigit()
+                        or any(self._is_backlink(link, link.get_text(strip=True)) for link in returning_links.values())):
+                    continue
             key = id(container)
             containers[key] = (container, target_soup)
             references[key].append((source, anchor, citation))
@@ -596,7 +767,12 @@ class EpubBookParser(BaseBookParser):
 
         note_texts = {}
         for key, (container, _) in containers.items():
-            references[key] = [ref for ref in references[key] if id(ref[1]) not in backlink_ids]
+            # Nested citations disappear with their containing note. Leave
+            # targets without an outside citation in place, even in cycles.
+            references[key] = [
+                ref for ref in references[key] if id(ref[1]) not in backlink_ids
+                and (self.config.footnote_mode != "inline" or not any(id(p) in containers for p in ref[1].parents))
+            ]
             if not references[key]:
                 continue
             if self.config.footnote_mode == "inline":
@@ -604,15 +780,23 @@ class EpubBookParser(BaseBookParser):
                     if link.parent is not None:
                         link.decompose()
                 self._separate_glued_blocks(container)
-                note_text = _BACK_ARROW.sub("", container.get_text())
+                note_text = _BACK_ARROW.sub("", container.get_text().translate(_INVISIBLE))
                 note_text = " ".join(note_text.split())
                 note_texts[key] = _LEADING_NOTE_MARKER.sub("", note_text, count=1)
 
         changed = set()
+        wrappers = {}
+
+        def remove_note(note):
+            for parent in note.parents:
+                if parent.has_attr("id") or parent.has_attr("name"):
+                    wrappers[id(parent)] = parent
+            note.decompose()
+
         for key, (container, target_soup) in containers.items():
             if references[key] and container.parent is not None:
                 changed.add(id(target_soup))
-                container.decompose()
+                remove_note(container)
 
         inline_notes = defaultdict(set)
         for key, citations in references.items():
@@ -627,9 +811,15 @@ class EpubBookParser(BaseBookParser):
                 else:
                     citation.decompose()
         for _, body in documents:
-            removed = self._plain_notes(body, inline_notes[id(body)])
+            removed = self._plain_notes(body, inline_notes[id(body)], remove_note)
             if (removed or id(body) in changed) and not inline_notes[id(body)] and self._is_note_shell(body):
                 body.clear()
+        # An emptied wrapper must not point at the next chapter. Keep
+        # independent empty anchors inside it intact.
+        for wrapper in wrappers.values():
+            if wrapper.parent is not None and not wrapper.get_text().translate(_INVISIBLE).strip():
+                wrapper.attrs.pop("id", None)
+                wrapper.attrs.pop("name", None)
         return inline_notes
 
     def _is_note_shell(self, body):
@@ -647,11 +837,11 @@ class EpubBookParser(BaseBookParser):
             for kind in ("endnotes", "footnotes", "rearnotes")
         )
 
-    def _plain_notes(self, body, inline):
+    def _plain_notes(self, body, inline, remove_note):
         notes = [
             p for p in body.find_all("p")
             if "footnote" in p.get("class", "").split()
-            and (self._is_typed_note(p) or _PLAIN_MARKER.match(p.get_text().lstrip()))
+            and (self._is_typed_note(p) or _PLAIN_MARKER.match(p.get_text().translate(_INVISIBLE).lstrip()))
         ]
         if not notes:
             return False
@@ -660,7 +850,7 @@ class EpubBookParser(BaseBookParser):
         # linked citation or text inside another note as a plain reference.
         definitions = defaultdict(list)
         for note in notes:
-            text = note.get_text().strip()
+            text = note.get_text().translate(_INVISIBLE).strip()
             marker = _PLAIN_MARKER.match(text)
             if marker:
                 definitions[marker[0]].append((note, text[marker.end():].strip()))
@@ -674,7 +864,7 @@ class EpubBookParser(BaseBookParser):
         remove = self.config.footnote_mode == "remove"
         if remove:
             for note in notes:
-                note.decompose()
+                remove_note(note)
 
         changed = remove
         for node in candidates:
@@ -687,7 +877,7 @@ class EpubBookParser(BaseBookParser):
                 node.insert_before(node[start:marker.start()])
                 start = marker.end()
                 if not remove:
-                    note.decompose()
+                    remove_note(note)
                     formatted = self._format_inline_note(text)
                     if start < len(node) and node[start] in _SENTENCE_PUNCTUATION:
                         formatted = formatted.rstrip()
@@ -717,16 +907,16 @@ class EpubBookParser(BaseBookParser):
             self._has_epub_type(tag, kind) for kind in ("footnote", "endnote", "rearnote")
         )
 
-    def _has_note_target_evidence(self, container, fragment: str) -> bool:
+    def _has_note_target_evidence(self, container, fragment: str, marker: bool = False) -> bool:
         classes = container.get("class") or []
         if isinstance(classes, str):
             classes = classes.split()
         return (
-            container.name == "aside"
-            or self._is_typed_note(container)
-            or any(_NOTE_ID.match(name) for name in (
-                fragment, container.get("id", ""), *classes,
-            ))
+            self._is_typed_note(container)
+            or any(self._is_notes_section(parent) for parent in container.parents)
+            or (marker and container.name == "aside")
+            or any(_NOTE_ID.match(name) for name in (fragment, container.get("id", "")))
+            or any(_NOTE_ID.match(name) and name.casefold() != "note" for name in classes)
         )
 
     def _note_container(self, target):

@@ -72,3 +72,16 @@ def write_book(path, language="en"):
     book.add_item(epub.EpubNav())
     book.add_item(epub.EpubNcx())
     epub.write_epub(str(path), book)
+
+
+def write_anchored_book(path, navigation):
+    book = epub.EpubBook()
+    book.set_identifier("anchors")
+    book.set_title("Tides")
+    item = epub.EpubHtml(uid="story", file_name="story.xhtml",
+                         content='<body><h2 id="a">Dawn</h2><p>Low.</p><a id="b"/><p>High.</p></body>')
+    book.add_item(item)
+    book.spine = [item]
+    book.toc = [epub.Link("story.xhtml#a", "Morning"), epub.Link("story.xhtml#b", "Evening")]
+    book.add_item(epub.EpubNav() if navigation == "nav" else epub.EpubNcx())
+    epub.write_epub(str(path), book)

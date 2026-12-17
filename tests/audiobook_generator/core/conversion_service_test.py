@@ -6,7 +6,10 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from audiobook_generator.book_parsers.base_book_parser import BaseBookParser
+from audiobook_generator.book_parsers.base_book_parser import (
+    BaseBookParser,
+    ParsedChapter,
+)
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_io import validate_playable_audio
 from audiobook_generator.core.audio_tags import AudioTags
@@ -64,6 +67,64 @@ class TestConversionService(unittest.TestCase):
         return self.output / make_safe_filename(
             self.chapters[idx - 1][0], idx, str(self.output), ext, collision_check=False,
         )
+
+    def test_split_boundary_change_invalidates_retry(self):
+        from audiobook_generator.core.job_manifest import fingerprint
+
+        source = self.output.parent / "source.epub"
+        source.write_bytes(b"source")
+        self.config.input_file = str(source)
+        self.provider_factory.side_effect = lambda _: self.make_provider()
+
+        def chapters(mid):
+            return [ParsedChapter(i, "Same", "Same", "a", 0, ("a", 0, start, end))
+                    for i, (start, end) in enumerate(((0, mid), (mid, 4)), 1)] + [
+                        ParsedChapter(3, "Last", "Last", "b", 1)]
+
+        self.parser.get_parsed_chapters.return_value = chapters(2)
+        self.service.convert(self.config)
+        self.config.skip_existing = True
+        job = self.service.plan(self.config)[-2]
+        self.assertEqual(set(job.skips), {1, 2, 3})
+        self.assertNotEqual(job.expected["1"]["boundary_sha256"], job.expected["2"]["boundary_sha256"])
+        self.assertEqual(job.expected["3"]["boundary_sha256"], fingerprint(["b", 1]))
+        self.parser.get_parsed_chapters.return_value = chapters(1)
+        retry = self.service.plan(self.config)[-2]
+        self.assertNotEqual(job.expected, retry.expected)
+        self.assertEqual(set(retry.skips), {3})
+
+    def test_moved_boundary_rejects_stale_inspection_and_retry(self):
+        from contextlib import nullcontext
+        from importlib.util import find_spec
+
+        if not find_spec("fastapi"):
+            self.skipTest("Requires UI dependencies")
+        from audiobook_generator.server.job_manager import JobManager, Problem
+        from audiobook_generator.server.worker import snapshot
+
+        def plan(start):
+            chapter = ParsedChapter(1, "Same", "Same", "a", 0, ("a", 0, start, 4))
+            self.parser.get_parsed_chapters.return_value = [chapter]
+            return snapshot(*self.service.plan(self.config)[-2:])
+
+        old, current = plan(1), plan(2)
+        self.assertNotEqual(old["identity"], current["identity"])
+        root = self.output.parent
+        (root / "staging").mkdir()
+        manager = JobManager(SimpleNamespace(data_dir=root, output_root=root))
+        manager.inspect = Mock(return_value={"plan": current})
+        connection = Mock()
+        book = {"sha256": old["source"]}
+        connection.execute.return_value.fetchone.side_effect = [book, (old["identity"],), book]
+        manager.db = Mock()
+        manager.db.read.side_effect = lambda: nullcontext(connection)
+        request = Mock(book_id="book", inspection_id="old")
+        request.parse.search_and_replace_text = None
+        with self.assertRaisesRegex(Problem, "stale_inspection"):
+            manager.plan(request)
+        parent = dict(folder="previous", nonce="nonce", manifest=None, plan=json.dumps(old))
+        with self.assertRaisesRegex(Problem, "config_changed"):
+            manager.plan(request, parent)
 
     def test_preview_preserves_only_literal_break_markers(self):
         paragraphs = ("CHAPTER I.", "START IN LIFE", "Literal @BRK# here.", "x" * 300)

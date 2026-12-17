@@ -175,7 +175,8 @@ class JobManifest:
         self.expected = {
             str(ch.idx): dict(idx=ch.idx, filename=Path(paths[ch.idx].audio).name,
                               display_title=ch.display_title, text_sha256=digest(ch.text.encode()),
-                              boundary_sha256=fingerprint([ch.source_href, ch.spine_index]))
+                              boundary_sha256=fingerprint(ch.boundary_key if ch.boundary_key is not None
+                                                          else [ch.source_href, ch.spine_index]))
             for ch in chapters
         }
         options = synthesis_options(config, hashes[1])

@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 from audiobook_generator.book_parsers.base_book_parser import get_book_parser
 from audiobook_generator.config.general_config import GeneralConfig
-from tests.quality.books import write_book
+from tests.quality.books import write_anchored_book, write_book
 
 
 class BookSnapshots(unittest.TestCase):
@@ -21,6 +21,14 @@ class BookSnapshots(unittest.TestCase):
             with self.subTest(language=language, notes=notes, chapter=index):
                 self.assertEqual((chapter.idx, chapter.display_title), (index, title))
                 self.assertMultiLineEqual(chapter.text, text)
+
+    def test_single_file_navigation(self):
+        for nav in ("nav", "ncx"):
+            with self.subTest(nav=nav):
+                path = Path(self.enterContext(TemporaryDirectory())) / "book.epub"
+                write_anchored_book(path, nav)
+                parser = get_book_parser(GeneralConfig(input_file=str(path), title_mode="auto", newline_mode="double"))
+                self.assertEqual(parser.get_chapters(" "), [("Morning", "Dawn Low."), ("Evening", "High.")])
 
     def test_english_spine_and_navigation(self):
         self.check_book("en", [
@@ -87,7 +95,9 @@ class CorpusSnapshots(unittest.TestCase):
         self.assertIn("難易相成", chapter.text)
 
     def test_rashomon(self):
-        chapter, = self.read("ja_rashomon_pg1982")
+        credit, chapter = self.read("ja_rashomon_pg1982")
+        self.assertEqual(credit.text, "Produced by Rick Davis")
+        self.assertEqual(chapter.display_title, "RASHOMON")
         self.assertIn("右の頬に出来た、大きな面皰（にきび）", chapter.text)
         self.assertIn("勿論　下人は　", chapter.text)
         self.assertIn("問題を", chapter.text)
@@ -111,6 +121,7 @@ class CorpusSnapshots(unittest.TestCase):
     def test_frankenstein(self):
         story, notes = self.read("se_frankenstein_excerpt")
         self.assertIn("Coleridge", notes.text)
+        self.assertIn("Beautiful!—Great God!", story.text)
         for mode in ("remove", "inline"):
             with self.subTest(mode=mode):
                 chapter, = self.read("se_frankenstein_excerpt", mode)

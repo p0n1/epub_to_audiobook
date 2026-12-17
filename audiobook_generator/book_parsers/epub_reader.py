@@ -57,30 +57,47 @@ def _verified_missing(archive, error):
     spine = spines[0]
     # EbookLib treats every child as a spine entry, even in malformed OPFs.
     references = {ref.get("idref") for ref in spine}
+    directory = posixpath.dirname(opf)
+    remapped = {}
     ids, paths, missing = set(), set(), set()
     for item in manifests[0].findall("./{*}item"):
         uid = item.get("id")
-        path = posixpath.join(posixpath.dirname(opf), _member(item.get("href", "")))
+        href = item.get("href", "")
+        mime = item.get("media-type", "").lower()
+        navigation = ("nav" in item.get("properties", "").split()
+                      or mime == "application/x-dtbncx+xml" or uid == spine.get("toc"))
+        if href.startswith("/") and uid not in references and not navigation:
+            # EbookLib drops the OPF directory for absolute hrefs. Only retry
+            # a missing lookup when we can supply an existing, safe member.
+            relative = _member(href[1:])
+            key = "/" + relative
+            path = posixpath.join(directory, relative)
+            if path not in members:
+                path = relative
+            if path not in members or key in members:
+                raise ValueError(f"Cannot safely remap EPUB asset {href}")
+            remapped[key] = path
+        else:
+            path = posixpath.join(directory, _member(href))
         if not uid or uid in ids or path in paths:
             raise ValueError(f"Missing or duplicate manifest id/path: {uid} ({path})")
         ids.add(uid)
         paths.add(path)
         if path in members:
             continue
-        mime = item.get("media-type", "").lower()
-        if uid in references or "nav" in item.get("properties", "").split() or not _decorative(path, mime):
+        if uid in references or navigation or not _decorative(path, mime):
             kind = "spine document" if uid in references else "manifest item"
             raise ValueError(f"Missing {kind} {path} ({mime or 'unknown type'})")
         missing.add(path)
     if references - ids:
         raise ValueError(f"Dangling spine idref: {references - ids}")
     # Compare with the running Python version's actual missing-member error.
-    for path in missing:
+    for path in missing | remapped.keys():
         try:
             archive.getinfo(path)
         except KeyError as absent:
             if error.args == absent.args:
-                return missing
+                return missing, remapped
     raise ValueError(f"Unverified missing EPUB member: {error}")
 
 
@@ -91,13 +108,18 @@ def read_book(path):
     except KeyError as original:
         try:
             with ZipFile(path) as archive:
-                missing = _verified_missing(archive, original)
+                missing, remapped = _verified_missing(archive, original)
         except (BadZipFile, OSError, KeyError, ValueError, etree.XMLSyntaxError) as exc:
             raise ValueError(f"Cannot read EPUB ({original}): {exc}. Repair or re-export the EPUB.") from original
 
         class DecorativeAssetReader(epub.EpubReader):
             def read_file(self, name):
-                if posixpath.normpath(name) in missing:
+                key = posixpath.normpath(name)
+                if key in remapped:
+                    target = remapped[key]
+                    logger.warning("Remapping leading-slash non-spine EPUB asset %s to %s", name, target)
+                    return super().read_file(target)
+                if key in missing:
                     logger.warning("Missing non-spine EPUB asset %s, using empty content", name)
                     return b""
                 return super().read_file(name)
