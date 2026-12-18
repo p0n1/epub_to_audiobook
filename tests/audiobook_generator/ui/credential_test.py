@@ -11,23 +11,31 @@ class CredentialTest(unittest.TestCase):
         from audiobook_generator import cli
         from audiobook_generator.ui import cli as ui
 
+        cases = (
+            ["--api-key", "first CANARY", "--token", "CANARY", "--client-secret=other CANARY"],
+            ["--token", "Bearer", "CANARY"],
+            ["--token", "bAsIc", "first CANARY"],
+            ["--token=Bearer", '"first CANARY"'],
+            ["--token", "Basic", "'first CANARY'"],
+            ["--token", "Bearer"],
+            ["--token", "Basic"],
+        )
         for launcher, args in ((cli, ["book.epub", "out", "--json"]), (ui, [])):
-            with self.subTest(launcher=launcher.__name__):
-                argv = [
-                    "eta", *args, "--api-key", "first CANARY", "--token", "CANARY",
-                    "--client-secret=other CANARY", "--unknown", "/tmp/book.epub",
-                ]
-                with (
-                    patch.object(sys, "argv", argv),
-                    redirect_stdout(io.StringIO()) as stdout,
-                    redirect_stderr(io.StringIO()) as stderr,
-                    self.assertRaises(SystemExit) as error,
-                ):
-                    launcher.main()
-                self.assertEqual(error.exception.code, 2)
-                self.assertEqual(stdout.getvalue(), "")
-                self.assertIn("--unknown /tmp/book.epub", stderr.getvalue())
-                self.assertNotIn("CANARY", stderr.getvalue())
+            for case in cases:
+                with self.subTest(launcher=launcher.__name__, case=case):
+                    argv = ["eta", *args, *case, "--unknown", "/tmp/Basic English/book.epub"]
+                    with (
+                        patch.object(sys, "argv", argv),
+                        redirect_stdout(io.StringIO()) as stdout,
+                        redirect_stderr(io.StringIO()) as stderr,
+                        self.assertRaises(SystemExit) as error,
+                    ):
+                        launcher.main()
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertEqual(stdout.getvalue(), "")
+                    self.assertIn("[redacted] --unknown", stderr.getvalue())
+                    self.assertIn("--unknown /tmp/Basic English/book.epub", stderr.getvalue())
+                    self.assertNotIn("CANARY", stderr.getvalue())
 
     def test_json_help_keeps_proxy_example(self):
         from audiobook_generator import cli

@@ -138,6 +138,32 @@ class InspectionBudgetTests(unittest.TestCase):
             self.assertEqual([m[2] for m in sent], ["started", "chapter_failed", "final"])
             self.assertEqual(sent[1][3][1], diagnostic("timeout"))
 
+    def test_cancellation_drains_backlog_while_pipe_progresses(self):
+        cancel = Event()
+        cancel.set()
+        with (
+            patch.object(worker, "isolate"),
+            patch.object(worker, "prepare", return_value=(Mock(), Mock(), Mock())),
+            patch.object(worker, "JobLog") as log,
+            patch.object(worker, "time") as clock,
+        ):
+            pending = log.return_value.messages = queue.Queue()
+            for event in ["log"] * 4 + ["chapter_failed"]:
+                pending.put((event, None))
+            sent = []
+            clock.monotonic.return_value = 0
+
+            def join(timeout):
+                clock.monotonic.return_value += timeout
+                while not pending.empty() and (len(sent) + 1) * 0.25 <= clock.monotonic.return_value:
+                    sent.append(pending.get_nowait()[0])
+
+            log.return_value.thread.join.side_effect = join
+            log.return_value.thread.is_alive.side_effect = lambda: not pending.empty()
+            spec = dict(job_id="job", job_dir=".", run_id="run")
+            worker.run_conversion_worker(self.config, spec, cancel, Mock())
+            self.assertEqual(sent, ["log"] * 4 + ["chapter_failed", "final"])
+
     def test_cancellation_drain_includes_current_poll_in_grace(self):
         cancel = Event()
         self.config.shutdown_grace_seconds = 0.15

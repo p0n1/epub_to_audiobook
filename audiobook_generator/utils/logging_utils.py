@@ -66,10 +66,19 @@ def redact_credentials(value, *, argv=()) -> str:
         flag, sep, secret = arg.partition("=")
         if not re.fullmatch(_OPTION, flag, re.I):
             continue
+        next_index = index + 1
         if not sep:
-            if index + 1 == len(argv) or argv[index + 1].startswith("-"):
+            if next_index == len(argv) or argv[next_index].startswith("-"):
                 continue
-            sep, secret = " ", argv[index + 1]
+            sep, secret = " ", argv[next_index]
+            next_index += 1
+        # A standalone auth scheme prefixes one complete argv value, even with spaces.
+        if (
+            secret.lower() in ("bearer", "basic")
+            and next_index < len(argv)
+            and not argv[next_index].startswith("-")
+        ):
+            secret += " " + argv[next_index]
         if secret:
             arguments[flag + sep + secret] = flag + sep + "[redacted]"
     for argument in sorted(arguments, key=len, reverse=True):

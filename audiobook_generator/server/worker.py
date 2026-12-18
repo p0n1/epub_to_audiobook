@@ -597,11 +597,20 @@ def run_conversion_worker(config, spec, cancel, pipe):
     finally:
         log.messages.put_nowait(("final", outcome))
         # Count the last poll against the cancellation budget if IPC is stalled.
-        grace = min(0.9, config.shutdown_grace_seconds)
-        while log.thread.is_alive():
-            deadline = time.monotonic() + grace
-            if not cancel.is_set():
-                log.thread.join(min(0.1, grace))
+        grace = config.shutdown_grace_seconds
+        deadline = time.monotonic() + grace
+        while log.thread.is_alive() and not cancel.is_set():
+            log.thread.join(min(0.1, grace))
             if cancel.is_set():
-                log.thread.join(max(0, deadline - time.monotonic()))
+                break
+            deadline = time.monotonic() + grace
+
+        # Nothing follows final, so a shrinking queue means IPC is advancing.
+        while log.thread.is_alive():
+            pending = log.messages.qsize()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            log.thread.join(min(0.4, remaining))
+            if log.messages.qsize() == pending:
                 break
