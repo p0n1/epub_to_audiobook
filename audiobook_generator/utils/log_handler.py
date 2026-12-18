@@ -33,7 +33,7 @@ class DiagnosticStream:
     def flush(self):
         if self.pending:
             text, self.pending = self.pending, ""
-            self.stream.write(redact_credentials(text))
+            self.stream.write(redact_credentials(text, argv=sys.argv[1:]))
         self.stream.flush()
 
     def __getattr__(self, name):

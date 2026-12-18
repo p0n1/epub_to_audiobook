@@ -5,10 +5,11 @@ import queue
 import stat
 import sys
 import threading
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, redirect_stderr, suppress
 
 from audiobook_generator.config.ui_config import UiConfig
-from audiobook_generator.utils.log_handler import parse_log_level
+from audiobook_generator.utils.log_handler import DiagnosticStream, parse_log_level
+from audiobook_generator.utils.logging_utils import redact_credentials
 from audiobook_generator.version import package_version
 
 
@@ -56,7 +57,7 @@ class _TerminalHandler(logging.Handler):
             if record is None:
                 return
             with suppress(Exception):  # A broken sink cannot safely log its own errors.
-                self._write(self.format(record))
+                self._write(redact_credentials(self.format(record)))
                 with self.lock:
                     dropped, self.dropped = self.dropped, 0
                 if dropped:
@@ -82,7 +83,8 @@ def handle_args():
         help="Debug, info (default), warning, error or critical. Debug adds application events only.",
     )
 
-    ui_args = parser.parse_args()
+    with redirect_stderr(DiagnosticStream(sys.stderr)):
+        ui_args = parser.parse_args()
     return UiConfig(ui_args)
 
 

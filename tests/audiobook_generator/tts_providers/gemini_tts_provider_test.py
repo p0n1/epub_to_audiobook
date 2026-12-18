@@ -177,6 +177,23 @@ class TestGemini(unittest.TestCase):
             self.speak("x" * 128)
         self.assertEqual(self.post.call_count, gemini.MAX_DEPTH + 1)
 
+    def test_long_retry_after_keeps_rate_limit_diagnostic(self):
+        self.post.side_effect = [response(status=429, retry_after="120")]
+        with self.assertRaises(ValueError) as raised:
+            self.speak()
+        self.assertEqual(synthesis_diagnostic(raised.exception)["code"], "rate_limited")
+        self.post.assert_called_once()
+        self.cancel.wait.assert_not_called()
+
+    def test_stop_without_audio_diagnostic(self):
+        self.post.side_effect = [response(candidate({"text": "PRIVATE TEXT"}))]
+        with self.assertRaises(ValueError) as raised:
+            self.speak()
+        self.assertEqual(synthesis_diagnostic(raised.exception)["code"], "no_audio")
+        self.assertNotIn("PRIVATE TEXT", str(raised.exception))
+        self.post.assert_called_once()
+        self.export.assert_not_called()
+
     def test_fatal_status_and_retry_budget(self):
         for status in (302, 400, 401, 403, 404, 501):
             with self.subTest(status=status), self.assertRaisesRegex(ValueError, str(status)):

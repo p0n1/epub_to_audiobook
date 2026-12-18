@@ -22,7 +22,11 @@ from threading import Event
 import requests
 
 from audiobook_generator.core import audio_io
-from audiobook_generator.core.diagnostics import ProviderHTTPError, synthesis_diagnostic
+from audiobook_generator.core.diagnostics import (
+    NoAudioError,
+    ProviderHTTPError,
+    synthesis_diagnostic,
+)
 from audiobook_generator.core.synthesis_log import progress, stage, with_chapter
 from audiobook_generator.utils.pauses import punctuate_paragraphs
 from audiobook_generator.utils.utils import set_audio_tags, split_text
@@ -64,6 +68,10 @@ def get_gemini_supported_output_formats():
 def chunk_budget(language, instructions):
     limit = 300 if (language or "").lower().startswith(("zh", "ja", "ko")) else 1000
     return limit - len(instructions or "")
+
+
+class _MissingGeminiAudio(NoAudioError, ValueError):
+    """Keep missing audio catchable as a Gemini response ValueError."""
 
 
 class _Truncated(Exception):
@@ -164,7 +172,7 @@ def _write_candidate(payload, model, output):
             if "inlineData" in part:
                 output.write(_decode_audio(part["inlineData"], model))
         if not output.tell():
-            raise ValueError("Missing Gemini audio")
+            raise _MissingGeminiAudio("Missing Gemini audio")
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError("Malformed Gemini audio response") from exc
 
@@ -275,6 +283,8 @@ class GeminiTTSProvider(BaseTTSProvider):
                 code = synthesis_diagnostic(exc)["code"]
             delay = _retry_delay(retry, header)
             if delay > 60 or delay >= deadline - time.monotonic():
+                if code == "rate_limited":
+                    raise ProviderHTTPError(429)
                 raise TimeoutError("Gemini retry exceeds time budget")
             progress.warning("Gemini retry=%d/%d wait=%gs code=%s. A repeated request may incur charges.",
                              retry + 1, MAX_RETRIES, delay, code)

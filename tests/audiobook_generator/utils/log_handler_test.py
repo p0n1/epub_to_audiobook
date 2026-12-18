@@ -91,6 +91,24 @@ class TestLogHandler(unittest.TestCase):
                 root.setLevel(old_root)
                 project.setLevel(old_project)
 
+    def test_credential_options_and_quoted_authorization(self):
+        for message in (
+            "--api-key CANARY", "--token lowercase", "--client-secret 'two CANARY'",
+            '--access-key "two CANARY"', "--key CANARY", "--password CANARY",
+            'Authorization: Bearer "two CANARY"', "Authorization: Basic 'two CANARY'",
+        ):
+            with self.subTest(message=message):
+                stream = io.StringIO()
+                print(message.split()[0], message.split(" ", 1)[1], "--voice Alice",
+                      file=log_handler.DiagnosticStream(stream))
+                record = logging.makeLogRecord({"msg": "%s --voice Alice", "args": (message,)})
+                for output in (stream.getvalue(), log_handler.get_formatter(False).format(record)):
+                    self.assertIn("[redacted] --voice Alice", output)
+                    self.assertNotIn("CANARY", output)
+                    self.assertNotIn("lowercase", output)
+        ordinary = "The Secret Garden --voice Alice --token --help /tmp/--key notes.epub"
+        self.assertEqual(logging_utils.redact_credentials(ordinary), ordinary)
+
     def test_file_handler_writes_utf8(self):
         with TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "logs" / "test.log"

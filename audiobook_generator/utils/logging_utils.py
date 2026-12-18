@@ -5,13 +5,21 @@ import re
 
 _KEYS = {"MS_TTS_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
          "OPENAI_API_KEY", "OPENAI_COMPATIBLE_API_KEY", "ETA_AUTH_TOKEN"}
+_OPTION = r"--(?:[\w-]+[-_])?(?:key|token|secret|password|apikey|accesstoken|clientsecret)"
+_QUOTED = r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
+_ARGUMENT = re.compile(rf"""(?ix)
+    (?<![\w/\\-])({_OPTION}(?:=|[ \t]+(?!-)))
+    (?:bearer[ \t]+(?!-))?
+    (?:{_QUOTED} | \S+)
+""")
 _FIELD = re.compile(
-    r"""(?ix)
+    rf"""(?ix)
     (?<![\w-])((?:[\w-]+[_-])?
     (?:authorization|(?:api|subscription)[ _-]?key|key(?=\s*=)|(?<=["'])key
     |(?:access|refresh|id)?token|password|(?:client)?secret|signature|sig|credential)
     ["']?\s*[:=]\s*)
-    (?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:(?:bearer|basic|token|apikey)\s+)?[^\s,;&"']+)
+    (?:(?:bearer|basic|token|apikey)\s+)?
+    (?:{_QUOTED} | [^\s,;&"']+)
     """
 )
 
@@ -47,14 +55,32 @@ def _auth(match):
     return f"{scheme} [redacted]"
 
 
-def redact_credentials(value) -> str:
+def redact_credentials(value, *, argv=()) -> str:
     """Remove credentials without discarding ordinary paths, URLs or diagnostic detail."""
     text = str(value)
+    # argparse joins unknown arguments without restoring shell quotes.
+    arguments = {}
+    for index, arg in enumerate(argv):
+        if arg == "--":
+            break
+        flag, sep, secret = arg.partition("=")
+        if not re.fullmatch(_OPTION, flag, re.I):
+            continue
+        if not sep:
+            if index + 1 == len(argv) or argv[index + 1].startswith("-"):
+                continue
+            sep, secret = " ", argv[index + 1]
+        if secret:
+            arguments[flag + sep + secret] = flag + sep + "[redacted]"
+    for argument in sorted(arguments, key=len, reverse=True):
+        text = text.replace(argument, arguments[argument])
     for secret in sorted(_known_credentials(), key=len, reverse=True):
         # A short placeholder such as "sk" or "1" must not corrupt locales and counts.
         if len(secret) >= 4 or text.strip() == secret:
             text = text.replace(secret, "[redacted]")
-    text = re.sub(r"://[^/\s?#@]+@", "://[redacted]@", text)
+    text = _ARGUMENT.sub(r"\1[redacted]", text)
+    # Keep the optional userinfo placeholder in --proxy help.
+    text = re.sub(r"://(?!\[username:password@\])[^/\s?#@]+@", "://[redacted]@", text)
     text = _FIELD.sub(r"\1[redacted]", text)
     text = re.sub(r"(?i)(?<![\w/\\])(bearer|basic)\s+([^\s,;&\"']+)", _auth, text)
     return re.sub(r"\bsk-(?!SK\b)[\w-]{16,}", "[redacted]", text)
