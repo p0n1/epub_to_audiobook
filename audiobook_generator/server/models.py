@@ -361,6 +361,8 @@ class Diagnostic(Model):
 
 class LogEntry(Model):
     seq: int
+    created_at: float | None = None
+    elapsed_seconds: float | None = Field(None, ge=0)
     chapter_idx: int | None = None
     message: str
     level: Literal["debug", "info", "warning", "error"] | None = None

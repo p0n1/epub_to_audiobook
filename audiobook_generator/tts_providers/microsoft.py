@@ -3,6 +3,10 @@
 
 from collections.abc import Mapping
 
+from audiobook_generator.utils.pauses import BREAK_MARKER
+
+MICROSOFT_BREAK = " " + BREAK_MARKER
+
 DEFAULT_VOICES = {
     "azure": {"en-us": "en-US-GuyNeural", "zh-cn": "zh-CN-YunyeNeural"},
     "edge": {"en-us": "en-US-GuyNeural", "zh-cn": "zh-CN-YunxiNeural"},

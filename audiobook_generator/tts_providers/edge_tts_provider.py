@@ -16,6 +16,7 @@ from audiobook_generator.core.synthesis_log import progress, with_chapter
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.tts_providers.microsoft import (
     DEFAULT_VOICES,
+    MICROSOFT_BREAK,
     language_voices,
     validate_break_duration,
 )
@@ -253,7 +254,7 @@ class EdgeTTSProvider(BaseTTSProvider):
         return True
 
     def get_break_string(self):
-        return " @BRK#"
+        return MICROSOFT_BREAK
 
     def get_output_file_extension(self):
         if self.config.output_format.endswith("mp3"):

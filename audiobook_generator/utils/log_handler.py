@@ -32,10 +32,15 @@ class DiagnosticStream:
         return getattr(self.stream, name)
 
 
-def _console():
+def _console(log_level, is_worker=False):
     # Logging is already filtered after formatting the complete record and traceback.
     stream = sys.stderr
-    return logging.StreamHandler(stream.stream if isinstance(stream, DiagnosticStream) else stream)
+    handler = logging.StreamHandler(stream.stream if isinstance(stream, DiagnosticStream) else stream)
+    if log_level in ("DEBUG", logging.DEBUG):
+        handler.setFormatter(get_formatter(is_worker))
+    else:
+        handler.setFormatter(_CredentialFormatter("%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S"))
+    return handler
 
 
 class _CredentialFormatter(logging.Formatter):
@@ -76,8 +81,7 @@ def json_logging(log_level):
     root = logging.getLogger()
     project = logging.getLogger("audiobook_generator")
     handlers, level, project_level = root.handlers, root.level, project.level
-    console = _console()
-    console.setFormatter(_CredentialFormatter())
+    console = _console(log_level)
     try:
         _install_handlers(log_level or logging.INFO, [console])
         yield
@@ -89,15 +93,12 @@ def json_logging(log_level):
 
 
 def setup_logging(log_level, log_file=None, is_worker=False):
-    formatter = get_formatter(is_worker)
-
     root_logger = logging.getLogger()
     for handler in root_logger.handlers[:]:
         root_logger.removeHandler(handler)
         handler.close()
 
-    console_handler = _console()
-    console_handler.setFormatter(formatter)
+    console_handler = _console(log_level, is_worker)
 
     if not log_file:
         log_file = generate_unique_log_path("app") # Default prefix "app"
@@ -106,7 +107,7 @@ def setup_logging(log_level, log_file=None, is_worker=False):
     Path(log_file).parent.mkdir(parents=True, exist_ok=True)
 
     file_handler = logging.FileHandler(log_file, encoding="utf-8")
-    file_handler.setFormatter(formatter)
+    file_handler.setFormatter(get_formatter(is_worker))
     _install_handlers(log_level, [console_handler, file_handler])
 
 

@@ -6,6 +6,7 @@ from contextlib import contextmanager, nullcontext, redirect_stdout
 from copy import copy
 from dataclasses import asdict
 from ntpath import basename
+from time import monotonic
 
 from audiobook_generator.book_parsers.base_book_parser import (
     InvalidReplacementRule,
@@ -84,17 +85,18 @@ def _preview_label(value):
     return redact_credentials(value)
 
 
-def _log_chapter_event(event: ConversionEvent) -> None:
+def _log_chapter_event(event: ConversionEvent, elapsed=None) -> None:
     idx, title, output_file = event.chapter_idx, event.chapter_title, event.output_file
+    progress = f" [{event.completed_chapters}/{event.total_chapters}] elapsed={elapsed:.3f}s" if elapsed is not None else ""
     if event.event_type == "chapter_started":
         logger.info("Processing chapter %s: %s", idx, title)
     elif event.event_type == "chapter_completed" and output_file is not None:
-        logger.info("✅ Converted chapter %s: %s, output file: %s", idx, title, output_file)
+        logger.info("Converted chapter %s%s, output file: %s", idx, progress, output_file)
     elif event.event_type == "chapter_skipped":
-        logger.info("Skipping chapter %s because the audio file exists: %s", idx, output_file)
+        logger.info("Reused chapter %s%s, output file: %s", idx, progress, output_file)
     elif event.event_type == "chapter_failed":
         detail = safe_diagnostic(event.diagnostic) or diagnostic("synthesis_failed")
-        logger.error("Chapter %s failed during %s (%s)", idx, detail["stage"], detail["code"])
+        logger.error("Chapter %s failed during %s (%s)%s", idx, detail["stage"], detail["code"], progress)
     elif event.event_type == "failed":
         detail = safe_diagnostic(event.diagnostic)
         logger.error("Conversion failed: %s", detail["code"] if detail else "see chapter errors")
@@ -174,29 +176,40 @@ class AudiobookGenerator:
         declined = False
         preview = None
         result = None
+        started = monotonic()
+        chapter_starts = {}
         # Packaging and publication can raise before convert returns its result.
         progress = {"chapter_completed": [], "chapter_skipped": [], "chapter_failed": []}
 
         def report_event(event):
-            if self.config.json and event.event_type in progress:
+            elapsed = None
+            if event.event_type == "chapter_started":
+                if self.config.preview:
+                    return  # Preview already lists each selected chapter once.
+                chapter_starts[event.chapter_idx] = monotonic()
+            if event.event_type in progress:
                 progress[event.event_type].append(event.chapter_idx)
+                if event.chapter_idx in chapter_starts:
+                    elapsed = monotonic() - chapter_starts.pop(event.chapter_idx)
             if detail := safe_diagnostic(event.diagnostic):
                 diagnostics.append(dict(detail, chapter_idx=event.chapter_idx))
-            _log_chapter_event(event)
+            _log_chapter_event(event, elapsed)
 
         def report_plan(job, inspection):
             nonlocal preview
-            if not self.config.preview:
-                return
-            if self.config.json:
-                preview = json.dumps(_preview(job, inspection), allow_nan=False)
-                return
-            if inspection.book_language:
-                logger.info("Book language: %s (%s)", inspection.book_language, inspection.language_source)
             config = job.config
             voice = config.model_name if config.tts == "piper" else config.voice_name
-            logger.info("Narration: %s, %s, %s", _preview_label(config.tts),
-                        _preview_label(config.language), _preview_label(voice))
+            automatic = config.auto_language and config.language != self.config.language
+            logger.info("Narration: %s, %s, %s%s", _preview_label(config.tts),
+                        _preview_label(config.language), _preview_label(voice),
+                        " (automatic)" if automatic else "")
+            logger.debug("Plan ready in %.3fs: format=%s text=%s m4b=%s skip_existing=%s prior_manifest=%s",
+                         monotonic() - started, _preview_label(config.output_format), bool(config.output_text),
+                         config.output_m4b, bool(config.skip_existing), job.previous is not None)
+            if config.preview and config.json:
+                preview = json.dumps(_preview(job, inspection), allow_nan=False)
+            if not config.preview and config.tts == "edge" and len(job.indices) > len(job.skips):
+                logger.info("Edge uses an online service. Chapter text will be sent to Microsoft for synthesis.")
 
         def report_inspection(inspection: BookInspection, chapter_count: int) -> None:
             self.book_title = inspection.book_title
@@ -207,15 +220,18 @@ class AudiobookGenerator:
 
             logger.info("Book title: %s", self.book_title)
             logger.info("Book author: %s", self.book_author)
+            if inspection.book_language:
+                logger.info("Book language: %s (%s)", inspection.book_language, inspection.language_source)
+            else:
+                logger.info("Book language: unknown")
             if inspection.suggested_language:
                 logger.warning(
                     "Book language (%s) may not match the selected language or voice. "
                     "Consider --language %s and check --voice_name. No settings were changed.",
                     inspection.book_language, inspection.suggested_language,
                 )
-            logger.info("Chapters count: %s.", chapter_count)
-            logger.info("Converting chapters from %s to %s.", self.config.chapter_start, self.config.chapter_end)
-            logger.info("Total characters in selected book chapters: %s", inspection.total_chars)
+            logger.info("Chapters %s to %s, selected characters: %s",
+                        self.config.chapter_start, self.config.chapter_end, inspection.total_chars)
             estimate = inspection.cost_estimate
             amount = estimate.amount if estimate else inspection.estimated_cost
             price = "unknown" if amount is None else f"${amount:.2f}"
@@ -225,12 +241,6 @@ class AudiobookGenerator:
             if self.config.preview and self.config.json:
                 return
 
-            if inspection.is_free:
-                logger.info("Skipping confirmation because the TTS provider is free.")
-            elif self.config.no_prompt:
-                logger.info("Skipping prompt as passed parameter no_prompt")
-            elif self.config.preview:
-                logger.info("Skipping prompt as in preview mode")
             if self.config.preview:
                 for chapter in inspection.chapters:
                     logger.info("Chapter %s: %s (%s characters)", chapter.idx, chapter.title, chapter.char_count)
@@ -245,7 +255,7 @@ class AudiobookGenerator:
             return not declined
 
         try:
-            logger.info("Starting audiobook generation...")
+            logger.info("Starting %s...", "preview" if self.config.preview else "audiobook generation")
             service = ConversionService(
                 book_parser_factory=get_book_parser,
                 tts_provider_factory=get_tts_provider,
@@ -267,8 +277,8 @@ class AudiobookGenerator:
                 code = EXIT_PARTIAL
             else:
                 code = EXIT_OK
-                if not self.config.preview:
-                    logger.info("All chapters converted successfully. Check your output directory: %s", result.output_folder)
+                if not self.config.preview or self.config.output_text:
+                    logger.info("Output directory: %s", result.output_folder)
         except KeyboardInterrupt:
             cancel_event.set()
             code = EXIT_INTERRUPTED
@@ -284,8 +294,12 @@ class AudiobookGenerator:
             EXIT_OK: "completed", EXIT_FAILURE: "failed", EXIT_PARTIAL: "partial",
             EXIT_DECLINED: "declined", EXIT_INTERRUPTED: "cancelled",
         }[code]
-        if code in (EXIT_DECLINED, EXIT_INTERRUPTED):
-            logger.info("Conversion %s", status)
+        if self.config.preview:
+            logger.info("Preview %s, elapsed=%.3fs", status, monotonic() - started)
+        else:
+            logger.info("Conversion %s: completed=%d failed=%d skipped=%d elapsed=%.3fs", status,
+                        len(progress["chapter_completed"]), len(progress["chapter_failed"]),
+                        len(progress["chapter_skipped"]), monotonic() - started)
         if self.config.json:
             if preview is not None and code == EXIT_OK:
                 print(preview)

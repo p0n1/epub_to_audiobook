@@ -17,6 +17,26 @@ from main import handle_args, main
 
 
 class TestHandleArgs(unittest.TestCase):
+    def test_cli_defaults_and_explicit_language_or_voice(self):
+        from audiobook_generator.config.general_config import GeneralConfig
+
+        self.assertFalse(GeneralConfig().auto_language)
+        for flags, language, voice, auto in (
+            ([], "en-US", None, True),
+            (["--language=en-US"], "en-US", None, False),
+            (["--language", "zh-TW"], "zh-TW", None, False),
+            (["--voice_name", "zh-CN-YunxiNeural"], "en-US", "zh-CN-YunxiNeural", False),
+        ):
+            with self.subTest(flags=flags), patch("sys.argv", ["program", "book.epub", "--preview", *flags]):
+                config = handle_args()
+                self.assertEqual((config.tts, config.log), ("edge", "INFO"))
+                self.assertEqual((config.language, config.voice_name, config.auto_language), (language, voice, auto))
+
+    def test_log_level_spellings_ignore_case(self):
+        for flag in ("--log-level", "--log"):
+            with self.subTest(flag=flag), patch("sys.argv", ["program", "book.epub", "out", flag, "dEbUg"]):
+                self.assertEqual(handle_args().log, "DEBUG")
+
     @patch.dict(os.environ, {"GEMINI_API_KEY": "opaque-CANARY"}, clear=True)
     def test_stderr_filters_usage_errors_and_discovery_prints(self):
         with (
@@ -328,18 +348,108 @@ raise SystemExit(main())
                 config = handle_args()
                 self.assertTrue(config.preview)
                 self.assertEqual(config.json, bool(flags))
-                self.assertIsNone(config.output_folder)
+                self.assertEqual(config.output_folder, "book_audiobook")
+
+    def test_default_output_preview_export_and_resume(self):
+        from audiobook_generator.tts_providers.edge_tts_provider import EdgeTTSProvider
+        from tests.quality.books import write_book
+        from tests.test_utils import wav_tone
+
+        def synthesize(text, path, tags):
+            Path(path).write_bytes(wav_tone(80, 440).getvalue())
+
+        with tempfile.TemporaryDirectory() as folder:
+            book = Path(folder, "My.Book.epub")
+            write_book(book)
+            original = book.read_bytes()
+            output = Path(folder, "My.Book_audiobook")
+            args = ["program", str(book)]
+            with (
+                patch("sys.argv", [*args, "--preview"]),
+                patch("sys.stderr", new_callable=io.StringIO) as err,
+                patch("audiobook_generator.cli.generate_unique_log_path", side_effect=AssertionError),
+            ):
+                self.assertEqual(main(), 0, err.getvalue())
+                self.assertRegex(err.getvalue(), r"(?m)^\d\d:\d\d:\d\d INFO Book title:")
+            self.assertEqual(list(Path(folder).iterdir()), [book])
+            with patch.object(EdgeTTSProvider, "text_to_speech", side_effect=synthesize) as speak:
+                for flags in (["--preview", "--output_text"], [], ["--preview", "--skip_existing"],
+                              ["--language", "en-US", "--skip_existing"]):
+                    with (
+                        self.subTest(flags=flags),
+                        patch("sys.argv", [*args, "--json", *flags]),
+                        patch("sys.stdout", new_callable=io.StringIO) as out,
+                        patch("sys.stderr", new_callable=io.StringIO) as err,
+                    ):
+                        self.assertEqual(main(), 0, err.getvalue())
+                        data = json.loads(out.getvalue())
+                        if "--output_text" in flags:
+                            speak.assert_not_called()
+                            self.assertEqual(len(list(output.glob("*.txt"))), 3)
+                        elif "--skip_existing" in flags:
+                            self.assertEqual(data["skipped_chapters"], [1, 2, 3])
+                        else:
+                            self.assertEqual(data["output_folder"], str(output))
+                            self.assertEqual(data["completed_chapters"], [1, 2, 3])
+                self.assertEqual(speak.call_count, 3)
+            self.assertEqual(book.read_bytes(), original)
+
+    def test_implicit_destination_rejects_unrelated_files_and_symlinks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            book = Path(folder, "Book.epub")
+            output = Path(folder, "Book_audiobook")
+            output.mkdir()
+            saved = output / "keep.txt"
+            saved.write_text("original", encoding="utf-8")
+            with patch("sys.argv", ["program", str(book)]), patch("sys.stderr", io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as raised:
+                    handle_args()
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("explicit", err.getvalue())
+                self.assertIn("Book_audiobook", err.getvalue())
+                self.assertIn("book.epub", err.getvalue())
+            with patch("sys.argv", ["program", str(book), str(output)]):
+                self.assertEqual(handle_args().output_folder, str(output))
+            self.assertEqual(saved.read_text(encoding="utf-8"), "original")
+            target = output.rename(Path(folder, "other"))
+            try:
+                output.symlink_to(target, target_is_directory=True)
+            except OSError:
+                self.skipTest("Directory symlinks unavailable")
+            (target / ".eta.lock").touch()
+            with patch("sys.argv", ["program", str(book), "--skip_existing"]), patch("sys.stderr", io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    handle_args()
+                self.assertEqual(raised.exception.code, 2)
 
     @patch("sys.argv", ["program", "--preview", "--", "--doctor"])
     def test_doctor_after_separator_is_filename(self):
         self.assertEqual(handle_args().input_file, "--doctor")
 
     def test_invalid_preview_arguments(self):
-        for args in (["book.epub", "--json"], ["--preview"], ["--preview", "--list_voices", "--json"],
-                     ["--list_providers", "--list_voices"], ["book.epub", "--preview", "--output_text"]):
+        for args in (["--json"], ["--preview"], ["book.epub", ""], ["", "out"], ["--preview", "--list_voices", "--json"],
+                     ["--list_providers", "--list_voices"], ["--preview", "--output_text"]):
             with self.subTest(args=args), patch("sys.argv", ["program", *args]), patch("sys.stderr"):
                 with self.assertRaises(SystemExit):
                     handle_args()
+
+    def test_logs_report_their_location_and_keep_debug_details(self):
+        from tests.quality.books import write_book
+
+        script = Path(__file__).resolve().parents[1] / "main.py"
+        with tempfile.TemporaryDirectory() as folder:
+            book = Path(folder, "book.epub")
+            write_book(book)
+            result = subprocess.run(
+                [sys.executable, str(script), str(book), "--preview", "--output_text"],
+                cwd=folder, capture_output=True, text=True, timeout=20,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            log, = Path(folder, "logs").glob("*.log")
+            location = next(line.split("Log file: ", 1)[1] for line in result.stderr.splitlines() if "Log file: " in line)
+            self.assertTrue(log.samefile(location))
+            self.assertNotIn("audiobook_generator.py:", result.stderr)
+            self.assertIn("audiobook_generator.py:", log.read_text(encoding="utf-8"))
 
     @patch.dict(os.environ, clear=True)
     def test_conversion_requires_credentials_at_provider_creation(self):
@@ -486,7 +596,7 @@ raise SystemExit(main())
             handle_args()
 
     # Test missing required input_file argument
-    @patch('sys.argv', ['program', 'output_folder', '--tts', 'azure'])
+    @patch('sys.argv', ['program', '--tts', 'azure'])
     def test_missing_input_file(self):
         with self.assertRaises(SystemExit):
             handle_args()

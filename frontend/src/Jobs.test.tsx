@@ -14,6 +14,36 @@ import { auth, click, json, setupAppTest } from "./appTestHelpers";
 
 beforeEach(setupAppTest);
 
+it("shows the local log time and chapter title without copying book metadata", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  const created_at = new Date(2026, 10, 12, 9, 7, 3).getTime() / 1000;
+  vi.mocked(api.detail).mockResolvedValue({
+    ...job,
+    logs: [
+      { seq: 4, chapter_idx: 1, level: "warning", message: "code=no_audio", created_at },
+      { seq: 5, chapter_idx: 2, message: "chapter_completed", created_at: null, elapsed_seconds: 1.234 },
+    ],
+  });
+  const copy = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: copy },
+    configurable: true,
+  });
+  render(<App />);
+  const log = await screen.findByRole("log");
+  expect(log.firstChild).toHaveTextContent("09:07:03");
+  expect(log.firstChild).toHaveTextContent("<img src=x>");
+  expect(log.querySelector("img")).toBeNull();
+  expect(log.lastChild).not.toHaveTextContent("00:00:00");
+  expect(log.lastChild).toHaveTextContent("Synthesis completed · 1.234s");
+  fireEvent.change(screen.getByLabelText("Search logs"), { target: { value: "img" } });
+  expect(log.children).toHaveLength(1);
+  await click("Copy logs");
+  expect(copy).toHaveBeenCalledWith(expect.stringContaining("09:07:03"));
+  expect(copy).not.toHaveBeenCalledWith(expect.stringContaining("<img"));
+});
+
 it("filters and copies visible levels without refetching or carrying filters to a retry", async () => {
   history.replaceState(null, "", "/jobs/a");
   vi.spyOn(api, "status").mockResolvedValue(auth);
@@ -50,7 +80,7 @@ it("filters and copies visible levels without refetching or carrying filters to 
     expect(log).toHaveTextContent("WARNING · Chapter 1 · Edge retry=1/5 code=no_audio");
   }
   await click("Copy logs");
-  expect(copy).toHaveBeenCalledWith(log.textContent);
+  expect(copy).toHaveBeenCalledWith("#6 · WARNING · Chapter 1 · Edge retry=1/5 code=no_audio");
   expect(screen.getByText("Download .log")).toHaveAttribute("href", "/api/jobs/a/logs?download=true");
   expect(api.detail).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole("link", { name: "Retry job b" }));

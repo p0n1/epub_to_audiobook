@@ -75,6 +75,14 @@ class TerminalTests(Base):
 
 
 class LabelTests(unittest.TestCase):
+    def test_invalid_durations_do_not_enter_chapter_logs(self):
+        from audiobook_generator.server.terminal import progress
+
+        with self.assertLogs("eta.webui", "INFO") as logs:
+            for duration in (-1.0, float("inf"), float("nan"), True, "0.125"):
+                progress({"job_id": "j_1"}, "chapter_completed", 1, None, duration)
+        self.assertNotIn("elapsed=", str(logs.output))
+
     def test_voice_catalogs_and_private_piper_paths(self):
         from audiobook_generator.server.terminal import narration
 

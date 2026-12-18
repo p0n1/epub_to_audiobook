@@ -1,5 +1,6 @@
 import argparse
 import json
+import logging
 import sys
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
@@ -58,8 +59,30 @@ def _doctor(as_json: bool) -> int:
     return EXIT_OK if ok else EXIT_FAILURE
 
 
+def _safe_default_output(folder):
+    """Leave unrelated files alone unless the user explicitly chose the directory."""
+    if folder.is_symlink():
+        return False
+    if not folder.exists():
+        return True
+    if not folder.is_dir():
+        return False
+    # The conversion core validates the existing manifest against the input book.
+    if (folder / ".eta_manifest.json").is_file():
+        return True
+    # Text-only preview creates a lock and text exports, but no manifest.
+    lock = folder / ".eta.lock"
+    if not lock.is_file():
+        return not any(folder.iterdir())
+    return all(not item.is_symlink() and item.is_file() and (item == lock or item.suffix == ".txt")
+               for item in folder.iterdir())
+
+
 def handle_args():
-    parser = argparse.ArgumentParser(description="Convert text book to audiobook")
+    parser = argparse.ArgumentParser(
+        description="Convert an EPUB to an audiobook.",
+        usage="%(prog)s [options] [input_file] [output_folder]",
+    )
     parser.add_argument("--version", action="store_true", help="Show the installed version and exit.")
     parser.add_argument("--doctor", action="store_true", help="Check Python and audio tools locally and exit.")
     parser.add_argument(
@@ -83,12 +106,12 @@ def handle_args():
         _show_version("--json" in options)
 
     parser.add_argument("input_file", nargs="?", help="Path to the EPUB file")
-    parser.add_argument("output_folder", nargs="?", help="Path to the output folder (optional for preview without text export)")
+    parser.add_argument("output_folder", nargs="?", help="Output directory (default: <stem>_audiobook next to the EPUB).")
     parser.add_argument(
         "--tts",
         choices=get_supported_tts_providers(),
-        default="azure",
-        help="Choose TTS provider (default: azure).",
+        default="edge",
+        help="Speech provider (default: Edge, an online service that receives the book text).",
     )
     discovery = parser.add_mutually_exclusive_group()
     discovery.add_argument("--list_providers", action="store_true", help="List registered providers and exit.")
@@ -96,10 +119,10 @@ def handle_args():
     parser.add_argument("--openai_base_url", help="OpenAI-compatible API root including the path prefix.")
     parser.add_argument("--openai_preset", choices=("kokoro", "localai", "chatterbox"))
     parser.add_argument(
-        "--log",
+        "--log-level", "--log", dest="log", type=str.upper, metavar="LEVEL",
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
         default="INFO",
-        help="Log level (default: INFO), can be DEBUG, INFO, WARNING, ERROR, CRITICAL",
+        help="Debug, info (default), warning, error or critical.",
     )
     parser.add_argument(
         "--preview",
@@ -118,8 +141,8 @@ def handle_args():
     )
     parser.add_argument(
         "--language",
-        default="en-US",
-        help="Language for the text-to-speech service (default: en-US). For Azure TTS (--tts=azure), check https://learn.microsoft.com/en-us/azure/ai-services/speech-service/language-support?tabs=tts#text-to-speech for supported languages. For OpenAI TTS (--tts=openai), their API detects the language automatically. But setting this will also help on splitting the text into chunks with different strategies in this tool, especially for Chinese characters. For Chinese books, use zh-CN, zh-TW, or zh-HK.",
+        help="Narration and text splitting locale, e.g. zh-CN. Edge and Azure detect Chinese "
+             "when neither language nor voice is set. Otherwise the default is en-US.",
     )
     parser.add_argument(
         "--newline_mode",
@@ -153,7 +176,7 @@ def handle_args():
     parser.add_argument(
         "--output_text",
         action="store_true",
-        help="Enable Output Text. This will export a plain text file for each chapter specified and write the files to the output folder specified.",
+        help="Export a text file per chapter, including during preview.",
     )
     parser.add_argument(
         "--m4b_bitrate", type=normalize_m4b_bitrate, default="64k",
@@ -222,7 +245,7 @@ def handle_args():
 
     parser.add_argument(
         "--voice_name",
-        help="Various TTS providers has different voice names, look up for your provider settings.",
+        help="Voice for the selected provider. See --list_voices.",
     )
 
     parser.add_argument(
@@ -331,8 +354,23 @@ def handle_args():
     if not args.list_voices:
         if not args.input_file:
             parser.error("input_file is required")
-        if not args.output_folder and (not args.preview or args.output_text):
-            parser.error("output_folder is required for conversion or --output_text")
+        if args.output_folder == "":
+            parser.error("output_folder cannot be empty. Omit it to use the default directory.")
+        if args.output_folder is None:
+            source = Path(args.input_file)
+            folder = source.parent / f"{source.stem}_audiobook"
+            if not args.preview or args.output_text:
+                try:
+                    safe = _safe_default_output(folder)
+                except OSError:
+                    safe = False
+                if not safe:
+                    parser.error(f"Cannot safely use the default directory {str(folder)!r}. "
+                                 f"Specify an explicit output folder, e.g. {parser.prog} book.epub my_audio")
+            args.output_folder = str(folder)
+    args.auto_language = args.language is None and args.voice_name is None
+    if args.language is None:
+        args.language = "en-US"
     return GeneralConfig(args)
 
 
@@ -407,7 +445,7 @@ def _main(config, log_file, cancel_event):
 
 
 def _run(config, log_file, cancel_event):
-    if config.json:
+    if config.json or (config.preview and not config.output_text and not log_file):
         with json_logging(config.log):
             return AudiobookGenerator(config).run(cancel_event)
 
@@ -420,10 +458,10 @@ def _run(config, log_file, cancel_event):
         # generate a unique log file name.
         effective_log_file = generate_unique_log_path("EtA")
 
-    # The conversion summary uses this path when chapters fail.
     config.log_file = effective_log_file
 
     setup_logging(config.log, str(effective_log_file))
+    logging.getLogger(__name__).info("Log file: %s", effective_log_file.absolute())
 
     generator = AudiobookGenerator(config)
     return generator.run() if cancel_event is None else generator.run(cancel_event)

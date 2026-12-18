@@ -43,8 +43,9 @@ epub-to-audiobook-ui
 1. Open [127.0.0.1:7860](http://127.0.0.1:7860) and upload an EPUB in **Studio**.
 2. Choose **Edge** for a quick trial without an API key. It sends text to an
    online service. Choose local Piper instead if the text must stay on your device.
-3. Pick a voice that matches the book’s language. Select one short chapter
-   and check the preview for front matter or unwanted footnotes.
+3. Check the voice. With the default settings, Studio selects a Chinese
+   voice for recognized Chinese books. Preview one short chapter and
+   check for front matter or unwanted footnotes.
 4. Review the cost and click **Create audiobook**. Open **Jobs** to listen
    to the result or download the audio.
 
@@ -53,46 +54,52 @@ terminal open while jobs run. Press Ctrl+C to stop the server when finished.
 
 ### In the terminal
 
-Replace `book.epub` with your file. Quote paths containing spaces.
-Previewing reads the book locally without credentials or synthesis.
+To convert an entire book, run one command. The default provider, **Edge**,
+sends text to an online service and needs no API key. The MP3s go into
+`book_audiobook/` beside `book.epub`. Quote paths containing spaces.
 
 ```sh
-epub-to-audiobook book.epub --tts edge --preview
+epub-to-audiobook book.epub
 ```
 
-Find a chapter you want to hear. The next command converts chapter 2
-using the online Edge service. Change both numbers to try another chapter.
+To try one chapter first, preview locally and then convert chapter 2.
+Change both numbers to choose another chapter.
 
 ```sh
-epub-to-audiobook book.epub my-book --tts edge --chapter_start 2 --chapter_end 2
+epub-to-audiobook book.epub --preview
+epub-to-audiobook book.epub --chapter_start 2 --chapter_end 2
 ```
 
-Listen to the MP3 in `my-book`. If you like the voice, finish the book
+Listen to the MP3 in `book_audiobook/`. If you like the voice, finish the book
 and package it as an M4B. Keep the same folder and settings so the
 converter can reuse the first chapter.
 
 ```sh
-epub-to-audiobook book.epub my-book --tts edge --skip_existing --output_m4b
+epub-to-audiobook book.epub --skip_existing --output_m4b
 ```
 
 The chapter files remain alongside the M4B. Keep `.eta_manifest.json`
 with them for future runs. Use a separate folder for each book or voice.
 
-### Preview a book in another language
+### Check the voice
 
-For a Mandarin book, try a local preview with a matching voice.
+Edge and Azure automatically choose a matching voice for recognized
+Chinese books when you leave both language and voice unset. Check the
+preview for bilingual books or incorrect metadata. To override the choice,
+pass a language explicitly.
 
 ```sh
-epub-to-audiobook book.epub --tts edge --language zh-CN --preview
+epub-to-audiobook book.epub --language zh-TW --preview
 ```
 
-Check the voice and chapter titles before sending text to a speech service.
-To keep this voice, include `--language zh-CN` in the conversion and resume
-commands above. Keep any explicit `--voice_name` setting too.
+Keep the same `--language` and `--voice_name` overrides when converting
+or resuming. To change the output directory, supply a second path, as in
+`epub-to-audiobook book.epub my-book`.
 
 ## Choose a text-to-speech provider
 
-The CLI defaults to Azure. Use `--tts` to choose a provider explicitly.
+The CLI defaults to Edge. **Upgrading from 0.15?** Add `--tts azure`
+to scripts that relied on the old Azure default, including resume commands.
 For online services, check the provider’s terms and pricing before
 sending book text. An unknown estimate can still mean a charge.
 

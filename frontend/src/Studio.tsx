@@ -190,12 +190,17 @@ function Editor({
   const [banner, show] = useState(initial.reused);
   const [provider, choose] = useState(initial.provider);
   const [values, setValues] = useState(initial.values);
+  const [narration, setNarration] = useState<"default" | "manual" | "auto">(
+    initial.manualNarration ? "manual" : "default",
+  );
   // Adopt the refreshed schema before rendering choices or inspecting a book.
   if (!providers.includes(provider)) {
     const next = providers.find((p) => p.id === provider.id) ?? providers[0];
     choose(next);
-    if (next.id !== provider.id || !provider.available)
+    if (next.id !== provider.id || !provider.available) {
+      setNarration("default");
       setValues(defaults(next));
+    }
   }
   const [parse, setParse] = useState(initial.parse);
   const [output, setOutput] = useState(initial.output);
@@ -205,11 +210,13 @@ function Editor({
     reuse();
   }, []);
   useEffect(() => {
-    if (provider.available) remember(provider, values, parse, output, workers);
-  }, [provider, values, parse, output, workers]);
+    if (provider.available)
+      remember(provider, values, parse, output, workers, narration === "manual");
+  }, [provider, values, parse, output, workers, narration]);
   function reset() {
     const fresh = restore(providers, true);
     choose(fresh.provider);
+    setNarration("default");
     setValues(fresh.values);
     setParse(fresh.parse);
     setOutput(fresh.output);
@@ -242,13 +249,18 @@ function Editor({
     ? effective
     : { ...effective, m4b_bitrate: initialOutput.m4b_bitrate };
   const inspect = { parse, tts: { id: provider.id, options } };
+  const waitingForVoice = narration === "auto" && !options.voice_name;
   const inspection = useRequest(
-    id && provider.available ? JSON.stringify([id, inspect]) : "",
+    id && provider.available && !waitingForVoice ? JSON.stringify([id, inspect]) : "",
     (signal) => api.inspect(id!, inspect, signal),
     350,
   );
   const info = inspection.data;
   const suggested = info?.suggested_language;
+  function switchLanguage(language: string) {
+    setNarration("manual");
+    setValues((v) => change(provider, v, "language", language));
+  }
   const table = useMemo(
     () => info && JSON.stringify([info.total_chapters, info.chapters]),
     [info],
@@ -256,6 +268,20 @@ function Editor({
   if (draft.id !== id) {
     select(undefined);
     setDraft({ id, range: "", invalid: false });
+    if (narration === "auto") {
+      setNarration("default");
+      setValues(change(provider, values, "language", "en-US"));
+    }
+  } else if (
+    narration === "default" &&
+    (provider.id === "edge" || provider.id === "azure") &&
+    options.language === "en-US" &&
+    info?.book_language?.split("-")[0] === "zh" &&
+    suggested?.startsWith("zh-")
+  ) {
+    // Reinspect with the new voice before the original quote can be accepted.
+    setNarration("auto");
+    setValues(change(provider, values, "language", suggested));
   } else if (manual?.table && table && manual.table !== table) {
     // Latch invalidation even if a later inspection restores the original table.
     select({ indices: [], range: "", table: null });
@@ -387,6 +413,7 @@ function Editor({
                   onClick={() => {
                     if (provider !== p) {
                       choose(p);
+                      setNarration("default");
                       setValues(defaults(p));
                     }
                   }}
@@ -409,6 +436,10 @@ function Editor({
                 provider={provider}
                 values={values}
                 setValues={setValues}
+                onEdit={(key) => {
+                  if (key === "language" || key === "voice_name")
+                    setNarration("manual");
+                }}
               />
             ) : (
               <ProviderSetup provider={provider} configure={configure} />
@@ -442,14 +473,29 @@ function Editor({
               {book && (
                 <BookCard key={id} book={book} bytes={upload?.size_bytes} />
               )}
-              {info?.book_language && (
-                <div className={suggested ? "notice" : ""}>
-                  <small>
-                    {t("Book language", "书籍语言")} · {info.book_language} ·{" "}
-                    {info.language_source === "text"
-                      ? t("Estimated from text", "根据正文推测")
-                      : t("EPUB metadata", "EPUB 元数据")}
-                  </small>
+              {(info?.book_language || narration === "auto") && (
+                <div className={suggested || narration === "auto" ? "notice" : ""}>
+                  {info?.book_language && (
+                    <small>
+                      {t("Book language", "书籍语言")} · {info.book_language} ·{" "}
+                      {info.language_source === "text"
+                        ? t("Estimated from text", "根据正文推测")
+                        : t("EPUB metadata", "EPUB 元数据")}
+                    </small>
+                  )}
+                  {narration === "auto" && !suggested && (
+                    <div className="row justify-between mt-2">
+                      <p role="status">
+                        {t(
+                          `Automatically selected ${options.language} to match this Chinese book.`,
+                          `检测到中文书籍，已自动选择 ${options.language} 朗读。`,
+                        )}
+                      </p>
+                      <button type="button" onClick={() => switchLanguage("en-US")}>
+                        {t("Switch narration to en-US", "切换朗读语言为 en-US")}
+                      </button>
+                    </div>
+                  )}
                   {suggested && (
                     <>
                       <p className="my-2">
@@ -462,7 +508,7 @@ function Editor({
                         <strong>{[options.language, options.voice_name].filter(Boolean).join(" · ")}</strong>
                         <button
                           type="button"
-                          onClick={() => setValues((v) => change(provider, v, "language", suggested))}
+                          onClick={() => switchLanguage(suggested)}
                         >
                           {t(`Switch narration to ${suggested}`, `切换朗读语言为 ${suggested}`)}
                         </button>
@@ -490,7 +536,9 @@ function Editor({
                 !info &&
                 provider.available && (
                   <p role="status">
-                    {t("Updating inspection…", "正在重新解析…")}
+                    {waitingForVoice
+                      ? t("Waiting for a matching voice…", "正在等待匹配的声音…")
+                      : t("Updating inspection…", "正在重新解析…")}
                   </p>
                 )
               )}

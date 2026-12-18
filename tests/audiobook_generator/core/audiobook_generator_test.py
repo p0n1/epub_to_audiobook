@@ -275,6 +275,53 @@ class TestAudiobookGenerator(unittest.TestCase):
         self.assertIn("Book language: zh (metadata)", str(logs.output))
         self.assertIn("Narration: edge, zh-CN, zh-CN-YunxiNeural", str(logs.output))
 
+    def test_auto_chinese_preview_conversion_and_explicit_reuse_agree(self):
+        from audiobook_generator.tts_providers.edge_tts_provider import EdgeTTSProvider
+        from tests.quality.books import write_book
+
+        path = Path(self.output_folder) / "book.epub"
+        write_book(path, "zh")
+        self.config.input_file = str(path)
+        self.config.title_mode, self.config.newline_mode = "auto", "double"
+        self.config.footnote_mode = "inline"
+        self.config.tts, self.config.language = "edge", "en-US"
+        self.config.auto_language = self.config.preview = self.config.json = True
+
+        calls = []
+
+        def synthesize(provider, text, filename, tags):
+            calls.append((provider.config.language, provider.config.voice_name, text))
+            Path(filename).write_bytes(wav_tone(80, 440).getvalue())
+
+        with patch.object(EdgeTTSProvider, "text_to_speech", synthesize):
+            with patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(self.generator.run(), 0)
+                data = json.loads(out.getvalue())
+            self.assertEqual((data["language"], data["voice_name"]), ("zh-CN", "zh-CN-YunxiNeural"))
+            self.assertIsNone(data["suggested_language"])
+            self.assertFalse(calls)
+            self.config.preview = self.config.json = False
+            with self.assertLogs("audiobook_generator", "DEBUG") as logs:
+                self.assertEqual(self.generator.run(), 0)
+            self.assertEqual(calls[0][:2], ("zh-CN", "zh-CN-YunxiNeural"))
+            self.assertIn("注解：", calls[0][2])
+            text = "\n".join(logs.output)
+            for label in ("Book language: zh (metadata)", "Narration: edge, zh-CN, zh-CN-YunxiNeural",
+                          f"Plan: selected=1 reuse=0 synthesize=1 total=1 billable_chars={data['billable_chars']} workers=1",
+                          "1/1", "elapsed=", "completed=1", "validated", "online"):
+                self.assertIn(label, text)
+            self.assertTrue(any(r.levelname == "INFO" and getattr(r, "chapter_idx", None) == 1
+                                and "validated bytes=" in r.getMessage() for r in logs.records))
+            self.assertNotIn("小船泊在", text)
+            self.config.auto_language = False
+            self.config.language, self.config.skip_existing = "zh-CN", True
+            with self.assertLogs("audiobook_generator", "DEBUG") as logs:
+                self.assertEqual(self.generator.run(), 0)
+            self.assertIn("selected=1 reuse=1 synthesize=0", str(logs.output))
+            self.assertIn("Reuse check: verified=1 legacy=0", str(logs.output))
+            self.assertNotIn("online", str(logs.output))
+            self.assertEqual(len(calls), 1)
+
     def test_plain_preview_reports_piper_model_as_voice(self):
         self.mock_conversion_dependencies()
         self.config.preview = True

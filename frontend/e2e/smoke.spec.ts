@@ -36,7 +36,7 @@ test("retry only failed synthesis and download the complete M4B", ({ page }) =>
 test("cancel during chapter 2 and resume with chapter 1 intact", ({ page }) =>
   smoke(page, "cancelled"));
 
-test("review the narration language of a Chinese EPUB before accepting a new quote", ({ page }) =>
+test("match a Chinese EPUB automatically and refresh the quote after an override", ({ page }) =>
   smoke(page, "language"));
 
 async function smoke(page: Page, scenario: "zip" | "reload" | "partial" | "cancelled" | "language") {
@@ -77,15 +77,31 @@ async function smoke(page: Page, scenario: "zip" | "reload" | "partial" | "cance
       const language = page.getByLabel("Narration language", { exact: true });
       const voice = page.getByLabel("Voice name", { exact: true });
       await expect(voice).toHaveValue("en-US-GuyNeural");
-      await page.locator('input[type="file"][accept*=".epub"]').setInputFiles(
-        resolve("../tests/quality/corpus/zh_daodejing_pg7337.epub"),
-      );
+      const [matched] = await Promise.all([
+        page.waitForResponse((r) =>
+          r.url().endsWith("/inspect") && r.request().postDataJSON().tts.options.language === "zh-CN",
+        ),
+        page.locator('input[type="file"][accept*=".epub"]').setInputFiles(
+          resolve("../tests/quality/corpus/zh_daodejing_pg7337.epub"),
+        ),
+      ]);
+      expect(matched.ok()).toBeTruthy();
+      expect(matched.request().postDataJSON().tts.options.voice_name).toBe("zh-CN-YunxiNeural");
       await expect(page.getByText("Book language · zh · EPUB metadata")).toBeVisible();
-      await expect(language).toHaveValue("en-US");
+      await expect(page.getByText(/Automatically selected zh-CN/)).toBeVisible();
+      await expect(language).toHaveValue("zh-CN");
+      await expect(voice).toHaveValue("zh-CN-YunxiNeural");
       const consent = page.getByRole("checkbox", { name: "I accept the potential charges" });
+      await expect(consent).not.toBeChecked();
       await consent.check();
       const create = page.getByRole("button", { name: "Create audiobook" });
       await expect(create).toBeEnabled();
+      await page.getByRole("button", { name: "Switch narration to en-US" }).click();
+      await expect(language).toHaveValue("en-US");
+      await expect(voice).toHaveValue("en-US-GuyNeural");
+      await expect(consent).not.toBeChecked();
+      await expect(create).toBeDisabled();
+      await consent.check();
       const [response] = await Promise.all([
         page.waitForResponse(/\/inspect$/),
         page.getByRole("button", { name: "Switch narration to zh-CN" }).click(),

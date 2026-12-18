@@ -150,6 +150,7 @@ def job_logs(conn, jid, limit=None):
         yield dict(
             seq=seq, chapter_idx=data.get("chapter_idx"), message=data["message"],
             diagnostic=data.get("diagnostic"), level=data.get("level"),
+            created_at=data.get("created_at"), elapsed_seconds=data.get("elapsed_seconds"),
         )
 
 
@@ -174,10 +175,13 @@ def record_diagnostic(conn, jid, item):
 
 
 def append(conn, jid, event, **payload):
+    now = time.time()
     seq = conn.execute(
         "UPDATE jobs SET last_seq=last_seq+1,updated_at=? WHERE job_id=? RETURNING last_seq",
-        (time.time(), jid),
+        (now, jid),
     ).fetchone()[0]
+    if event == "log":
+        payload["created_at"] = now
     data = dict(job_id=jid, seq=seq, **payload)
     conn.execute(
         "INSERT INTO job_events VALUES(?,?,?,?)", (jid, seq, event, json.dumps(data))

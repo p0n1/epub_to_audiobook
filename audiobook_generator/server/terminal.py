@@ -1,6 +1,7 @@
 """Best-effort WebUI terminal feedback, independent of public job events."""
 
 import logging
+import sys
 import time
 from pathlib import Path
 
@@ -12,6 +13,17 @@ from .providers import locales, voices
 logger = logging.getLogger("eta.webui")
 logger.addHandler(logging.NullHandler())
 CUSTOM = "[custom]"
+
+
+def log_time(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def chapter_elapsed(event, value):
+    if (event in ("chapter_completed", "chapter_failed", "chapter_skipped")
+            and type(value) in (int, float) and 0 <= value <= sys.float_info.max):
+        return float(value)
+    return None
 
 
 def log(jid, level, message, *args):
@@ -87,7 +99,8 @@ def progress(spec, event, idx, diagnostic, extra=None):
         detail = safe_diagnostic(diagnostic)
         reason = f" stage={detail['stage']} code={detail['code']}" if detail else ""
         chapter = f" chapter={idx}" if idx is not None else ""
-        elapsed = f" elapsed={extra:.3f}s" if type(extra) is float else ""
+        duration = chapter_elapsed(event, extra)
+        elapsed = f" elapsed={duration:.3f}s" if duration is not None else ""
         level = logging.ERROR if event in ("failed", "chapter_failed") else logging.INFO
         log(jid, level, "%s%s%s%s", event, chapter, reason, elapsed)
 

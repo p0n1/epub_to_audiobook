@@ -37,13 +37,15 @@ uv run --no-sync epub-to-audiobook-ui --log-level debug
 ```
 
 Use `--log-level warning` for quieter output. The default is `info`.
+Both the CLI and WebUI also accept `--log` and ignore case in level names.
 HTTP access logging stays off even at `debug`. The log level only affects
 the terminal. It does not change the job history in the browser.
 
 ## Inspect a job's logs
 
-Open **Jobs**, choose a conversion and scroll to **Logs**. Look for
-warnings before the final status. A job can succeed after a retry.
+Open **Jobs**, choose a conversion and scroll to **Logs**. Use the local
+times and chapter titles to follow a chapter through its retries. Chapter
+durations include time spent waiting to retry. A job can succeed after a retry.
 For example, this warning means Edge received no audio for the first of
 four chunks and scheduled its first retry after one second.
 
@@ -54,8 +56,9 @@ WARNING · Chapter 1 · Edge chunk=1/4 retry=1/5 wait=1s code=no_audio
 Select **Show debug logs** to see details such as chunk sizes and FFmpeg
 encoding settings. You can do this after conversion, even if the terminal
 used the default log level. Search for a chapter, level or code such as
-`no_audio`. **Copy logs** copies the visible results. **Download .log**
-includes all retained entries, including debug messages. Review the file
+`no_audio`. **Copy logs** copies the filtered lines without chapter titles,
+which can contain book text. **Download .log** includes all retained entries
+with UTC timestamps, including debug messages. Review the file
 before sharing it. Older jobs only contain the details recorded at the time.
 
 If a script starts the server with stderr connected to a pipe, read it
@@ -66,10 +69,17 @@ to check the outcome.
 
 ## Create a job
 
-In **Studio**, choose an available provider such as Edge, upload your book and select chapters. Check the text preview after changing parsing options. Review the quote, acknowledge any cost and choose **Create audiobook**. In **Jobs**, open the job to play or download results. Use **Retry** to review the remaining work after a failure.
+In **Studio**, Edge is the first choice for a fresh setup when available.
+Studio remembers your provider selection. Upload your book and select
+chapters. Check the text preview after changing parsing options. Review
+the quote, acknowledge any cost and choose **Create audiobook**. In **Jobs**,
+open the job to play or download results. Use **Retry** to review the
+remaining work after a failure.
 
-Changing the interface language only changes the controls. Check the
-book language and the selected voice separately. If Studio suggests a
+Changing the interface language only changes the controls. With default
+Edge or Azure settings, Studio selects a matching voice for recognized
+Chinese books and refreshes the quote. You can override the language or
+voice. Reusing a job keeps its settings. If Studio suggests a
 different narration language for Edge or Azure, you can keep your choice
 or switch and review the updated voice and quote. Check multilingual
 books by hand. A book's metadata can be wrong.

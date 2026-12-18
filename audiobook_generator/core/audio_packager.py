@@ -119,7 +119,7 @@ def package_m4b(
             raise ValueError("At least one chapter is required to package an M4B.")
         bitrate = normalize_m4b_bitrate(bitrate)
         started = monotonic()
-        progress.debug("FFmpeg packaging M4B chapters=%d", len(chapters))
+        progress.info("FFmpeg packaging M4B chapters=%d", len(chapters))
         with audio_io.stage_atomic_output(output_path) as staged:
             _encode_book(chapters, staged, book_title, book_author, cover_path, cancel_event, bitrate)
             audio_io.validate_playable_audio(staged, cancel_event)
@@ -132,7 +132,7 @@ def package_m4b(
     except subprocess.CalledProcessError as error:
         logger.error("FFmpeg failed: %s", error.stderr)
         raise
-    progress.debug("M4B packaged chapters=%d elapsed=%.3fs", len(chapters), monotonic() - started)
+    progress.info("M4B packaged chapters=%d elapsed=%.3fs", len(chapters), monotonic() - started)
     return str(output_path)
 
 

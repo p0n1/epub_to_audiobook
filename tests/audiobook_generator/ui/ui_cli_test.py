@@ -126,6 +126,10 @@ with patch("uvicorn.Server.run", serve), patch("audiobook_generator.server.app.c
                 self.assertEqual((config.host, config.port), expected)
                 self.assertEqual(config.log_level, "info")
 
+    @patch.object(sys, "argv", ["ui", "--log", "dEbUg"])
+    def test_legacy_log_option(self):
+        self.assertEqual(cli.handle_args().log_level, "debug")
+
     @patch.dict(os.environ, clear=True)
     @patch("audiobook_generator.server.app.create_app")
     @patch("uvicorn.run", side_effect=configure_terminal)
@@ -149,6 +153,8 @@ with patch("uvicorn.Server.run", serve), patch("audiobook_generator.server.app.c
                     "level": level.upper(), "handlers": ["default"], "propagate": False,
                 })
                 self.assertEqual(config["handlers"]["default"]["stream"], "ext://sys.stderr")
+                self.assertIn("%(asctime)s", config["formatters"]["default"]["fmt"])
+                self.assertNotIn("%(asctime)s", LOGGING_CONFIG["formatters"]["default"]["fmt"])
                 self.assertNotIn("root", config)
                 self.assertNotIn("eta.webui", LOGGING_CONFIG["loggers"])
                 self.assertEqual(out.getvalue(), "")

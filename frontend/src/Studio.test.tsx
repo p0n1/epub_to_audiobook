@@ -24,31 +24,128 @@ import {
 
 beforeEach(setupAppTest);
 
-it("changes narration only on request, refreshes the voice and requotes the same chapters", async () => {
+it("prefers available Edge on first use and reset, but remembers a paid provider choice", async () => {
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.providers).mockResolvedValue({
+    version: 1,
+    providers: [
+      { ...provider, id: "azure", display_name: "Azure" },
+      { ...provider, id: "edge", display_name: "Edge" },
+    ],
+  });
+  const first = render(<App />);
+  expect(await screen.findByText("Edge")).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(screen.getByText("Azure"));
+  first.unmount();
+  render(<App />);
+  expect(await screen.findByText("Azure")).toHaveAttribute("aria-pressed", "true");
+  await click("Reset defaults");
+  expect(screen.getByText("Edge")).toHaveAttribute("aria-pressed", "true");
+});
+
+function narration(id = "edge", language = "zh", suggestion = "zh-CN") {
   history.replaceState(null, "", "/books/b");
   vi.spyOn(api, "status").mockResolvedValue(auth);
   const fields = [
-    field("language", { default: "en-US", enum: ["en-US", "zh-CN"] }),
-    field("voice_name", { choices: { source: "voices", depends_on: ["language"] } }),
+    field("language", { default: "en-US", enum: ["en-US", "zh-CN", "ja-JP"] }),
+    field("voice_name", { label: "Voice name", choices: { source: "voices", depends_on: ["language"] } }),
   ];
   vi.mocked(api.providers).mockResolvedValue({
     version: 1,
-    providers: [{ ...provider, id: "edge", options_schema: { version: 1, fields } }],
+    providers: [{ ...provider, id, options_schema: { version: 1, fields } }],
   });
   vi.spyOn(api, "choices").mockImplementation(async (_, _source, params) => {
     const value = params.get("language") === "zh-CN" ? "zh-CN-YunxiNeural" : "en-US-GuyNeural";
-    return { items: [{ value, label: value }], default: value, source: "catalog", warning_code: null, revision: "1" };
+    const items = [{ value, label: value }];
+    if (params.get("language") === "en-US")
+      items.push({ value: "en-US-JennyNeural", label: "Jenny" });
+    return { items, default: value, source: "catalog", warning_code: null, revision: "1" };
   });
   const inspect = vi.spyOn(api, "inspect").mockImplementation(async (_, { tts }) => ({
     ...book, ...quote, chapters, total_chapters: 3, inspection_id: String(tts.options.language),
-    book_language: "zh", language_source: "text" as const,
-    suggested_language: tts.options.language === "en-US" ? "zh-CN" : null,
+    book_language: language, language_source: "metadata" as const,
+    suggested_language: tts.options.language === "en-US" ? suggestion : null,
   }));
   const price = vi.spyOn(api, "quote").mockResolvedValue(quote);
   const create = vi.spyOn(api, "create").mockResolvedValue(job);
+  return { inspect, price, create };
+}
+
+it.each(["edge", "azure"])("matches a Chinese book once on %s and permits returning to English", async (id) => {
+  const { inspect, create } = narration(id);
+  localStorage.setItem("eta_studio_prefs_v1", JSON.stringify({
+    tts: { id, options: { language: "en-US", voice_name: "en-US-GuyNeural" } },
+  }));
+  const view = render(<App />);
+  const accept = await screen.findByLabelText(/I accept/, {}, { timeout: 2500 });
+  expect(screen.getByText(/Automatically selected zh-CN/)).toBeVisible();
+  expect(screen.getByLabelText("Voice name")).toHaveValue("zh-CN-YunxiNeural");
+  expect(inspect.mock.calls.map(([, req]) => req.tts.options.language)).toEqual(["en-US", "zh-CN"]);
+  expect(localStorage.getItem("eta_studio_prefs_v1")).not.toContain("zh-CN");
+  fireEvent.click(accept);
+  await click("Switch narration to en-US");
+  expect(screen.queryByText("Create audiobook")).toBeNull();
+  expect(await screen.findByText("Create audiobook")).toBeDisabled();
+  expect(screen.getByLabelText("Narration language")).toHaveValue("en-US");
+  expect(screen.getByLabelText("Voice name")).toHaveValue("en-US-GuyNeural");
+  expect(screen.getByText("Switch narration to zh-CN")).toBeVisible();
+  view.unmount();
   render(<App />);
+  expect(await screen.findByText("Switch narration to zh-CN")).toBeVisible();
+  expect(inspect).toHaveBeenCalledTimes(4);
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("keeps non-Chinese suggestions advisory", async () => {
+  narration("edge", "ja", "ja-JP");
+  render(<App />);
+  expect(await screen.findByText("Switch narration to ja-JP")).toBeVisible();
+  expect(screen.getByLabelText("Narration language")).toHaveValue("en-US");
+});
+
+it("waits for the matching voice, then restores defaults for the next book", async () => {
+  const { inspect } = narration();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const choices = vi.mocked(api.choices).getMockImplementation()!;
+  vi.mocked(api.choices).mockImplementation(async (...args) => {
+    if (args[2].get("language") === "zh-CN") await gate;
+    return choices(...args);
+  });
+  render(<App />);
+  await waitFor(() => expect(screen.getByLabelText("Narration language")).toHaveValue("zh-CN"));
+  await act(() => new Promise<void>((done) => setTimeout(done, 420)));
+  expect(inspect).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("Create audiobook")).toBeNull();
+  release();
+  expect(await screen.findByText("Create audiobook")).toBeDisabled();
+  expect(inspect.mock.calls.at(-1)?.[1].tts.options.voice_name).toBe("zh-CN-YunxiNeural");
+  fireEvent.click(screen.getByText("Change book"));
+  expect(screen.getByLabelText("Narration language")).toHaveValue("en-US");
+  await waitFor(() => expect(screen.getByLabelText("Voice name")).toHaveValue("en-US-GuyNeural"));
+});
+
+it("preserves a reused English narration setting even when it equals the default", async () => {
+  narration();
+  history.replaceState(null, "", "/jobs/a");
+  vi.mocked(api.detail).mockResolvedValue({
+    ...job,
+    config: { ...job.config, tts: { id: "edge", options: { language: "en-US" } } },
+  });
+  render(<App />);
+  await click("Reuse settings");
+  expect(await screen.findByText("Switch narration to zh-CN")).toBeVisible();
+  expect(screen.getByLabelText("Narration language")).toHaveValue("en-US");
+});
+
+it("respects a manually chosen voice and requotes the same chapters on switching", async () => {
+  const { inspect, price, create } = narration();
+  render(<App />);
+  const voice = await screen.findByLabelText("Voice name");
+  await waitFor(() => expect(voice).toHaveValue("en-US-GuyNeural"));
+  fireEvent.change(voice, { target: { value: "en-US-JennyNeural" } });
   fireEvent.click(await screen.findByLabelText("2"));
-  expect(screen.getByText(/Estimated from text/)).toHaveTextContent("zh");
+  expect(screen.getByText(/EPUB metadata/)).toHaveTextContent("zh");
   expect(screen.getByLabelText("Narration language")).toHaveValue("en-US");
   expect(screen.getByRole("button", { name: "Switch narration to zh-CN" })).toBeVisible();
   fireEvent.click(await screen.findByLabelText(/I accept/));
@@ -56,7 +153,7 @@ it("changes narration only on request, refreshes the voice and requotes the same
   await click("Interface language");
   selectOption("中文");
   expect(screen.getByLabelText("朗读语言")).toHaveValue("en-US");
-  expect(screen.getByLabelText("声音")).toHaveValue("en-US-GuyNeural");
+  expect(screen.getByLabelText("声音")).toHaveValue("en-US-JennyNeural");
   expect(inspect).toHaveBeenCalledTimes(1);
   await click("切换朗读语言为 zh-CN");
   expect(screen.queryByText("创建有声书")).toBeNull();

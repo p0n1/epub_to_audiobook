@@ -73,6 +73,7 @@ class GeneralConfig:
     piper_noise_w_scale: float | None = None
     piper_length_scale: float | None = None
     piper_sentence_silence: float | None = None
+    auto_language: bool = False
 
     def __post_init__(self, args: object | None) -> None:
         for option in fields(self):

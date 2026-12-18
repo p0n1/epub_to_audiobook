@@ -78,6 +78,7 @@ class TestLogHandler(unittest.TestCase):
                     logger.exception("provider failure")
                 for log in (stderr.getvalue(), path.read_text(encoding="utf-8")):
                     self.assertIn("voice=sk-SK-LukasNeural path=/tmp/book.mp3", log)
+                    self.assertRegex(log, r"log_handler_test\.py:\d+ - test_debug_console")
                     self.assertIn("chapter=7 Edge chunk=1/3", log)
                     self.assertIn("Traceback", log)
                     self.assertNotIn("CANARY", log)
@@ -94,14 +95,19 @@ class TestLogHandler(unittest.TestCase):
         with TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "logs" / "test.log"
             logger = logging.Logger("test_utf8_logging")
-            with patch.object(log_handler.logging, "getLogger", return_value=logger):
+            with (
+                patch.object(log_handler.logging, "getLogger", return_value=logger),
+                patch.object(sys, "stderr", new_callable=io.StringIO) as stderr,
+            ):
                 log_handler.setup_logging("INFO", path)
 
             try:
                 file_handler, = (handler for handler in logger.handlers if isinstance(handler, logging.FileHandler))
                 self.assertEqual(file_handler.encoding, "utf-8")
                 logger.info("Conversion complete ✅ 中文")
+                self.assertRegex(stderr.getvalue(), r"^\d\d:\d\d:\d\d INFO Conversion complete")
                 self.assertIn("Conversion complete ✅ 中文", path.read_text(encoding="utf-8"))
+                self.assertIn("test_file_handler_writes_utf8", path.read_text(encoding="utf-8"))
             finally:
                 for handler in logger.handlers[:]:
                     logger.removeHandler(handler)

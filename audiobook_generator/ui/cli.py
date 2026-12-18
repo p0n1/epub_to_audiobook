@@ -77,8 +77,9 @@ def handle_args():
     parser.add_argument("--host", default=os.getenv("ETA_HOST", "127.0.0.1"), help="Host address")
     parser.add_argument("--port", default=os.getenv("ETA_PORT", "7860"), type=int, help="Port number")
     parser.add_argument(
-        "--log-level", type=str.lower, choices=("debug", "info", "warning", "error", "critical"),
-        default="info", help="Web UI log level (default: info). Debug adds application events only.",
+        "--log-level", "--log", type=str.lower, metavar="LEVEL",
+        choices=("debug", "info", "warning", "error", "critical"), default="info",
+        help="Debug, info (default), warning, error or critical. Debug adds application events only.",
     )
 
     ui_args = parser.parse_args()
@@ -117,6 +118,11 @@ def main():
         **LOGGING_CONFIG["loggers"],
         "eta.webui": {"handlers": ["default"], "level": args.log_level.upper(), "propagate": False},
     }
+    default = LOGGING_CONFIG["formatters"]["default"]
+    formatters = {
+        **LOGGING_CONFIG["formatters"],
+        "default": {**default, "fmt": "%(asctime)s " + default["fmt"]},
+    }
     with ExitStack() as stack:
         handlers = {
             **LOGGING_CONFIG["handlers"],
@@ -129,7 +135,7 @@ def main():
             create_app(config),
             host=config.host,
             port=config.port,
-            log_config={**LOGGING_CONFIG, "loggers": loggers, "handlers": handlers},
+            log_config={**LOGGING_CONFIG, "loggers": loggers, "handlers": handlers, "formatters": formatters},
             log_level="info" if args.log_level == "debug" else args.log_level,
             access_log=False,
             proxy_headers=config.trust_proxy_headers,

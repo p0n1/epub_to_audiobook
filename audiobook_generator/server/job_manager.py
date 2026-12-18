@@ -512,7 +512,7 @@ class JobManager:
                     if event == "final":
                         final = value
                     else:
-                        self.progress(jid, event, *value[:2])
+                        self.progress(jid, event, *value)
                         terminal.progress(spec, event, *value)
                 # The worker closes the pipe before interpreter shutdown completes.
                 wait = 0.2
@@ -538,7 +538,7 @@ class JobManager:
         label = f"chapter={idx} " if idx is not None else ""
         terminal.log(jid, worker.LOG_LEVELS[level], "%s%s", label, message)
 
-    def progress(self, jid, event, idx, diagnostic):
+    def progress(self, jid, event, idx, diagnostic, extra=None):
         if event not in worker.PROGRESS or (idx is not None and type(idx) is not int):
             raise ValueError("Invalid worker event")
         detail = safe_diagnostic(diagnostic)
@@ -552,6 +552,9 @@ class JobManager:
             if event != "failed":
                 db.append(conn, jid, event, chapter_idx=idx)
             log = dict(message=event, chapter_idx=idx)
+            duration = terminal.chapter_elapsed(event, extra)
+            if duration is not None:
+                log["elapsed_seconds"] = duration
             if detail:
                 log["diagnostic"] = dict(detail, chapter_idx=idx)
                 db.record_diagnostic(conn, jid, log["diagnostic"])
@@ -718,6 +721,7 @@ class JobManager:
                 lines.append("[logs truncated]\n")
             lines.extend(
                 f"[{entry['seq']}] "
+                + (terminal.log_time(entry["created_at"]) + " " if entry["created_at"] is not None else "")
                 + (f"[{entry['level'].upper()}] " if entry["level"] else "")
                 + (
                     f"Chapter {entry['chapter_idx']}: "
@@ -725,6 +729,7 @@ class JobManager:
                     else ""
                 )
                 + entry["message"]
+                + (f" elapsed={entry['elapsed_seconds']:.3f}s" if entry["elapsed_seconds"] is not None else "")
                 + "\n"
                 for entry in db.job_logs(conn, jid)
             )

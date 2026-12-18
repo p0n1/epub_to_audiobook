@@ -439,6 +439,33 @@ class ApiEnrichmentTests(Base):
         logs = detail["logs"]
         self.assertTrue(logs)
         self.assertEqual(self.client.get(url).json()["logs"], logs)
+        events = {
+            item["seq"]: item for line in self.client.get(job["events_url"]).text.splitlines()
+            if line.startswith("data: ") and "message" in (item := json.loads(line[6:]))
+        }
+        for entry in logs:
+            event = events[entry["seq"]]
+            self.assertLessEqual(detail["created_at"], entry["created_at"])
+            self.assertEqual(event["created_at"], entry["created_at"])
+            if entry["message"] == "chapter_completed":
+                self.assertGreaterEqual(entry["elapsed_seconds"], 0)
+                self.assertEqual(event["elapsed_seconds"], entry["elapsed_seconds"])
+            else:
+                self.assertIsNone(entry["elapsed_seconds"])
+        disk = (self.root / "jobs" / job["job_id"] / "job.log").read_text()
+        for text in (disk, self.client.get(url + "/logs").text):
+            self.assertRegex(text, r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+            self.assertRegex(text, r"chapter_completed.*elapsed=\d+\.\d{3}s")
+
+        # Older logs have no timestamp. Do not invent one on replay.
+        manager = self.app.state.manager
+        legacy = events[logs[0]["seq"]]
+        del legacy["created_at"]
+        manager.db.execute(
+            "UPDATE job_events SET payload=? WHERE job_id=? AND seq=?",
+            (json.dumps(legacy), job["job_id"], logs[0]["seq"]),
+        )
+        self.assertIsNone(self.client.get(url).json()["logs"][0]["created_at"])
 
         def append_logs(conn):
             for i in range(501):
@@ -695,6 +722,9 @@ class JobTests(Base):
         self.assertNotIn("CANARY", str(detail))
         expected = dict(code="synthesis_failed", stage="synthesis", retryable=False, chapter_idx=2)
         self.assertEqual(detail["diagnostics"], [expected])
+        self.assertGreaterEqual(next(
+            e["elapsed_seconds"] for e in detail["logs"] if e["message"] == "chapter_failed"
+        ), 0)
         self.assertFalse(detail["diagnostics_truncated"])
         self.assertEqual([e["diagnostic"] for e in detail["logs"] if e.get("diagnostic")], [expected])
         sse = self.client.get(parent["events_url"]).text
@@ -709,6 +739,9 @@ class JobTests(Base):
         result = self.wait(retry["detail_url"])
         self.assertEqual(result["diagnostics"], [])
         self.assertEqual(result["counts"], {"completed": 1, "skipped": 2})
+        self.assertEqual(len([
+            e for e in result["logs"] if e["message"] == "chapter_skipped" and e["elapsed_seconds"] >= 0
+        ]), 2)
         latest, original = self.client.get("/api/jobs").json()
         self.assertTrue(original["output_m4b"])
         self.assertEqual(original["failed_chapters"], 1)

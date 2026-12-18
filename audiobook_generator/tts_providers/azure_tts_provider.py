@@ -16,6 +16,7 @@ from audiobook_generator.core.synthesis_log import progress, with_chapter
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.tts_providers.microsoft import (
     DEFAULT_VOICES,
+    MICROSOFT_BREAK,
     language_voices,
     validate_break_duration,
 )
@@ -239,7 +240,7 @@ class AzureTTSProvider(BaseTTSProvider):
             set_audio_tags(output_file, audio_tags)
 
     def get_break_string(self):
-        return " " + BREAK_MARKER
+        return MICROSOFT_BREAK
 
     def get_output_file_extension(self):
         if self.config.output_format.startswith("amr"):

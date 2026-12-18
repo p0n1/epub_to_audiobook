@@ -22,7 +22,7 @@ def with_chapter(speak):
 
 class _Progress(logging.LoggerAdapter):
     def process(self, msg, kwargs):
-        kwargs["extra"] = {"chapter_idx": _chapter.get(), "synthesis_event": True}
+        kwargs["extra"] = {"chapter_idx": kwargs.pop("chapter_idx", _chapter.get()), "synthesis_event": True}
         return msg, kwargs
 
 

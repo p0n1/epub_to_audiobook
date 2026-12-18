@@ -5,14 +5,21 @@ For a [source checkout](installation.md#run-from-source), first run
 `uv run --no-sync` to each command.
 
 ```text
-epub-to-audiobook <input_file> <output_folder> [options]
+epub-to-audiobook <input_file> [output_folder] [options]
 epub-to-audiobook <input_file> [output_folder] --preview [--json]
 ```
 
-Run `epub-to-audiobook --help` for all options. The default provider is Azure. To try a single chapter with Edge, which sends text to an online service without an API key, run the following command.
+Edge is the default. It sends text to an online service and needs no API key.
+To keep using Azure after upgrading from 0.15, add `--tts azure`, even
+if you already set Azure credentials. To keep book text local, configure
+[local Piper](providers.md#piper). Use `--help` for all options.
+
+The first command converts the whole book. The second converts one chapter
+into a directory of your choice.
 
 ```sh
-epub-to-audiobook book.epub output_folder --tts edge --chapter_start 1 --chapter_end 1
+epub-to-audiobook book.epub
+epub-to-audiobook book.epub sample --chapter_start 1 --chapter_end 1
 ```
 
 ## Check the environment
@@ -37,6 +44,12 @@ before asking you to confirm the cost. M4B packaging needs both tools.
 
 ## Audio output
 
+Without a second path, `books/story.epub` writes to
+`books/story_audiobook/`. Use a separate folder for each book or voice.
+If the default path is a symlink or contains unrelated files, choose
+a different folder explicitly. Do the same for books on read-only storage. Use
+`--skip_existing` to reuse matching chapters on a later run.
+
 The default is one MP3 per chapter. Add `--output_m4b` to create a single `.m4b` audiobook with chapter markers and book metadata. JPEG and PNG covers are embedded unchanged. For WebP and GIF covers, the first frame is converted to JPEG. Use `--m4b_bitrate 96k` to change the default AAC bitrate of 64 kbps (range 32k to 320k). Packaging requires `ffmpeg` and `ffprobe` on your `PATH` and temporary disk space for the decoded audio.
 
 Choose a [provider](providers.md) with `--tts`. To process chapters concurrently,
@@ -53,12 +66,13 @@ before choosing the range.
 
 Use `--preview` to see chapter titles, character counts and the selected provider’s
 cost estimate. All five providers work without API keys, a Piper executable or
-a Docker daemon. You can omit the output folder unless you also use `--output_text`.
+a Docker daemon. A plain preview writes no files. Add `--output_text` to
+save the chapter texts in the output folder, even when you omit the folder.
 
 ```bash
 epub-to-audiobook examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub --preview
 epub-to-audiobook book.epub --tts gemini --chapter_start 2 --preview --json
-epub-to-audiobook book.epub output_folder --preview --output_text
+epub-to-audiobook book.epub --preview --output_text
 ```
 
 For book previews, `--preview --json` writes one JSON object to stdout and sends logs
@@ -68,11 +82,19 @@ selected chapter range, per-chapter counts, total characters and a cost estimate
 
 ## Inspect conversion logs
 
-Normal CLI runs write progress to stderr and a file under `logs/` in the
-working directory. Look for the chapter number, chunk count and retry
-warnings. The details depend on the provider. Retries internal to an SDK
-may not be visible. Use `--log DEBUG` for details such as audio encoding.
-With `--json`, progress stays on stderr and no log file is created.
+Conversions normally write progress to stderr and a file under `logs/` in
+the working directory. Plain previews and `--json` runs keep logs on stderr
+only. Look for the selected voice, chapter progress, chunk counts, retry
+warnings and elapsed time. Retries inside a provider SDK may be invisible.
+
+Both commands accept `--log-level` or `--log`. Levels are case-insensitive.
+Choose `debug`, `info` (default), `warning`, `error` or `critical`.
+For details such as audio encoding, try
+
+```sh
+epub-to-audiobook book.epub --chapter_end 1 --log-level debug
+epub-to-audiobook-ui --log-level debug
+```
 
 The CLI masks known credentials and common authentication fields. Logs
 can still include titles, paths, endpoint URLs and provider details.
@@ -110,12 +132,20 @@ Unsupported discovery exits 2 with a diagnostic on stderr.
 
 Discovery, preview and conversion objects use `schema_version: 1`. Preview
 includes `language`, `voice_name`, `model_name`, `skipped_count`,
-`skipped_chapters`, `billable_count` and `billable_chars`. Supply the output
-folder and `--skip_existing` to check reuse. Each chapter's `action` is
+`skipped_chapters`, `billable_count` and `billable_chars`. Add
+`--skip_existing` to check reuse in the default or specified folder.
+Each chapter's `action` is
 `reuse` or `synthesize`. Only billable characters contribute to the estimate.
 
 Check `book_language` and `language_source` to see what the book declares
-or what the converter could infer from the text. A non-null
+or what the converter could infer from the text. When you omit both
+`--language` and `--voice_name`, Edge and Azure match recognized Chinese
+books to a Chinese voice. For example, `zh` selects `zh-CN`, `zh-Hant`
+selects `zh-TW` and `zh-HK` selects `zh-HK`. Other books keep the
+`en-US` default. Text alone can be ambiguous. Check the chosen language
+and voice before conversion, especially for multilingual books.
+
+A non-null
 `suggested_language` is a suggestion for Edge or Azure. Preview the change
 with `--language` before converting. When you specify a voice, make sure
 it matches the language. For example, try a Mandarin preview with

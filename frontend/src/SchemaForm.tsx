@@ -70,6 +70,7 @@ interface Props {
   provider: Provider;
   values: Options;
   setValues: Dispatch<SetStateAction<Options>>;
+  onEdit?: (key: string) => void;
 }
 export function SchemaForm(props: Props) {
   const { t, error } = useI18n();
@@ -96,6 +97,7 @@ function Field({
   provider: p,
   values,
   setValues,
+  onEdit,
   field: f,
 }: Props & { field: OptionField }) {
   const { t, term, error, languageLabel } = useI18n();
@@ -164,8 +166,10 @@ function Field({
   const items =
     data?.items ?? (f.enum ?? []).map((value) => ({ value, label: value }));
   const v = values[f.key] ?? "";
-  const update = (value: Value) =>
+  const update = (value: Value) => {
+    onEdit?.(f.key);
     setValues((prev) => change(p, prev, f.key, value));
+  };
   const numeric = f.type === "integer" || f.type === "number";
   const setRaw = (raw: string) => {
     const item = items.find((i) => String(i.value) === raw);

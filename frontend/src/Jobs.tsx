@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, message } from "./api/client";
 import { active, subscribe } from "./api/sse";
 import {
@@ -285,6 +285,12 @@ export function Jobs() {
   );
 }
 
+function logTime(seconds?: number | null) {
+  if (seconds == null) return "";
+  const date = new Date(seconds * 1000);
+  return Number.isFinite(date.getTime()) ? date.toTimeString().slice(0, 8) : "";
+}
+
 function Logs({ job }: { job: Detail }) {
   const locale = useI18n();
   const { t, term } = locale;
@@ -296,24 +302,34 @@ function Logs({ job }: { job: Detail }) {
     if (follow && box.current) box.current.scrollTop = box.current.scrollHeight;
   }, [job.logs, follow, query, debug]);
   const needle = query.trim().toLowerCase();
+  const titles = useMemo(
+    () => new Map(job.chapters.map((c) => [c.idx, c.title.trim()])),
+    [job.chapters],
+  );
   const lines = job.logs
     .filter((e) => debug || e.level !== "debug")
     .map((e) => ({
       seq: e.seq,
       code: e.message,
       level: e.level,
-      text:
-        "#" +
-        e.seq +
-        " · " +
-        (e.level ? e.level.toUpperCase() + " · " : "") +
-        (e.chapter_idx ? t("Chapter ", "章节 ") + e.chapter_idx + " · " : "") +
-        (e.level
+      title: e.chapter_idx ? titles.get(e.chapter_idx) : undefined,
+      text: [
+        logTime(e.created_at),
+        "#" + e.seq,
+        e.level?.toUpperCase(),
+        e.chapter_idx && t("Chapter ", "章节 ") + e.chapter_idx,
+        e.level
           ? e.message
           : (e.diagnostic && diagnosticLog(e.diagnostic, job.error_code, locale)) ||
-            term("log_" + e.message, e.message)),
+            term("log_" + e.message, e.message),
+        e.elapsed_seconds != null && Number.isFinite(e.elapsed_seconds) && e.elapsed_seconds >= 0
+          ? e.elapsed_seconds.toFixed(3) + t("s", " 秒")
+          : "",
+      ].filter(Boolean).join(" · "),
     }))
-    .filter((line) => (line.text + " " + line.code).toLowerCase().includes(needle));
+    .filter((line) =>
+      [line.text, line.code, line.title].some((value) => value?.toLowerCase().includes(needle)),
+    );
   return (
     <section className="panel stack">
       <div className="row justify-between">
@@ -374,6 +390,9 @@ function Logs({ job }: { job: Detail }) {
                 }
               >
                 {line.text}
+                {line.title && (
+                  <span className="text-[var(--muted)]"> · {line.title}</span>
+                )}
               </p>
             ))
           : needle

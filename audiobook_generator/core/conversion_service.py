@@ -9,6 +9,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from copy import copy
 from dataclasses import dataclass
+from time import monotonic
 
 from audiobook_generator.book_parsers.base_book_parser import (
     BaseBookParser,
@@ -35,12 +36,16 @@ from audiobook_generator.core.job_manifest import (
     input_hashes,
     subset_m4b_name,
 )
+from audiobook_generator.core.synthesis_log import progress
 from audiobook_generator.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     CostEstimate,
     get_tts_provider,
 )
-from audiobook_generator.tts_providers.microsoft import suggested_language
+from audiobook_generator.tts_providers.microsoft import (
+    MICROSOFT_BREAK,
+    suggested_language,
+)
 from audiobook_generator.utils.filename_sanitizer import (
     ChapterPaths,
     make_safe_filename,
@@ -190,13 +195,15 @@ def _process_chapter(
                 check_cancelled(cancel_event)
                 raise _ChapterFailure(synthesis_diagnostic(exc)) from exc
         check_cancelled(cancel_event)
-        if staged.is_symlink() or not staged.is_file() or not staged.stat().st_size:
+        if staged.is_symlink() or not staged.is_file() or not (size := staged.stat().st_size):
             raise _ChapterFailure(diagnostic("no_audio"))
+        started = monotonic()
         try:
             validate_playable_audio(staged, cancel_event)
         except Exception as exc:
             check_cancelled(cancel_event)
             raise _ChapterFailure(diagnostic("invalid_audio")) from exc
+        progress.info("Audio validated bytes=%d elapsed=%.3fs", size, monotonic() - started, chapter_idx=tags.idx)
         check_cancelled(cancel_event)
     return "chapter_completed", paths.audio
 
@@ -227,6 +234,15 @@ def _close_provider(provider):
     close = getattr(provider, "close", None)
     if close is not None:
         close()
+
+
+def _chapters(parser, break_string):
+    parse = getattr(parser, "get_parsed_chapters", None)
+    chapters = parse(break_string) if parse else None
+    if isinstance(chapters, list):
+        return chapters
+    # Older duck-typed parsers only implement the tuple interface.
+    return BaseBookParser.get_parsed_chapters(parser, break_string)
 
 
 def _run_workers(worker, count, cancel_event):
@@ -298,29 +314,39 @@ class ConversionService:
 
     @contextmanager
     def _read_book(self, config: GeneralConfig):
+        auto = config.auto_language and not config.voice_name and config.tts in ("edge", "azure")
+        chapters = None
         with self._parser_context():
             parser = self._book_parser_factory(config)
+            tag = getattr(parser, "get_book_language", lambda: None)()
+            hint = book_language(tag, ())
+            if auto and not hint[0]:
+                # Both Microsoft engines use the same paragraph markers. Detect
+                # the language before the provider chooses its default voice.
+                chapters = _chapters(parser, MICROSOFT_BREAK)
+                hint = book_language(None, chapters)
+        if auto and hint[0] and hint[0].split("-")[0] == "zh":
+            selected = suggested_language(config, hint[0])
+            if selected:
+                config.language = selected
+                if config.footnote_mode == "inline":
+                    chapters = None  # Localize inserted note labels too.
         provider = self._tts_provider_factory(config)
         try:
             break_string = provider.get_break_string()
             with self._parser_context():
-                parse = getattr(parser, "get_parsed_chapters", None)
-                chapters = parse(break_string) if parse else None
-                if not isinstance(chapters, list):
-                    # Older duck-typed parsers only implement the tuple interface.
-                    chapters = BaseBookParser.get_parsed_chapters(parser, break_string)
-            yield parser, provider, chapters
+                if chapters is None or break_string != MICROSOFT_BREAK:
+                    chapters = _chapters(parser, break_string)
+                    if not hint[0]:
+                        hint = book_language(None, chapters)
+                metadata = (parser.get_book_title(), parser.get_book_author(), parser.get_book_cover(), hint)
+            yield metadata, provider, chapters
         finally:
             _close_provider(provider)
 
-    def _book_metadata(self, parser):
-        with self._parser_context():
-            return (parser.get_book_title(), parser.get_book_author(), parser.get_book_cover(),
-                    getattr(parser, "get_book_language", lambda: None)())
-
     @staticmethod
     def _inspect(
-        book_title: str, book_author: str, cover: CoverImage | None, metadata,
+        book_title: str, book_author: str, cover: CoverImage | None, hint,
         provider: BaseTTSProvider,
         chapters: list[ParsedChapter],
         indices: Sequence[int], skipped=(), *, config,
@@ -340,7 +366,7 @@ class ConversionService:
         else:
             amount = provider.estimate_cost(billable)
             estimate = CostEstimate("free") if provider.is_free() else CostEstimate("estimated", amount)
-        language, source = book_language(metadata, chapters)
+        language, source = hint
         return BookInspection(
             book_title=book_title,
             book_author=book_author,
@@ -358,17 +384,16 @@ class ConversionService:
     def inspect_book(self, config: GeneralConfig) -> BookInspection:
         """Inspect all non-empty chapters without exporting text or audio."""
         config = copy(config)
-        with self._read_book(config) as (parser, provider, chapters):
-            return self._inspect(*self._book_metadata(parser), provider, chapters,
-                                 range(1, len(chapters) + 1), config=config)
+        with self._read_book(config) as (metadata, provider, chapters):
+            return self._inspect(*metadata, provider, chapters, range(1, len(chapters) + 1), config=config)
 
     def plan(self, config, chapter_indices=None, *, run_id: str | None = None, cancel_event=None):
         """Read-only snapshot shared by quotes and conversion."""
         config = copy(config) if isinstance(config, GeneralConfig) else GeneralConfig(config)
         hashes = input_hashes(config)
-        with self._read_book(config) as (parser, provider, chapters):
+        with self._read_book(config) as (metadata, provider, chapters):
             indices = _select_indices(config, chapter_indices, len(chapters))
-            title, author, cover, metadata = self._book_metadata(parser)
+            title, author, _, _ = metadata
             planned, m4b_filename = _plan_outputs(
                 config, provider, chapters, title, author,
             )
@@ -380,7 +405,7 @@ class ConversionService:
                 prepare(worker_template)
             job = JobManifest(worker_template, hashes, chapters, planned, indices,
                               run_id=run_id, cancel_event=cancel_event)
-            inspection = self._inspect(title, author, cover, metadata, provider, chapters,
+            inspection = self._inspect(*metadata, provider, chapters,
                                        indices, job.skips, config=config)
 
         return config, chapters, planned, m4b_filename, worker_template, job, inspection
@@ -452,8 +477,16 @@ class ConversionService:
         except audio_tools.AudioToolsUnavailable:
             emit("failed", diagnostic=diagnostic("planning_failed"))
             raise
-        if not cancel_event.is_set() and on_plan is not None:
-            on_plan(job, inspection)
+        worker_count = min(len(indices), max(1, int(config.worker_count or 1)))
+        if not cancel_event.is_set():
+            if on_plan is not None:
+                on_plan(job, inspection)
+            billable = sum(ch.char_count for ch in inspection.chapters if ch.idx not in job.skips)
+            progress.info("Plan: selected=%d reuse=%d synthesize=%d total=%d billable_chars=%d workers=%d",
+                          len(indices), len(job.skips), len(indices) - len(job.skips), len(chapters), billable, worker_count)
+            if config.skip_existing:
+                verified = sum(item["verified"] for item in job.skips.values())
+                progress.debug("Reuse check: verified=%d legacy=%d", verified, len(job.skips) - verified)
 
         should_confirm = not (inspection.is_free or config.no_prompt or config.preview)
         if not cancel_event.is_set() and should_confirm and confirm_callback is not None:
@@ -465,8 +498,6 @@ class ConversionService:
             result._cancel()
             emit("cancelled")
             return result
-
-        worker_count = min(len(indices), max(1, int(config.worker_count or 1)))
 
         def process(idx: int, get_worker_provider) -> None:
             nonlocal completed_count

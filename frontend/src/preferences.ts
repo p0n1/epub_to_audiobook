@@ -3,7 +3,9 @@ import { read, save } from "./i18n";
 import { initialOutput, initialParse, modes } from "./Settings";
 import { defaults, submitted, sensitive } from "./SchemaForm";
 
-type Preferences = Omit<JobConfigSnapshot, "chapter_indices">;
+type Preferences = Omit<JobConfigSnapshot, "chapter_indices"> & {
+  manualNarration?: boolean;
+};
 const key = "eta_studio_prefs_v1";
 type Handoff = JobConfigSnapshot & { book_id: string };
 let handoff: Handoff | undefined;
@@ -24,11 +26,19 @@ export function remember(
   parse: Preferences["parse"],
   output: Preferences["output"],
   worker_count: number,
+  manualNarration = false,
 ) {
+  const options = safeOptions(provider, values);
+  // Automatic matches belong to the current book, never the next upload.
+  if (!manualNarration && (provider.id === "edge" || provider.id === "azure")) {
+    delete options.language;
+    delete options.voice_name;
+  }
   save(
     key,
     JSON.stringify({
-      tts: { id: provider.id, options: safeOptions(provider, values) },
+      tts: { id: provider.id, options },
+      manualNarration,
       parse,
       output,
       worker_count,
@@ -46,7 +56,10 @@ export function restore(providers: Provider[], reset = false) {
     }
   }
   const match = providers.find((p) => p.available && p.id === prefs.tts?.id);
-  const provider = match ?? providers.find((p) => p.available) ?? providers[0];
+  const provider = match ??
+    providers.find((p) => p.available && p.id === "edge") ??
+    providers.find((p) => p.available) ??
+    providers[0];
   const values = defaults(provider);
   if (match && prefs.tts?.options) {
     const valid: Options = {};
@@ -117,9 +130,16 @@ export function restore(providers: Provider[], reset = false) {
   )
     output.m4b_bitrate = rate;
   const count = prefs.worker_count;
+  // Older clients saved the default English voice even without a user edit.
+  const manualNarration = !!match && !!(
+    handoff || prefs.manualNarration ||
+    (values.language && values.language !== "en-US") ||
+    (values.voice_name && values.voice_name !== "en-US-GuyNeural")
+  );
   return {
     provider,
     values,
+    manualNarration,
     parse,
     output,
     workers: count && Number.isSafeInteger(count) && count > 0 ? count : 1,

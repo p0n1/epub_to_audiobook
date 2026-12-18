@@ -201,8 +201,9 @@ class TestAudioPackagerRoundTrip(unittest.TestCase):
         title = "A #Book; Café\\"
         author = "An=Author\\Name\nJr.\\"
 
-        with self.assertLogs("audiobook_generator.synthesis", "DEBUG") as logs:
+        with self.assertLogs("audiobook_generator.synthesis", "INFO") as logs:
             result = package_m4b(self.chapters[::-1], str(self.output), title, author, str(cover))
+        self.assertIn("FFmpeg packaging M4B chapters=2", str(logs.output))
         self.assertIn("M4B packaged chapters=2 elapsed=", str(logs.output))
         self.assertNotIn("Café", str(logs.output))
         self.assertNotIn(str(self.directory), str(logs.output))

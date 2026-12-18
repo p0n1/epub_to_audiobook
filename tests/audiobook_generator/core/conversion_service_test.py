@@ -219,7 +219,12 @@ class TestConversionService(unittest.TestCase):
         self.provider_factory.side_effect = lambda _: self.metadata_provider
         ja = "あの店では、何を買いますか。" * 30
         ko = "오늘은 정말 좋은 날이에요." * 30
+        zh = "这是一个安静的小村庄，大家都在这里生活了很多年。" * 12
         for metadata, texts, language, suggestion in (
+            (None, ["Credits", zh], "zh", "zh-CN"),
+            ("und", ["這是一個安靜的小村莊，我們在這裡生活了很多年。" * 12], "zh-Hant", "zh-TW"),
+            (None, ["这是一个测试。"], None, None),
+            (None, [zh, "これは日本語です。"], None, None),
             (None, ["Credits", ja, ja], "ja", "ja-JP"),
             ("und", [ko, ko], "ko", "ko-KR"),
             ("xx", [ja], "ja", "ja-JP"),
@@ -234,6 +239,51 @@ class TestConversionService(unittest.TestCase):
                 info = self.service.inspect_book(self.config)
                 self.assertEqual((info.book_language, info.language_source, info.suggested_language),
                                  (language, "text" if language else None, suggestion))
+
+    def test_chinese_defaults_resolve_before_provider_and_manifest(self):
+        from audiobook_generator.tts_providers.base_tts_provider import get_tts_provider
+
+        self.config.preview = self.config.auto_language = True
+        self.config.language = "en-US"
+        self.provider_factory.side_effect = get_tts_provider
+        for name, tag, locale, voice in (
+            ("edge", "zh", "zh-CN", "zh-CN-YunxiNeural"),
+            ("azure", "zh-Hans", "zh-CN", "zh-CN-YunyeNeural"),
+            ("edge", "zh_Hant", "zh-TW", "zh-TW-HsiaoChenNeural"),
+            ("azure", "zh-Hant-HK", "zh-HK", "zh-HK-HiuGaaiNeural"),
+            ("edge", "ja", "en-US", "en-US-GuyNeural"),
+        ):
+            with self.subTest(provider=name, tag=tag):
+                self.config.tts = name
+                self.parser.get_book_language.return_value = tag
+                *_, job, info = self.service.plan(self.config)
+                self.assertEqual((job.config.language, job.config.voice_name), (locale, voice))
+                self.assertEqual(job.data["synthesis"]["language"], locale)
+                self.assertEqual(info.suggested_language, "ja-JP" if tag == "ja" else None)
+                self.assertEqual((self.config.language, self.config.voice_name), ("en-US", None))
+
+    def test_text_inference_converts_once_without_overwriting_language_metadata(self):
+        self.config.tts, self.config.language, self.config.auto_language = "edge", "en-US", True
+        self.parser.get_chapters.return_value = [("Title", "我们在这里读书，这是一个很美的故事。" * 30)]
+        self.parser.get_book_language.return_value = None
+        self.metadata_provider.get_break_string.return_value = " @BRK#"
+        self.provider_factory.side_effect = lambda _: self.metadata_provider
+        *_, job, info = self.service.plan(self.config)
+        self.assertEqual((job.config.language, info.book_language, info.language_source), ("zh-CN", "zh", "text"))
+        self.parser.get_chapters.assert_called_once()
+        self.parser.get_book_language.return_value = "ja"
+        *_, job, info = self.service.plan(self.config)
+        self.assertEqual((job.config.language, info.language_source), ("en-US", "metadata"))
+
+    def test_explicit_voice_and_non_microsoft_provider_keep_language(self):
+        self.config.auto_language = True
+        self.parser.get_book_language.return_value = "zh"
+        self.provider_factory.side_effect = lambda _: self.metadata_provider
+        for provider, voice in (("edge", "en-US-GuyNeural"), ("openai", None), ("gemini", None), ("piper", None)):
+            with self.subTest(provider=provider):
+                self.config.tts, self.config.voice_name, self.config.language = provider, voice, "en-US"
+                *_, job, _ = self.service.plan(self.config)
+                self.assertEqual((job.config.language, job.config.voice_name), ("en-US", voice))
 
     def test_inspection_metadata_and_previews_are_read_only(self):
         self.config.output_text = True

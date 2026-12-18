@@ -75,7 +75,8 @@ Send the same `parse` and `tts` settings through inspection,
 quote and creation. Include the inspection ID for a selection of one-based
 indices. Omit `chapter_indices` for the whole book.
 
-Inspection also returns `book_language`, `language_source` (`metadata` or
+The CLI and Studio can choose a Chinese voice automatically. API clients
+control this choice themselves. Inspection returns `book_language`, `language_source` (`metadata` or
 `text`) and `suggested_language`. These fields can be null. An Edge or Azure
 language suggestion is advisory. To accept one, change the language, clear
 any incompatible voice or choose a matching one, then inspect and quote
@@ -122,7 +123,10 @@ before treating either list as complete. A log entry or SSE `log` event may
 carry a `diagnostic` object. Download `GET /api/jobs/{job_id}/logs` for
 the retained history. The download marks any pruned history explicitly.
 
-Synthesis details in both job history and SSE `log` events can include
+New entries in job history and SSE `log` events include `created_at` in
+Unix seconds. Chapter completion, failure and skip entries can also include
+`elapsed_seconds` measured by the worker. Both fields can be null or absent
+on older entries. Use `seq` for ordering and replay. Synthesis details can include
 `level` (`debug`, `info`, `warning` or `error`). It may be null or absent
 for lifecycle events and older jobs. Treat `message` as display text.
 Use the structured diagnostics and job status to make recovery decisions.

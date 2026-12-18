@@ -203,6 +203,8 @@ export interface Diagnostic {
 }
 export interface LogEntry {
   seq: number;
+  created_at?: number | null;
+  elapsed_seconds?: number | null;
   chapter_idx: number | null;
   level?: "debug" | "info" | "warning" | "error" | null;
   message: string;

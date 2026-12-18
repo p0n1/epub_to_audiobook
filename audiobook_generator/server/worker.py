@@ -428,14 +428,18 @@ class JobLog:
             event, value = self.messages.get()
             seq += 1
             if event != "final":
+                prefix = f"{self.jid} {terminal.log_time(time.time())}"
                 if event == "log":
                     idx, level, message = value
                     label = f"chapter={idx} " if idx is not None else ""
-                    line = f"{self.jid} [{level.upper()}] {label}{message}"
+                    line = f"{prefix} [{level.upper()}] {label}{message}"
                 else:
-                    idx, diagnostic, _ = value
+                    idx, diagnostic, extra = value
                     code = diagnostic["code"] if diagnostic else ""
-                    line = f"{self.jid} {event} {idx or ''} {code}".rstrip()
+                    line = f"{prefix} {event} {idx or ''} {code}".rstrip()
+                    duration = terminal.chapter_elapsed(event, extra)
+                    if duration is not None:
+                        line += f" elapsed={duration:.3f}s"
                 self.file.emit(
                     logging.LogRecord(
                         "progress", logging.INFO, "", 0, line, (), None,

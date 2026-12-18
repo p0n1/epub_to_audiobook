@@ -27,9 +27,12 @@ def book_language(metadata, chapters) -> tuple[str | None, str | None]:
     # Bound work even for a long novel and look past title pages and credits.
     count = min(5, len(chapters))
     letters = kana = hangul = han = 0
+    samples = []
     for i in range(count):
         chapter = chapters[i * (len(chapters) - 1) // max(1, count - 1)]
-        for char in chapter.text[:1200].replace(BREAK_MARKER, ""):
+        sample = chapter.text[:1200].replace(BREAK_MARKER, "")
+        samples.append(sample)
+        for char in sample:
             if char.isalpha():
                 letters += 1
                 kana += "\u3041" <= char <= "\u30ff"
@@ -41,4 +44,13 @@ def book_language(metadata, chapters) -> tuple[str | None, str | None]:
         return "ja", "text"
     if hangul >= 30 and hangul >= letters * 0.8:
         return "ko", "text"
+    if not kana and not hangul and han >= 80 and han >= letters * 0.9:
+        # Require distinct modern Chinese expressions. A kanji-only heading,
+        # a list of names or a classical passage is insufficient evidence.
+        text = "\n".join(samples)
+        simplified = ("这是", "这个", "一个", "我们", "他们", "什么", "没有", "这里", "的时候", "已经", "起来")
+        traditional = ("這是", "這個", "一個", "我們", "他們", "什麼", "沒有", "這裡", "的時候", "已經", "起來")
+        for phrases, language in ((simplified, "zh"), (traditional, "zh-Hant")):
+            if sum(phrase in text for phrase in phrases) >= 2:
+                return language, "text"
     return None, None
