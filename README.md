@@ -1,8 +1,8 @@
 # EPUB to Audiobook
 
-[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-006BFF)](https://deepwiki.com/p0n1/epub_to_audiobook)
-[![Ask ChatGPT](https://img.shields.io/badge/Ask-ChatGPT-10A37F)](https://chatgpt.com/?q=Help%20me%20use%20https%3A%2F%2Fgithub.com%2Fp0n1%2Fepub_to_audiobook.%20Ask%20what%20I%20want%20to%20do%20or%20where%20I%27m%20stuck%2C%20then%20guide%20me%20using%20the%20project%27s%20README%20and%20documentation.)
-[![Join Discord](https://img.shields.io/badge/Join-Discord-5865F2)](https://discord.com/invite/pgp2G8zhS7)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-006BFF)][DeepWiki]
+[![Ask ChatGPT](https://img.shields.io/badge/Ask-ChatGPT-10A37F)][ChatGPT]
+[![Join Discord](https://img.shields.io/badge/Join-Discord-5865F2)][Discord]
 
 Turn an EPUB into one MP3 per chapter or a single M4B with chapter markers,
 book metadata and cover art. Use the **WebUI** to preview text, track progress
@@ -195,9 +195,11 @@ one JSON object. Human-readable logs go to stderr.
 
 ## Get help
 
-Check the [troubleshooting guide](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/troubleshooting.md),
-ask on [Discord](https://discord.com/invite/pgp2G8zhS7), or
-[report a bug on GitHub](https://github.com/p0n1/epub_to_audiobook/issues).
+Ask [DeepWiki] or [ChatGPT] how to use EPUB to Audiobook, or ask the
+community on [Discord].
+
+If something goes wrong, check the [troubleshooting guide](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/troubleshooting.md)
+or [report a bug on GitHub](https://github.com/p0n1/epub_to_audiobook/issues).
 If a conversion fails, include your version, operating system, voice provider
 and error code. Leave out API keys, book text, private paths and full logs.
 
@@ -205,3 +207,7 @@ Thanks to [epub_to_audiobook_Chinese](https://github.com/Tspm1eca/epub_to_audiob
 for inspiring the footnote, URL removal and Chinese conversion features.
 
 Released under the [MIT License](https://github.com/p0n1/epub_to_audiobook/blob/main/LICENSE).
+
+[DeepWiki]: https://deepwiki.com/p0n1/epub_to_audiobook
+[ChatGPT]: https://chatgpt.com/?q=Help%20me%20use%20https%3A%2F%2Fgithub.com%2Fp0n1%2Fepub_to_audiobook.%20Ask%20what%20I%20want%20to%20do%20or%20where%20I%27m%20stuck%2C%20then%20guide%20me%20using%20the%20project%27s%20README%20and%20documentation.
+[Discord]: https://discord.com/invite/pgp2G8zhS7
