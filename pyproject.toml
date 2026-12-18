@@ -18,6 +18,7 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio :: Speech",
 ]
 dependencies = [
+    "aiohttp>=3.8,<4",
     "beautifulsoup4>=4.13.4",
     "EbookLib>=0.19",
     "httpx>=0.28.1,<1",

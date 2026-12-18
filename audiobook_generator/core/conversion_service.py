@@ -6,7 +6,7 @@ import os
 import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from copy import copy
 from dataclasses import dataclass
 
@@ -15,6 +15,7 @@ from audiobook_generator.book_parsers.base_book_parser import (
     ParsedChapter,
     get_book_parser,
 )
+from audiobook_generator.book_parsers.language import book_language
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core import audio_tools
 from audiobook_generator.core.audio_io import (
@@ -28,6 +29,7 @@ from audiobook_generator.core.audio_io import (
 from audiobook_generator.core.audio_packager import package_m4b
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.cover_image import CoverImage
+from audiobook_generator.core.diagnostics import diagnostic, synthesis_diagnostic
 from audiobook_generator.core.job_manifest import (
     JobManifest,
     input_hashes,
@@ -38,12 +40,12 @@ from audiobook_generator.tts_providers.base_tts_provider import (
     CostEstimate,
     get_tts_provider,
 )
+from audiobook_generator.tts_providers.microsoft import suggested_language
 from audiobook_generator.utils.filename_sanitizer import (
     ChapterPaths,
     make_safe_filename,
     plan_chapter_paths,
 )
-from audiobook_generator.utils.logging_utils import redact_message
 from audiobook_generator.utils.pauses import MarkedText
 
 logger = logging.getLogger(__name__)
@@ -104,6 +106,9 @@ class BookInspection:
     estimated_cost: float | None
     is_free: bool
     cost_estimate: CostEstimate | None = None
+    book_language: str | None = None
+    language_source: str | None = None
+    suggested_language: str | None = None
 
 
 @dataclass
@@ -118,6 +123,7 @@ class ConversionEvent:
     output_file: str | None = None
     error: str | None = None
     message: str = ""
+    diagnostic: dict | None = None
 
 
 @dataclass
@@ -155,6 +161,12 @@ def _plan_outputs(config, provider, chapters, book_title, author):
     return paths, m4b
 
 
+class _ChapterFailure(Exception):
+    def __init__(self, detail):
+        self.diagnostic = detail
+        super().__init__(detail["code"])
+
+
 def _process_chapter(
     config: GeneralConfig, provider: BaseTTSProvider | None, tags: AudioTags, text: str,
     cancel_event: threading.Event | None = None, *, paths: ChapterPaths, skip: bool, on_text=None,
@@ -172,11 +184,19 @@ def _process_chapter(
 
     with stage_atomic_output(paths.audio, chapter=True) as staged:
         with defer_merge_validation(staged):
-            provider.text_to_speech(text, str(staged), tags)
+            try:
+                provider.text_to_speech(text, str(staged), tags)
+            except Exception as exc:
+                check_cancelled(cancel_event)
+                raise _ChapterFailure(synthesis_diagnostic(exc)) from exc
         check_cancelled(cancel_event)
         if staged.is_symlink() or not staged.is_file() or not staged.stat().st_size:
-            raise ValueError("Provider produced missing or empty audio")
-        validate_playable_audio(staged, cancel_event)
+            raise _ChapterFailure(diagnostic("no_audio"))
+        try:
+            validate_playable_audio(staged, cancel_event)
+        except Exception as exc:
+            check_cancelled(cancel_event)
+            raise _ChapterFailure(diagnostic("invalid_audio")) from exc
         check_cancelled(cancel_event)
     return "chapter_completed", paths.audio
 
@@ -269,32 +289,41 @@ class ConversionService:
         tts_provider_factory: Callable[[GeneralConfig], BaseTTSProvider] = get_tts_provider,
         *,
         on_inspection: Callable[[BookInspection, int], None] | None = None,
+        parser_context: Callable[[], AbstractContextManager] = nullcontext,
     ):
         self._book_parser_factory = book_parser_factory
         self._tts_provider_factory = tts_provider_factory
         self._on_inspection = on_inspection
+        self._parser_context = parser_context
 
     @contextmanager
     def _read_book(self, config: GeneralConfig):
-        parser = self._book_parser_factory(config)
+        with self._parser_context():
+            parser = self._book_parser_factory(config)
         provider = self._tts_provider_factory(config)
         try:
             break_string = provider.get_break_string()
-            parse = getattr(parser, "get_parsed_chapters", None)
-            chapters = parse(break_string) if parse else None
-            if not isinstance(chapters, list):
-                # Older duck-typed parsers only implement the tuple interface.
-                chapters = BaseBookParser.get_parsed_chapters(parser, break_string)
+            with self._parser_context():
+                parse = getattr(parser, "get_parsed_chapters", None)
+                chapters = parse(break_string) if parse else None
+                if not isinstance(chapters, list):
+                    # Older duck-typed parsers only implement the tuple interface.
+                    chapters = BaseBookParser.get_parsed_chapters(parser, break_string)
             yield parser, provider, chapters
         finally:
             _close_provider(provider)
 
+    def _book_metadata(self, parser):
+        with self._parser_context():
+            return (parser.get_book_title(), parser.get_book_author(), parser.get_book_cover(),
+                    getattr(parser, "get_book_language", lambda: None)())
+
     @staticmethod
     def _inspect(
-        book_title: str, book_author: str, cover: CoverImage | None,
+        book_title: str, book_author: str, cover: CoverImage | None, metadata,
         provider: BaseTTSProvider,
         chapters: list[ParsedChapter],
-        indices: Sequence[int], skipped=(),
+        indices: Sequence[int], skipped=(), *, config,
     ) -> BookInspection:
         chapter_info = []
         for idx in indices:
@@ -311,6 +340,7 @@ class ConversionService:
         else:
             amount = provider.estimate_cost(billable)
             estimate = CostEstimate("free") if provider.is_free() else CostEstimate("estimated", amount)
+        language, source = book_language(metadata, chapters)
         return BookInspection(
             book_title=book_title,
             book_author=book_author,
@@ -320,13 +350,17 @@ class ConversionService:
             estimated_cost=amount,
             is_free=estimate.kind == "free",
             cost_estimate=estimate,
+            book_language=language,
+            language_source=source,
+            suggested_language=suggested_language(config, language),
         )
 
     def inspect_book(self, config: GeneralConfig) -> BookInspection:
         """Inspect all non-empty chapters without exporting text or audio."""
-        with self._read_book(copy(config)) as (parser, provider, chapters):
-            return self._inspect(parser.get_book_title(), parser.get_book_author(), parser.get_book_cover(),
-                                 provider, chapters, range(1, len(chapters) + 1))
+        config = copy(config)
+        with self._read_book(config) as (parser, provider, chapters):
+            return self._inspect(*self._book_metadata(parser), provider, chapters,
+                                 range(1, len(chapters) + 1), config=config)
 
     def plan(self, config, chapter_indices=None, *, run_id: str | None = None, cancel_event=None):
         """Read-only snapshot shared by quotes and conversion."""
@@ -334,7 +368,7 @@ class ConversionService:
         hashes = input_hashes(config)
         with self._read_book(config) as (parser, provider, chapters):
             indices = _select_indices(config, chapter_indices, len(chapters))
-            title, author = parser.get_book_title(), parser.get_book_author()
+            title, author, cover, metadata = self._book_metadata(parser)
             planned, m4b_filename = _plan_outputs(
                 config, provider, chapters, title, author,
             )
@@ -346,8 +380,8 @@ class ConversionService:
                 prepare(worker_template)
             job = JobManifest(worker_template, hashes, chapters, planned, indices,
                               run_id=run_id, cancel_event=cancel_event)
-            inspection = self._inspect(title, author, parser.get_book_cover(), provider, chapters,
-                                       indices, job.skips)
+            inspection = self._inspect(title, author, cover, metadata, provider, chapters,
+                                       indices, job.skips, config=config)
 
         return config, chapters, planned, m4b_filename, worker_template, job, inspection
 
@@ -378,6 +412,10 @@ class ConversionService:
                 completed_chapters=[], skipped_chapters=[], failed_chapters=[], output_files=[],
                 cancelled=True, status="cancelled",
             )
+        except Exception:
+            if on_event is not None:
+                on_event(ConversionEvent("failed", diagnostic=diagnostic("planning_failed")))
+            raise
         indices = job.indices
 
         result = ConversionResult(
@@ -411,6 +449,9 @@ class ConversionService:
             audio_tools.require_tools(job, chapters)
         except InterruptedError:
             cancel_event.set()
+        except audio_tools.AudioToolsUnavailable:
+            emit("failed", diagnostic=diagnostic("planning_failed"))
+            raise
         if not cancel_event.is_set() and on_plan is not None:
             on_plan(job, inspection)
 
@@ -441,7 +482,7 @@ class ConversionService:
                     job.record_file(path, "text", idx)
 
             tags = AudioTags(title, result.book_author, result.book_title, idx, inspection.cover)
-            output_file = error = None
+            output_file = error = detail = None
             try:
                 skip = idx in job.skips
                 chapter_provider = None if config.preview or skip else get_worker_provider()
@@ -452,8 +493,9 @@ class ConversionService:
             except Exception as exc:
                 if cancel_event.is_set():
                     return
-                logger.debug("Chapter %s failed: %s", idx, redact_message(exc))
-                error = str(exc) or type(exc).__name__
+                detail = exc.diagnostic if isinstance(exc, _ChapterFailure) else diagnostic("publication_failed")
+                cause = exc.__cause__ if isinstance(exc, _ChapterFailure) and exc.__cause__ else exc
+                error = str(cause) or type(cause).__name__
                 event_type = "chapter_failed"
 
             with event_lock:
@@ -467,7 +509,8 @@ class ConversionService:
                 if output_file is not None:
                     result.output_files.append((idx, title, output_file))
                 completed_count += 1
-                emit(event_type, chapter_idx=idx, chapter_title=title, output_file=output_file, error=error)
+                emit(event_type, chapter_idx=idx, chapter_title=title, output_file=output_file, error=error,
+                     diagnostic=detail)
 
         def run_worker():
             worker_provider = None
@@ -477,7 +520,11 @@ class ConversionService:
                 if worker_provider is None:
                     worker_config = copy(worker_template)
                     worker_config._cancel_event = cancel_event
-                    worker_provider = self._tts_provider_factory(worker_config)
+                    try:
+                        worker_provider = self._tts_provider_factory(worker_config)
+                    except Exception as exc:
+                        check_cancelled(cancel_event)
+                        raise _ChapterFailure(synthesis_diagnostic(exc)) from exc
                 return worker_provider
 
             try:
@@ -495,6 +542,7 @@ class ConversionService:
                     _close_provider(worker_provider)
 
         publication = nullcontext() if config.preview and not config.output_text else job.publication(result)
+        failure_code = "publication_failed"
         try:
             with publication:
                 if not config.preview and inspection.cover is not None:
@@ -508,13 +556,15 @@ class ConversionService:
                 emit("started")
                 if not cancel_event.is_set():
                     _run_workers(run_worker, worker_count, cancel_event)
+                failure_code = "packaging_failed"
                 _finish_conversion(result, config, m4b_filename, cancel_event)
+                failure_code = "publication_failed"
         except InterruptedError:
             result._cancel()
         except Exception as exc:
             result.status = "failed"
             result.error = str(exc) or type(exc).__name__
-            emit("failed", error=result.error)
+            emit("failed", error=result.error, diagnostic=diagnostic(failure_code))
             raise
         emit("completed" if result.status == "succeeded" else result.status)
         return result

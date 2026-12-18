@@ -62,7 +62,7 @@ def create_job(client, key, body):
     return response.raise_for_status().json()["job_id"]
 
 
-def submit_book(client, book, *, tts="edge", voice=None, output=None, audio_format=None,
+def submit_book(client, book, *, tts="edge", language=None, voice=None, output=None, audio_format=None,
                 acknowledge_cost=False, key=None, poll_timeout: float = 3600.0):
     """Use a fresh key for each upload. Save it for lookup after a timeout."""
     if not math.isfinite(poll_timeout) or poll_timeout < 0:
@@ -72,6 +72,8 @@ def submit_book(client, book, *, tts="edge", voice=None, output=None, audio_form
     book_id = upload.raise_for_status().json()["book_id"]
     url = f"/api/books/{book_id}"
     options = {}
+    if language:
+        options["language"] = language
     if voice:
         options["voice_name"] = voice
     if audio_format:
@@ -112,6 +114,7 @@ def main():
     parser.add_argument("--server", default="http://127.0.0.1:7860")
     parser.add_argument("--poll-timeout", type=float, default=3600.0, help="Polling deadline in seconds")
     parser.add_argument("--tts", default="edge")
+    parser.add_argument("--language", help="Narration language matching the voice, e.g. zh-CN for Edge")
     parser.add_argument("--voice")
     parser.add_argument("--format", help="Provider chapter audio format")
     parser.add_argument("--output", type=Path, help="Request and save an M4B at this path")
@@ -119,7 +122,7 @@ def main():
     args = parser.parse_args()
     try:
         with httpx.Client(base_url=args.server, timeout=120, trust_env=False, headers=auth_headers()) as client:
-            job = submit_book(client, args.book, tts=args.tts, voice=args.voice, output=args.output,
+            job = submit_book(client, args.book, tts=args.tts, language=args.language, voice=args.voice, output=args.output,
                               audio_format=args.format, acknowledge_cost=args.acknowledge_cost,
                               poll_timeout=args.poll_timeout)
             status = job["status"]
@@ -129,7 +132,8 @@ def main():
             code = exc.response.json()["error"]["code"]
         except (ValueError, KeyError, TypeError):
             code = None
-        if code in ("stale_quote", "idempotency_conflict", "inspection_expired", "unauthorized"):
+        if code in ("stale_quote", "idempotency_conflict", "inspection_expired", "unauthorized",
+                    "invalid_language", "invalid_voice"):
             message += f" ({code})"
         parser.exit(1, message + "\n")
     except (SubmissionError, TimeoutError) as exc:

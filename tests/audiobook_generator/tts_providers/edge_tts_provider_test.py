@@ -319,6 +319,17 @@ class TestEdgeTtsProvider(unittest.TestCase):
 
 
 class TestEdgeTtsChunkTimeout(unittest.TestCase):
+    def test_retry_log_never_includes_provider_error_or_text(self):
+        async def fail(*args):
+            raise TimeoutError("private payload and credentials")
+
+        with self.assertLogs(edge_tts_provider.logger, "DEBUG") as logs, self.assertRaises(TimeoutError):
+            self._run(fail)
+        output = " ".join(logs.output)
+        self.assertNotIn("private payload", output)
+        self.assertNotIn("Hello world.", output)
+        self.assertIn("timeout", output)
+        self.assertIn("retrying in 1 seconds", output)
 
     def _run(self, write_pcm):
         provider = EdgeTTSProvider(get_edge_config())

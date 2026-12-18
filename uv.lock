@@ -461,6 +461,7 @@ name = "epub-to-audiobook"
 version = "0.15.1"
 source = { editable = "." }
 dependencies = [
+    { name = "aiohttp" },
     { name = "beautifulsoup4" },
     { name = "docker" },
     { name = "ebooklib" },
@@ -494,6 +495,7 @@ zh = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aiohttp", specifier = ">=3.8,<4" },
     { name = "beautifulsoup4", specifier = ">=4.13.4" },
     { name = "docker", specifier = ">=7.1.0" },
     { name = "ebooklib", specifier = ">=0.19" },

@@ -32,6 +32,14 @@ class ProviderSpec:
     list_voices: Callable[[GeneralConfig], list[dict]] | None = None
     is_builtin: bool = True
 
+    @property
+    def output_format_choices(self) -> list[str]:
+        """Values accepted by --output_format, which can differ from file extensions."""
+        if self.id == "azure":
+            from .azure_tts_provider import get_azure_supported_output_formats
+            return get_azure_supported_output_formats()
+        return list(self.capabilities.output_formats)
+
 
 def _builtin(name, display, formats, options, *, dynamic=False):
     def module():

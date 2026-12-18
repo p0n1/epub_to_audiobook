@@ -6,6 +6,16 @@ from audiobook_generator.core.cover_image import CoverImage
 EPUB = "epub"
 
 
+class MissingOpenCC(ImportError):
+    """The optional Chinese conversion package is unavailable."""
+
+
+class InvalidReplacementRule(ValueError):
+    def __init__(self, path, line, cause):
+        self.line = line
+        super().__init__(f"{path}:{line}: {cause}")
+
+
 @dataclass(frozen=True)
 class ParsedChapter:
     idx: int
@@ -35,6 +45,9 @@ class BaseBookParser:
 
     def get_book_author(self) -> str:
         raise NotImplementedError
+
+    def get_book_language(self) -> str | None:
+        return None
 
     def get_book_cover(self) -> CoverImage | None:
         """Return a CoverImage, or None if no cover is found."""

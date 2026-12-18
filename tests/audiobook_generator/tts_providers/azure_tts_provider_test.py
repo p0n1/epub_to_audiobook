@@ -81,6 +81,19 @@ class TestAzureSpeechRequest(unittest.TestCase):
                 self.assertEqual(prosody.text, "Tea & cake ")
                 self.assertEqual(prosody.find(f"{namespace}break").attrib, {"time": "1250ms"})
 
+    def test_request_logs_do_not_include_prose_or_provider_details(self):
+        for responses in ([azure.requests.HTTPError("secret")], [Mock(text="token"), azure.requests.HTTPError("secret")]):
+            with (
+                patch.object(azure.requests, "post", side_effect=responses),
+                self.assertLogs(azure.logger, "DEBUG") as logs,
+                self.assertRaises(azure.requests.HTTPError),
+            ):
+                AzureTTSProvider(get_azure_config()).text_to_speech(
+                    "Private prose.", "chapter.mp3", AudioTags("Title", "Author", "Book", 1)
+                )
+            self.assertNotIn("secret", str(logs.output))
+            self.assertNotIn("Private prose", str(logs.output))
+
     def test_token_and_speech_requests_use_timeout(self):
         provider = AzureTTSProvider(get_azure_config())
         provider.config.voice_rate = "+20%"

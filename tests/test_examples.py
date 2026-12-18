@@ -8,10 +8,21 @@ from unittest.mock import patch
 
 import httpx
 
-from tests.audiobook_generator.server.test_jobs import Base, synthetic
+from tests.audiobook_generator.server.helpers import Base, synthetic
 
 
 class TestSubmitBook(Base):
+    def test_chinese_edge_voice(self):
+        from examples.submit_book import submit_book
+        from tests.quality.books import write_book
+
+        book = Path(self.temp.name, "sample.epub")
+        write_book(book, "zh")
+        job = submit_book(self.client, book, language="zh-CN", voice="zh-CN-YunxiNeural")
+        self.assertEqual(job["status"], "succeeded")
+        self.assertEqual(job["config"]["tts"]["options"]["language"], "zh-CN")
+        self.assertEqual(job["voice_name"], "zh-CN-YunxiNeural")
+
     def test_download(self):
         from examples.submit_book import submit_book
 
@@ -61,6 +72,26 @@ class TestClientSafety(unittest.TestCase):
         for lookup in ("found", "missing", "null"):
             with self.subTest(lookup=lookup):
                 self.check_recovery(lookup)
+
+    @patch.dict(os.environ, ETA_AUTH_TOKEN="test")
+    @patch("sys.argv", ["submit_book", "book.epub", "--language", "zh-CN"])
+    def test_language_option_and_safe_error_codes(self):
+        from examples.submit_book import main
+
+        for code in ("invalid_voice", "invalid_language", "sk-CANARY"):
+            response = httpx.Response(422, json={"error": {"code": code, "message": "sk-CANARY"}})
+            error = httpx.HTTPStatusError("sk-CANARY", request=httpx.Request("POST", "http://test"), response=response)
+            with (
+                self.subTest(code=code),
+                patch("examples.submit_book.submit_book", side_effect=error) as submit,
+                patch("sys.stderr", new_callable=io.StringIO) as stderr,
+                self.assertRaises(SystemExit),
+            ):
+                main()
+            self.assertEqual(submit.call_args.kwargs["language"], "zh-CN")
+            self.assertNotIn("CANARY", stderr.getvalue())
+            if code != "sk-CANARY":
+                self.assertIn(code, stderr.getvalue())
 
     def check_recovery(self, lookup):
         from examples.submit_book import submit_book

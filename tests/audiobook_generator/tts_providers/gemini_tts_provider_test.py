@@ -12,6 +12,7 @@ from unittest.mock import Mock, call, patch
 import requests
 
 from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core.diagnostics import synthesis_diagnostic
 from audiobook_generator.tts_providers import gemini_tts_provider as gemini
 from tests.test_utils import wav_tone
 
@@ -87,6 +88,17 @@ class TestGemini(unittest.TestCase):
         self.assertIn("new-model_1.1:", args[0])
         self.assertEqual(kwargs["headers"], {"x-goog-api-key": "gemini"})
         self.assertEqual(kwargs["json"]["contents"][0]["parts"], [{"text": "Hello."}])
+
+    def test_unknown_voice_warning_never_echoes_user_input(self):
+        os.environ["GEMINI_API_KEY"] = "opaque-TEST-CANARY"
+        self.config.preview = True
+        for voice in ("opaque-TEST-CANARY", "Future\nprivate-content"):
+            self.config.voice_name = voice
+            with self.subTest(voice=voice):
+                with self.assertLogs(gemini.logger, "WARNING") as logs:
+                    gemini.GeminiTTSProvider(self.config).close()
+                self.assertNotIn(voice, logs.output[0])
+                self.assertIn("Unrecognized Gemini voice", logs.output[0])
 
     def test_invalid_config(self):
         for model in ("..", ".", "a/b", "abc?key=x", "%2f", "name\n"):
@@ -172,6 +184,24 @@ class TestGemini(unittest.TestCase):
             self.speak()
         self.assertEqual(self.cancel.wait.call_count, gemini.MAX_RETRIES)
 
+    def test_http_diagnostics_keep_status_but_not_provider_data(self):
+        for status, code, attempts in (
+            (401, "authentication_failed", 1),
+            (403, "authentication_failed", 1),
+            (408, "timeout", 6),
+            (429, "rate_limited", 6),
+        ):
+            with self.subTest(status=status):
+                self.post.reset_mock()
+                self.post.side_effect = [response({"error": "sk-CANARY"}, status) for _ in range(attempts)]
+                with self.assertRaises(ValueError) as raised:
+                    self.speak("PRIVATE TEXT")
+                self.assertEqual(self.post.call_count, attempts)
+                self.assertEqual(synthesis_diagnostic(raised.exception)["code"], code)
+                self.assertNotIn("CANARY", str(raised.exception))
+                self.assertNotIn("PRIVATE TEXT", str(raised.exception))
+                self.assertIsNone(getattr(raised.exception, "response", None))
+
     @patch.object(gemini.time, "time", return_value=100000)
     def test_transient_retries(self, now):
         self.post.side_effect = [
@@ -213,6 +243,19 @@ class TestGemini(unittest.TestCase):
             self.speak("x" * (limit + 1))
             self.assertEqual(self.post.call_count, 2)
             self.assertEqual(len(self.post.call_args_list[0].kwargs["json"]["contents"][0]["parts"][0]["text"]), limit)
+
+    def test_instruction_limit_is_checked_before_preview_and_conversion(self):
+        for language, limit in (("zh-CN", 300), ("ja", 300), ("ko-KR", 300), ("en", 1000)):
+            for preview in (True, False):
+                with self.subTest(language=language, preview=preview):
+                    self.config.language = language
+                    self.config.preview = preview
+                    self.config.instructions = "x" * (limit - 1)
+                    gemini.GeminiTTSProvider(self.config).close()
+                    self.config.instructions += "x"
+                    with self.assertRaisesRegex(ValueError, "chunk budget"):
+                        gemini.GeminiTTSProvider(self.config)
+        self.post.assert_not_called()
 
 
 class GeminiExportTests(unittest.TestCase):

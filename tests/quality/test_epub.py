@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 from audiobook_generator.book_parsers.base_book_parser import get_book_parser
 from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core.conversion_service import ConversionService
 from tests.quality.books import write_anchored_book, write_book
 
 
@@ -80,6 +81,23 @@ class BookSnapshots(unittest.TestCase):
 # (standardebooks.org/ebooks/mary-shelley/frankenstein). Excerpts repack
 # original XHTML without artwork or stylesheets.
 class CorpusSnapshots(unittest.TestCase):
+    def test_book_language_and_voice_suggestions(self):
+        for name, language, suggestion in (
+            ("zh_daodejing_pg7337", "zh", "zh-CN"),
+            ("ja_rashomon_pg1982", "ja", "ja-JP"),
+            ("es_quijote_excerpt", "es", "es-ES"),
+            ("fr_candide_excerpt", "fr", "fr-FR"),
+            ("se_frankenstein_excerpt", "en", None),
+        ):
+            with self.subTest(book=name):
+                path = Path(__file__).with_name("corpus") / (name + ".epub")
+                config = GeneralConfig(input_file=str(path), title_mode="auto", newline_mode="double",
+                                       tts="edge", language="en-US", preview=True)
+                info = ConversionService().inspect_book(config)
+                self.assertEqual((info.book_language, info.language_source, info.suggested_language),
+                                 (language, "metadata", suggestion))
+                self.assertEqual((config.language, config.voice_name), ("en-US", None))
+
     def read(self, name, mode="keep", **options):
         path = Path(__file__).with_name("corpus") / (name + ".epub")
         config = GeneralConfig(input_file=str(path), title_mode="auto", newline_mode="double",

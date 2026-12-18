@@ -274,6 +274,9 @@ class QuoteResponse(Model):
 class InspectionResponse(QuoteResponse):
     inspection_id: str
     book_id: str
+    book_language: str | None
+    language_source: Literal["metadata", "text"] | None
+    suggested_language: str | None
     book_title: str
     book_author: str
     cover_url: str | None
@@ -349,10 +352,18 @@ class JobConfigSnapshot(Model):
     chapter_indices: list[int]
 
 
+class Diagnostic(Model):
+    code: str
+    stage: str
+    retryable: bool
+    chapter_idx: int | None
+
+
 class LogEntry(Model):
     seq: int
     chapter_idx: int | None = None
     message: str
+    diagnostic: Diagnostic | None = None
 
 
 class JobDetail(JobSummary):
@@ -363,4 +374,7 @@ class JobDetail(JobSummary):
     allowed_actions: list[str]
     config: JobConfigSnapshot
     logs: list[LogEntry]
+    logs_truncated: bool
+    diagnostics: list[Diagnostic]
+    diagnostics_truncated: bool
     quote: QuoteResponse

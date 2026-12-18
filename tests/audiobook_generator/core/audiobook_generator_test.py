@@ -162,12 +162,32 @@ class TestAudiobookGenerator(unittest.TestCase):
     @patch.dict("os.environ", OPENAI_COMPATIBLE_API_KEY="  compatible-secret  ")
     def test_sanitized_failure_logs(self):
         provider = self.mock_conversion_dependencies().return_value
-        provider.text_to_speech.side_effect = ValueError("HTTP 429 (compatible-secret) token=CANARY")
+        provider.text_to_speech.side_effect = ValueError("HTTP 429 (compatible-secret) token=CANARY private prose")
         with self.assertLogs("audiobook_generator.core", "DEBUG") as logs:
             self.assertEqual(self.generator.run(), 1)
         self.assertNotIn("CANARY", str(logs.output))
         self.assertNotIn("compatible-secret", str(logs.output))
-        self.assertTrue(any("HTTP 429" in line and "ERROR" in line for line in logs.output))
+        self.assertNotIn("private prose", str(logs.output))
+        self.assertTrue(any("synthesis_failed" in line and "ERROR" in line for line in logs.output))
+
+    def test_json_diagnostics_for_bad_audio_and_timeout(self):
+        provider = self.mock_conversion_dependencies().return_value
+        self.config.json = True
+
+        def synthesize(text, path, tags):
+            if tags.idx == 2:
+                raise TimeoutError("private prose")
+            Path(path).write_bytes(b"invalid audio")
+
+        provider.text_to_speech.side_effect = synthesize
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(self.generator.run(), 1)
+            data = json.loads(out.getvalue())
+            self.assertEqual(data["failed_chapters"], [1, 2])
+            self.assertEqual(data["diagnostics"], [
+                dict(code="invalid_audio", stage="validation", retryable=False, chapter_idx=1),
+                dict(code="timeout", stage="synthesis", retryable=True, chapter_idx=2),
+            ])
 
     def test_json_noninteractive_decline(self):
         provider = self.mock_conversion_dependencies(is_free=False).return_value
@@ -176,6 +196,29 @@ class TestAudiobookGenerator(unittest.TestCase):
             self.assertEqual(self.generator.run(), 4)
             self.assertEqual(json.loads(out.getvalue())["status"], "declined")
         provider.text_to_speech.assert_not_called()
+
+    def test_mismatched_voice_warns_in_preview_and_conversion_without_switching(self):
+        provider = self.mock_conversion_dependencies().return_value
+        generator.get_book_parser.return_value.get_book_language.return_value = "zh"
+        self.config.json = True
+        self.config.tts = "edge"
+        self.config.language = "en-US"
+        self.config.voice_name = "en-US-GuyNeural"
+        for preview in (True, False):
+            self.config.preview = preview
+            with (
+                self.subTest(preview=preview),
+                patch("sys.stdout", new_callable=io.StringIO) as out,
+                self.assertLogs(generator.__name__, "WARNING") as logs,
+            ):
+                self.assertEqual(self.generator.run(), 0)
+                if preview:
+                    data = json.loads(out.getvalue())
+                    self.assertEqual((data["book_language"], data["language_source"], data["suggested_language"]),
+                                     ("zh", "metadata", "zh-CN"))
+                    provider.text_to_speech.assert_not_called()
+                self.assertIn("--language zh-CN", str(logs.output))
+                self.assertEqual((self.config.language, self.config.voice_name), ("en-US", "en-US-GuyNeural"))
 
     def test_json_conversion_and_reuse(self):
         self.config.input_file = __file__
@@ -204,8 +247,106 @@ class TestAudiobookGenerator(unittest.TestCase):
 
     def test_missing_epub_returns_fatal_error(self):
         self.config.input_file = str(Path(self.output_folder) / "missing.epub")
-        with self.assertLogs(generator.__name__, level="ERROR"):
+        with self.assertLogs(generator.__name__, level="ERROR") as logs:
             self.assertEqual(self.generator.run(), 1)
+        self.assertIn("missing.epub", str(logs.output))
+        self.assertNotIn(self.output_folder, str(logs.output))
+
+    def test_cli_unsupported_file_requires_epub_without_repeating_path(self):
+        self.config.input_file = "private-content.pdf"
+        with self.assertLogs(generator.__name__, "ERROR") as logs:
+            self.assertEqual(self.generator.run(), 1)
+        self.assertIn("requires an EPUB", str(logs.output))
+        self.assertNotIn("private-content", str(logs.output))
+
+    def test_plain_preview_reports_matching_book_and_resolved_voice(self):
+        from tests.quality.books import write_book
+
+        path = Path(self.output_folder) / "book.epub"
+        write_book(path, "zh")
+        self.config.input_file = str(path)
+        self.config.title_mode = "auto"
+        self.config.newline_mode = "double"
+        self.config.preview = True
+        self.config.tts = "edge"
+        self.config.language = "zh-CN"
+        with self.assertLogs(generator.__name__, "INFO") as logs:
+            self.assertEqual(self.generator.run(), 0)
+        self.assertIn("Book language: zh (metadata)", str(logs.output))
+        self.assertIn("Narration: edge, zh-CN, zh-CN-YunxiNeural", str(logs.output))
+
+    def test_plain_preview_reports_piper_model_as_voice(self):
+        self.mock_conversion_dependencies()
+        self.config.preview = True
+        self.config.tts = "piper"
+        self.config.language = "en-US"
+        self.config.model_name = "en_US-lessac-medium"
+        self.config.voice_name = "ignored"
+        with self.assertLogs(generator.__name__, "INFO") as logs:
+            self.assertEqual(self.generator.run(), 0)
+        self.assertIn("Narration: piper, en-US, en_US-lessac-medium", str(logs.output))
+        self.assertNotIn("ignored", str(logs.output))
+
+    def test_plain_preview_hides_unsafe_voice_values(self):
+        self.mock_conversion_dependencies()
+        self.config.preview = True
+        self.config.tts = "openai"
+        self.config.language = "en-US"
+        self.config.voice_name = "alloy\nprivate-content"
+        with self.assertLogs(generator.__name__, "INFO") as logs:
+            self.assertEqual(self.generator.run(), 0)
+        self.assertIn("Narration: openai, en-US, [redacted]", str(logs.output))
+        self.assertNotIn("private-content", str(logs.output))
+
+    def test_cli_hides_parser_exceptions_including_metadata_and_legacy_chapters(self):
+        self.mock_conversion_dependencies()
+        parser = generator.get_book_parser.return_value
+        for method in (generator.get_book_parser, parser.get_parsed_chapters,
+                       parser.get_chapters, parser.get_book_title, parser.get_book_language):
+            with self.subTest(method=method):
+                with self.assertLogs(generator.__name__, "ERROR") as logs:
+                    method.side_effect = ValueError("private-book-marker")
+                    self.assertEqual(self.generator.run(), 1)
+                    method.side_effect = None
+                self.assertNotIn("private-book-marker", str(logs.output))
+                self.assertIn("Repair or re-export the EPUB", str(logs.output))
+
+    def test_cli_retains_opencc_and_rule_guidance_without_rule_text(self):
+        from tests.quality.books import write_book
+
+        path = Path(self.output_folder) / "book.epub"
+        write_book(path, "zh")
+        self.config.input_file = str(path)
+        self.config.title_mode = "auto"
+        self.config.newline_mode = "double"
+        self.config.zh_convert = "t2s"
+        with (
+            patch.dict(sys.modules, opencc=None),
+            patch.object(generator, "get_tts_provider") as factory,
+            self.assertLogs(generator.__name__, "ERROR") as logs,
+        ):
+            factory.return_value.get_break_string.return_value = " "
+            self.assertEqual(self.generator.run(), 1)
+        self.assertIn("uv sync --locked --extra zh", str(logs.output))
+
+        rules = Path(self.output_folder) / "rules.txt"
+        rules.write_text("# rules\nx==\\g<PRIVATE_RULE>\n", encoding="utf-8")
+        self.config.search_and_replace_file = str(rules)
+        with self.assertLogs(generator.__name__, "ERROR") as logs:
+            self.assertEqual(self.generator.run(), 1)
+        self.assertIn("rule at line 2", str(logs.output))
+        self.assertNotIn("PRIVATE_RULE", str(logs.output))
+
+    def test_cli_retains_chapter_selection_and_provider_errors(self):
+        factory = self.mock_conversion_dependencies()
+        self.config.chapter_start = 4
+        with self.assertLogs(generator.__name__, "ERROR") as logs:
+            self.assertEqual(self.generator.run(), 1)
+        self.assertIn("Chapter start index 4 is out of range", str(logs.output))
+        factory.side_effect = ValueError("Unsupported language")
+        with self.assertLogs(generator.__name__, "ERROR") as logs:
+            self.assertEqual(self.generator.run(), 1)
+        self.assertIn("Unsupported language", str(logs.output))
 
     def test_main_script_exits_one_for_missing_epub(self):
         script = Path(__file__).resolve().parents[3] / "main.py"
@@ -303,6 +444,9 @@ class TestAudiobookGenerator(unittest.TestCase):
             self.assertEqual(data["completed_chapters"], [1, 2])
             self.assertEqual(data["status"], "failed")
             self.assertIsNone(data["m4b"])
+            self.assertEqual(data["diagnostics"], [
+                dict(code="packaging_failed", stage="packaging", retryable=False, chapter_idx=None),
+            ])
 
     def test_m4b_failure_returns_one(self):
         self.mock_conversion_dependencies()

@@ -13,6 +13,8 @@ from ebooklib import epub
 
 from audiobook_generator.book_parsers.base_book_parser import (
     BaseBookParser,
+    InvalidReplacementRule,
+    MissingOpenCC,
     ParsedChapter,
 )
 from audiobook_generator.book_parsers.epub_reader import read_book
@@ -144,7 +146,7 @@ def _get_zh_converter(mode: str):
     try:
         from opencc import OpenCC
     except ImportError as error:
-        raise ImportError(
+        raise MissingOpenCC(
             "Chinese conversion (--zh_convert) requires opencc-python-reimplemented.\n"
             'From PyPI, run uv tool install --reinstall "epub-to-audiobook[zh]"\n'
             "From source, run uv sync --locked --extra zh\n"
@@ -256,6 +258,9 @@ class EpubBookParser(BaseBookParser):
 
     def get_book_author(self) -> str:
         return self._convert(self._metadata("creator", "Unknown").translate(_INVISIBLE))
+
+    def get_book_language(self) -> str | None:
+        return self._metadata("language", None)
 
     def get_book_cover(self) -> CoverImage | None:
         """Return a CoverImage, or None if no cover is found."""
@@ -977,7 +982,7 @@ class EpubBookParser(BaseBookParser):
                         pattern = re.compile(search)
                         pattern.sub(replace, "")  # validate references even without matches
                     except (re.error, IndexError, OverflowError, ValueError, RecursionError) as exc:
-                        raise ValueError(f"{path}:{number}: {exc}") from exc
+                        raise InvalidReplacementRule(path, number, exc) from exc
                     rules.append((pattern, replace))
         self._rules_path, self._rules = path, rules
         return rules

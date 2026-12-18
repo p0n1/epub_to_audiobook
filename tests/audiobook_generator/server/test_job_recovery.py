@@ -1,4 +1,4 @@
-from .test_jobs import Base
+from .helpers import Base
 
 
 class JobRecoveryTests(Base):

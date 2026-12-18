@@ -1,10 +1,8 @@
-import logging
 import unittest
+from random import Random
 
 from audiobook_generator.utils.utils import split_text
 
-# Configure logging to display logs during test execution
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
 class TestSplitText(unittest.TestCase):
     def test_missing_language_defaults_to_english(self):
@@ -12,11 +10,9 @@ class TestSplitText(unittest.TestCase):
         self.assertEqual(split_text(text, 50, None), [text])
 
     def test_input_file(self):
-        """Test input file."""
-        input_file = "tests/long_text.txt"
-        with open(input_file) as f:
+        with open("tests/long_text.txt", encoding="utf-8") as f:
             text = f.read()
-        
+
         max_chars = 400
         chunks = split_text(text, max_chars, "zh-CN")
         self.assertTrue(all(len(chunk) <= max_chars for chunk in chunks))
@@ -41,9 +37,19 @@ class TestSplitText(unittest.TestCase):
             self.assertTrue(all(0 < len(chunk) <= limit for chunk in chunks))
             self.assertEqual("".join("".join(chunks).split()), "".join(text.split()))
 
+    def test_seeded_multilingual_splits(self):
+        rng = Random(1218)
+        tokens = ["甲", "a", " ", "。", "\t", "\n", "\n\n", "@BRK#", "a\u0301", "\u200d", "’", "🍩", "العربية", "!", "：", "…"]
+        for case in range(5000):
+            text = "".join(rng.choices(tokens, k=rng.randrange(1, 50)))
+            limit = rng.randrange(5, 100)
+            language = rng.choice(["en-US", "zh-CN", "ja", "ar", "fr", None])
+            context = (case, limit, language, text)
+            chunks = split_text(text, limit, language)
+            self.assertTrue(all(0 < len(c) <= limit for c in chunks), context)
+            self.assertEqual(sum(c.count("@BRK#") for c in chunks), text.count("@BRK#"), context)
+            self.assertEqual("".join("".join(chunks).split()), "".join(text.split()), context)
+
 
 if __name__ == "__main__":
     unittest.main()
-
-# archive split result when running the test
-# python -m tests.split_test | tee tests/split_test.txt

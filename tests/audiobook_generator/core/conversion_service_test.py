@@ -26,6 +26,57 @@ from tests.test_utils import wav_tone
 
 
 class TestConversionService(unittest.TestCase):
+    def test_safe_diagnostics_are_closed_to_arbitrary_text_and_invalid_values(self):
+        from audiobook_generator.core.diagnostics import safe_diagnostic
+
+        expected = dict(code="timeout", stage="synthesis", retryable=True)
+        self.assertEqual(safe_diagnostic(expected), expected)
+        for value in (None, [], {}, expected | {"detail": "secret"}, expected | {"code": []},
+                      expected | {"code": "secret"}, expected | {"stage": "secret"},
+                      expected | {"retryable": 1}, expected | {"retryable": False}):
+            with self.subTest(value=value):
+                self.assertIsNone(safe_diagnostic(value))
+
+    def test_synthesis_diagnostics(self):
+        import aiohttp
+        import httpx
+        import requests
+        from edge_tts.exceptions import NoAudioReceived
+
+        response = requests.Response()
+        response.status_code = 429
+        for exc, code, retryable in [
+            (NoAudioReceived("private"), "no_audio", False),
+            (aiohttp.ClientConnectionError("private"), "connection_failed", True),
+            (aiohttp.ClientResponseError(SimpleNamespace(real_url="private"), (), status=403),
+             "authentication_failed", False),
+            (requests.HTTPError("private", response=response), "rate_limited", True),
+            (httpx.HTTPStatusError("private", request=None, response=httpx.Response(401)), "authentication_failed", False),
+            (TimeoutError("private"), "timeout", True),
+            (httpx.ConnectError("private"), "connection_failed", True),
+            (ValueError("HTTP 429 private"), "synthesis_failed", False),
+        ]:
+            with self.subTest(code=code):
+                self.provider_factory.side_effect = [self.metadata_provider, self.worker_provider]
+                self.worker_provider.text_to_speech.side_effect = exc
+                events = []
+                self.service.convert(self.config, chapter_indices=[1], on_event=events.append)
+                self.assertEqual(events[-2].diagnostic, dict(code=code, stage="synthesis", retryable=retryable))
+                self.assertIsNone(events[-1].diagnostic)
+
+    def test_http_diagnostics_without_provider_response_body(self):
+        from audiobook_generator.core.diagnostics import (
+            ProviderHTTPError,
+            synthesis_diagnostic,
+        )
+
+        for status, code in ((401, "authentication_failed"), (403, "authentication_failed"),
+                             (408, "timeout"), (429, "rate_limited"), (500, "synthesis_failed")):
+            with self.subTest(status=status):
+                error = ProviderHTTPError(status)
+                self.assertEqual(str(error), f"TTS failed with HTTP {status}")
+                self.assertEqual(synthesis_diagnostic(error)["code"], code)
+
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -137,6 +188,53 @@ class TestConversionService(unittest.TestCase):
         self.assertEqual(result.total_chars, len(text))
         self.metadata_provider.estimate_cost.assert_called_once_with(len(text))
 
+    def test_language_hints_never_override_voice_or_pricing(self):
+        self.provider_factory.side_effect = lambda _: self.metadata_provider
+        for provider, language, voice, reported, expected, suggestion in (
+            ("azure", "en-US", None, " ZH_hant_tw ", "zh-Hant-TW", "zh-TW"),
+            ("azure", "en-US", None, "sr-Latn-RS", "sr-Latn-RS", "sr-LATN-RS"),
+            ("azure", "en-US", None, "iu_LATN_ca", "iu-Latn-CA", "iu-LATN-CA"),
+            ("edge", "en-US", None, "iu-Cans-CA", "iu-Cans-CA", "iu-Cans-CA"),
+            ("azure", "sr-RS", None, "sr-Latn-RS", "sr-Latn-RS", None),
+            ("edge", "en-US", None, "zh-Hant", "zh-Hant", "zh-TW"),
+            ("edge", "zh-TW", None, "zh-CN", "zh-CN", None),
+            ("edge", "zh-TW", "en-US-GuyNeural", "zh", "zh", "zh-CN"),
+            ("edge", "en-US", "zh-CN-YunxiNeural", "zh", "zh", "zh-CN"),
+            ("edge", "en-US", None, "fr_CA", "fr-CA", "fr-CA"),
+            ("openai", "en-US", None, "zh", "zh", None),
+            ("edge", "en-US", None, "invalid\nprivate", None, None),
+            ("edge", "en-US", None, "xx-ZZ", None, None),
+        ):
+            with self.subTest(provider=provider, language=language, voice=voice, reported=reported):
+                self.config.tts, self.config.language, self.config.voice_name = provider, language, voice
+                self.parser.get_book_language.return_value = reported
+                info = self.service.inspect_book(self.config)
+                self.assertEqual((info.book_language, info.suggested_language), (expected, suggestion))
+                self.assertEqual(info.language_source, "metadata" if expected else None)
+                self.assertEqual((self.config.language, self.config.voice_name), (language, voice))
+                self.metadata_provider.estimate_cost.assert_called_with(info.total_chars)
+
+    def test_script_hints_are_conservative(self):
+        self.config.tts, self.config.language = "edge", "en-US"
+        self.provider_factory.side_effect = lambda _: self.metadata_provider
+        ja = "あの店では、何を買いますか。" * 30
+        ko = "오늘은 정말 좋은 날이에요." * 30
+        for metadata, texts, language, suggestion in (
+            (None, ["Credits", ja, ja], "ja", "ja-JP"),
+            ("und", [ko, ko], "ko", "ko-KR"),
+            ("xx", [ja], "ja", "ja-JP"),
+            (None, [ja, ko], None, None),
+            (None, ["漢字文章" * 100], None, None),
+            (None, ["かな"], None, None),
+            (None, ["Hello world. " * 200, ja], None, None),
+        ):
+            with self.subTest(language=language):
+                self.parser.get_book_language.return_value = metadata
+                self.parser.get_chapters.return_value = [("Title", text) for text in texts]
+                info = self.service.inspect_book(self.config)
+                self.assertEqual((info.book_language, info.language_source, info.suggested_language),
+                                 (language, "text" if language else None, suggestion))
+
     def test_inspection_metadata_and_previews_are_read_only(self):
         self.config.output_text = True
         self.config.chapter_start = 3
@@ -242,7 +340,8 @@ class TestConversionService(unittest.TestCase):
             ConversionEvent("chapter_started", 2, "Second", 1, 3),
             ConversionEvent("chapter_skipped", 2, "Second", 2, 3, str(self.chapter_path(2))),
             ConversionEvent("chapter_started", 3, "Third", 2, 3),
-            ConversionEvent("chapter_failed", 3, "Third", 3, 3, error="export failed"),
+            ConversionEvent("chapter_failed", 3, "Third", 3, 3, error="export failed",
+                            diagnostic=dict(code="synthesis_failed", stage="synthesis", retryable=False)),
             ConversionEvent("partial", completed_chapters=3, total_chapters=3),
         ])
         self.assertEqual(result.status, "partial")
@@ -386,6 +485,7 @@ class TestConversionService(unittest.TestCase):
                          ["started", "chapter_started", "chapter_completed", "failed"])
         self.assertEqual(events[-1], ConversionEvent(
             "failed", completed_chapters=1, total_chapters=1, error="could not package book",
+            diagnostic=dict(code="packaging_failed", stage="packaging", retryable=False),
         ))
 
     @patch("audiobook_generator.core.conversion_service.package_m4b")

@@ -29,6 +29,7 @@ CONTRACTS = {
     "JobConfigSnapshot": "JobConfigSnapshot",
     "ChapterStatusInfo": "Detail.chapters",
     "LogEntry": "LogEntry",
+    "Diagnostic": "Diagnostic",
     "ArtifactInfo": "Artifact",
     "Error": "Problem",
     "HealthResponse": "Health",

@@ -13,7 +13,7 @@ from audiobook_generator.server.config import ServerConfig
 from audiobook_generator.server.models import TTS
 from audiobook_generator.server.security import redact_message
 
-from .test_jobs import Base, Fake
+from .helpers import Base, Fake
 
 URL = "/api/settings/credentials"
 KEYS = {"azure": "MS_TTS_KEY", "gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}

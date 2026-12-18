@@ -12,6 +12,7 @@ from openai import OpenAI, OpenAIError
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_io import merge_audio_segments
 from audiobook_generator.core.audio_tags import AudioTags
+from audiobook_generator.core.diagnostics import NoAudioError
 from audiobook_generator.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     CostEstimate,
@@ -215,9 +216,6 @@ class OpenAITTSProvider(BaseTTSProvider):
             logger.info(
                 f"Processing {chunk_id}, length={len(chunk)}"
             )
-            logger.debug(
-                f"Processing {chunk_id}, length={len(chunk)}, text=[{chunk}]"
-            )
 
             # NO retry for OpenAI TTS because SDK has built-in retry logic
             speech_kwargs = dict(
@@ -233,13 +231,8 @@ class OpenAITTSProvider(BaseTTSProvider):
                 raise InterruptedError("Conversion cancelled")
             response = self.client.audio.speech.create(**speech_kwargs)
 
-            # Log response details
-            logger.debug(f"Remote server response: status_code={response.response.status_code}, "
-                         f"size={len(response.content)} bytes, "
-                         f"content={response.content[:128]}...")
-
             if not response.content:
-                raise ValueError("Empty audio response")
+                raise NoAudioError("Empty audio response")
             audio_segments.append(io.BytesIO(response.content))
             chunk_ids.append(chunk_id)
 

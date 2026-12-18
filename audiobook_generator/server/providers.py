@@ -135,16 +135,11 @@ def field(
 
 
 def fields(config, name):
-    formats = list(BUILTINS[name].capabilities.output_formats)
+    formats = BUILTINS[name].output_format_choices
     default = "mp3"
     language = field("language", "en-US")
     if name in ("edge", "azure"):
         if name == "azure":
-            from audiobook_generator.tts_providers.azure_tts_provider import (
-                get_azure_supported_output_formats,
-            )
-
-            formats = get_azure_supported_output_formats()
             default = "audio-24khz-48kbitrate-mono-mp3"
         result = [
             field("language", "en-US", source="languages"),
@@ -624,15 +619,12 @@ def build_general_config(
         ):
             raise Problem(422, "invalid_model_options")
     elif name == "gemini":
+        from audiobook_generator.tts_providers.gemini_tts_provider import chunk_budget
+
         if (
             not re.fullmatch(r"[\w.-]+", options["model_name"], re.ASCII)
             or options["model_name"] in (".", "..")
-            or len(options.get("instructions", ""))
-            >= (
-                300
-                if options["language"].lower().startswith(("zh", "ja", "ko"))
-                else 1000
-            )
+            or chunk_budget(options["language"], options.get("instructions")) <= 0
         ):
             raise Problem(422, "invalid_model_options")
     else:

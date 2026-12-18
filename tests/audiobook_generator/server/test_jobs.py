@@ -1,42 +1,22 @@
 import io
 import json
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
-import wave
 import zipfile
 from pathlib import Path
+from threading import Event, Thread
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
-from ebooklib import epub
 from fastapi.testclient import TestClient
 
 from audiobook_generator.server import db, worker
 from audiobook_generator.server.app import create_app
-from audiobook_generator.server.config import ServerConfig
-from audiobook_generator.tts_providers.base_tts_provider import CostEstimate
 
-
-def synthetic():
-    book = epub.EpubBook()
-    book.set_identifier("fake")
-    book.set_title("测试 Book")
-    book.set_language("en")
-    book.add_author("Example")
-    chapters = []
-    for i in range(1, 4):
-        c = epub.EpubHtml(title=f"Chapter {i}", file_name=f"{i}.xhtml", lang="en")
-        c.content = f"<h1>Chapter {i}</h1><p>Read chapter {i} aloud.</p>"
-        book.add_item(c)
-        chapters.append(c)
-    book.toc = chapters
-    book.spine = chapters
-    book.add_item(epub.EpubNcx())
-    book.add_item(epub.EpubNav())
-    stream = io.BytesIO()
-    epub.write_epub(stream, book)
-    return stream.getvalue()
+from .helpers import Base
 
 
 def controlled_parser(config):
@@ -63,90 +43,6 @@ def controlled_parser(config):
 
             conversion_service.package_m4b = package
     return get_book_parser(config)
-
-
-class Fake:
-    def __init__(self, config):
-        self.config = config
-        self.root = Path(config.input_file).parents[2]
-
-    def get_break_string(self):
-        return ""
-
-    def get_output_file_extension(self):
-        return "wav"
-
-    def get_cost_estimate(self, count):
-        if (self.root / "paid").exists():
-            return CostEstimate("estimated", count * 0.01)
-        return CostEstimate("free")
-
-    def text_to_speech(self, text, path, tags):
-        with (self.root / "calls").open("a") as f:
-            print(tags.idx, file=f)
-        if (self.root / "crash").exists():
-            os._exit(1)
-        while (self.root / "hold").exists() and not self.config._cancel_event.is_set():
-            time.sleep(0.02)
-        if (self.root / f"fail{tags.idx}").exists():
-            raise ValueError("sk-CANARY /private/path")
-        with wave.open(path, "wb") as audio:
-            audio.setparams((1, 2, 16000, 0, "NONE", ""))
-            audio.writeframes(bytes([tags.idx, 0]) * 3200)
-
-    def close(self):
-        (self.root / "closed").touch()
-
-
-def setup_config(root, **kw):
-    return ServerConfig(
-        output_root=Path(root), provider_factory_path=__name__ + ":Fake", **kw
-    )
-
-
-class Base(unittest.TestCase):
-    def make_config(self):
-        return setup_config(self.temp.name)
-
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.config = self.make_config()
-        self.root = self.config.data_dir
-        self.app = create_app(self.config)
-        self.client = self.enterContext(
-            TestClient(self.app, base_url="http://127.0.0.1:7860")
-        )
-        self.client.headers.update(
-            {
-                "Origin": "http://127.0.0.1:7860",
-                "X-ETA-CSRF": self.client.get("/api/auth/status").json()["csrf_token"],
-            }
-        )
-
-    def upload(self):
-        response = self.client.post(
-            "/api/books", files={"file": ("../../bad.epub", synthetic())}
-        )
-        self.assertEqual(response.status_code, 201, response.text)
-        self.bid = response.json()["book_id"]
-        self.book = "/api/books/" + self.bid
-        return response.json()
-
-    def submit(self, body, key="one", url="/api/jobs", expected=202):
-        response = self.client.post(url, json=body, headers={"Idempotency-Key": key})
-        self.assertEqual(response.status_code, expected, response.text)
-        return response.json()
-
-    def wait(self, url, statuses=("succeeded",)):
-        for _ in range(400):
-            result = self.client.get(url).json()
-            if result["status"] in statuses:
-                return result
-            if result["status"] not in ("queued", "running", "cancelling"):
-                self.fail(result)
-            time.sleep(0.05)
-        self.fail(result)
 
 
 class InspectionBudgetTests(unittest.TestCase):
@@ -179,6 +75,85 @@ class InspectionBudgetTests(unittest.TestCase):
             EOFError,
         ]
         self.assertEqual(self.consume(), "stale_plan")
+
+    def test_slow_reader_cannot_abort_conversion_or_leak_error_text(self):
+        release, pipe, service = Event(), Mock(), Mock()
+        sent = []
+
+        def send(data):
+            release.wait(5)
+            sent.append(json.loads(data))
+
+        def convert(*args, on_event, **kwargs):
+            try:
+                for idx in range(1, 601):
+                    on_event(SimpleNamespace(event_type="chapter_failed", chapter_idx=idx,
+                                             error="sk-CANARY", diagnostic={"code": "sk-CANARY"}))
+                return SimpleNamespace(status="partial")
+            finally:
+                release.set()
+
+        service.convert.side_effect = convert
+        pipe.send_bytes.side_effect = send
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(worker, "isolate"),
+            patch.object(worker, "prepare", return_value=(service, Mock(), Mock())),
+        ):
+            worker.run_conversion_worker(
+                self.config, dict(job_id="job", job_dir=folder, run_id="run"), Event(), pipe
+            )
+            self.assertNotIn("CANARY", Path(folder, "job.log").read_text())
+        self.assertNotIn("CANARY", repr(sent))
+        self.assertEqual(sent[-1], ["job", 601, "final", "partial"])
+
+    def test_cancellation_does_not_wait_for_a_stalled_pipe(self):
+        cancel, sending, release, closed = Event(), Event(), Event(), Event()
+        pipe, service = Mock(), Mock()
+
+        def send(data):
+            sending.set()
+            release.wait(5)
+
+        pipe.send_bytes.side_effect = send
+        pipe.close.side_effect = closed.set
+        service.convert.return_value.status = "cancelled"
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(worker, "isolate"),
+            patch.object(worker, "prepare", return_value=(service, Mock(), Mock())),
+        ):
+            spec = dict(job_id="job", job_dir=folder, run_id="run")
+            thread = Thread(target=worker.run_conversion_worker, args=(self.config, spec, cancel, pipe))
+            thread.start()
+            try:
+                self.assertTrue(sending.wait(2))
+                cancel.set()
+                thread.join(1)
+                self.assertFalse(thread.is_alive())
+            finally:
+                release.set()
+                thread.join(2)
+                self.assertTrue(closed.wait(2))
+
+    def test_pre_diagnostics_database_remains_readable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "jobs.db"
+            conn = sqlite3.connect(path)
+            try:
+                conn.executescript(db.SCHEMA)
+                conn.execute("INSERT INTO jobs(job_id,status) VALUES('old','failed')")
+                conn.commit()
+            finally:
+                conn.close()
+            manager = db.Database(path)
+            try:
+                with manager.read() as conn:
+                    row = conn.execute("SELECT * FROM jobs WHERE job_id='old'").fetchone()
+                    self.assertEqual(row["status"], "failed")
+                    self.assertEqual(db.diagnostics(row), dict(items=[], truncated=False))
+            finally:
+                manager.close()
 
     @patch("audiobook_generator.server.job_manager.time")
     def test_final_needs_clean_exit_within_grace_and_deadline(self, clock):
@@ -266,6 +241,23 @@ class WorkerCleanupTests(unittest.TestCase):
 
 
 class ApiEnrichmentTests(Base):
+    def test_inspection_language_is_advisory(self):
+        from tests.quality.books import write_book
+
+        path = Path(self.temp.name, "sample.epub")
+        write_book(path, "zh")
+        upload = self.client.post("/api/books", files={"file": (path.name, path.read_bytes())})
+        url = "/api/books/" + upload.json()["book_id"]
+        for options, suggestion in (({}, "zh-CN"), ({"language": "zh-CN"}, None)):
+            settings = dict(tts=dict(id="edge", options=options))
+            info = self.client.post(url + "/inspect", json=settings).json()
+            self.assertEqual(info["book_language"], "zh")
+            self.assertEqual(info["language_source"], "metadata")
+            self.assertEqual(info["suggested_language"], suggestion)
+            quote = self.client.post(url + "/quote", json=dict(settings, inspection_id=info["inspection_id"]))
+            self.assertEqual(quote.json()["quote_fingerprint"], info["quote_fingerprint"])
+        self.assertFalse((self.root / "calls").exists())
+
     def test_recent_books(self):
         for bid, created in [("a", 2), ("b", 2), ("c", 1), ("missing", 3)]:
             folder = self.root / "books" / bid
@@ -362,7 +354,10 @@ class ApiEnrichmentTests(Base):
         self.upload()
         job = self.submit(dict(book_id=self.bid))
         url = job["detail_url"]
-        logs = self.wait(url)["logs"]
+        detail = self.wait(url)
+        self.assertFalse(detail["logs_truncated"])
+        self.assertEqual(detail["diagnostics"], [])
+        logs = detail["logs"]
         self.assertTrue(logs)
         self.assertEqual(self.client.get(url).json()["logs"], logs)
 
@@ -373,7 +368,9 @@ class ApiEnrichmentTests(Base):
                 )
 
         self.app.state.manager.db.write(append_logs)
-        preview = self.client.get(url).json()["logs"]
+        snapshot = self.client.get(url).json()
+        self.assertTrue(snapshot["logs_truncated"])
+        preview = snapshot["logs"]
         self.assertEqual(
             [e["message"] for e in preview], [f"测试 {i}" for i in range(1, 501)]
         )
@@ -397,6 +394,33 @@ class ApiEnrichmentTests(Base):
         self.assertEqual(self.client.get("/api/jobs/missing/logs").status_code, 404)
         self.assertEqual(self.client.delete(url).status_code, 204)
         self.assertEqual(self.client.get(url + "/logs?download=true").status_code, 410)
+
+    def test_diagnostics_are_bounded_and_survive_event_pruning(self):
+        self.upload()
+        job = self.submit(dict(book_id=self.bid))
+        self.wait(job["detail_url"])
+        manager = self.app.state.manager
+        jid = job["job_id"]
+        diagnostic = dict(stage="synthesis", code="timeout", retryable=True)
+        for idx in range(1, 53):
+            manager.progress(jid, "chapter_failed", idx, diagnostic)
+
+        def prune(conn):
+            for _ in range(4500):
+                db.append(conn, jid, "log", message="started")
+
+        manager.db.write(prune)
+        detail = self.client.get(job["detail_url"]).json()
+        self.assertTrue(detail["diagnostics_truncated"])
+        self.assertTrue(detail["logs_truncated"])
+        self.assertEqual(detail["diagnostics"], [
+            dict(diagnostic, chapter_idx=i) for i in range(3, 53)
+        ])
+        text = self.client.get(job["detail_url"] + "/logs?download=true").text
+        self.assertIn("logs truncated", text)
+        self.assertIn("diagnostics truncated", text)
+        self.assertIn("timeout", text)
+        self.assertIn("Chapter 52", text)
 
 
 class JobTests(Base):
@@ -590,9 +614,21 @@ class JobTests(Base):
         parent = self.submit(dict(book_id=self.bid, output={"output_m4b": True}))
         detail = self.wait(parent["detail_url"], ["partial"])
         self.assertNotIn("CANARY", str(detail))
+        expected = dict(code="synthesis_failed", stage="synthesis", retryable=False, chapter_idx=2)
+        self.assertEqual(detail["diagnostics"], [expected])
+        self.assertFalse(detail["diagnostics_truncated"])
+        self.assertEqual([e["diagnostic"] for e in detail["logs"] if e.get("diagnostic")], [expected])
+        sse = self.client.get(parent["events_url"]).text
+        download = self.client.get(parent["detail_url"] + "/logs").text
+        for text in (sse, download):
+            self.assertIn("synthesis_failed", text)
+            self.assertNotIn("CANARY", text)
+            self.assertNotIn("/private/path", text)
+            self.assertNotIn("Read chapter 2 aloud", text)
         (self.root / "fail2").unlink()
         retry = self.submit({}, url=parent["detail_url"] + "/retry")
         result = self.wait(retry["detail_url"])
+        self.assertEqual(result["diagnostics"], [])
         self.assertEqual(result["counts"], {"completed": 1, "skipped": 2})
         latest, original = self.client.get("/api/jobs").json()
         self.assertTrue(original["output_m4b"])
@@ -969,6 +1005,9 @@ class JobTests(Base):
         job = self.submit(dict(book_id=self.bid, output={"output_m4b": True}))
         failed = self.wait(job["detail_url"], ["failed"])
         self.assertFalse(failed["book_ready"])
+        self.assertEqual(failed["diagnostics"], [
+            dict(code="packaging_failed", stage="packaging", retryable=False, chapter_idx=None)
+        ])
         self.assertNotIn("CANARY", self.client.get(job["events_url"]).text)
         self.assertEqual((self.root / "packaging").read_text(), "1,2,3")
         (self.root / "packaging").unlink()

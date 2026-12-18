@@ -46,6 +46,7 @@ class TestOpenAiTtsProvider(unittest.TestCase):
 
     def test_plain_text_pauses_before_chunking(self):
         with (
+            self.assertLogs(openai_tts.logger, "DEBUG") as logs,
             patch.object(openai_tts, "OpenAI") as client,
             patch.object(openai_tts, "merge_audio_segments"),
             patch.object(openai_tts, "set_audio_tags"),
@@ -56,6 +57,8 @@ class TestOpenAiTtsProvider(unittest.TestCase):
             provider.text_to_speech("Heading\n\n“Done!”\n\nLast", "chapter.mp3",
                                     AudioTags("Chapter", "Author", "Book", 1))
             self.assertEqual(create.call_args.kwargs["input"], "Heading.\n\n“Done!”\n\nLast")
+            self.assertNotIn("Heading", str(logs.output))
+            self.assertNotIn("b'audio'", str(logs.output))
 
     def test_speech_request_only_includes_nonempty_instructions(self):
         for model, instructions in (

@@ -353,6 +353,7 @@ def main(config=None, log_file=None, cancel_event=None) -> int:
                             name=name, label=spec.display_name,
                             supports_list_voices=spec.list_voices is not None,
                             output_formats=spec.capabilities.output_formats,
+                            output_format_choices=spec.output_format_choices,
                         ))
                     data = dict(providers=providers)
                 else:

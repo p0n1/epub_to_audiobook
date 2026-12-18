@@ -9,7 +9,7 @@ import queue
 import signal
 import sys
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -17,6 +17,7 @@ from pathlib import Path
 from audiobook_generator.book_parsers.base_book_parser import get_book_parser
 from audiobook_generator.core import audio_tools
 from audiobook_generator.core.conversion_service import ConversionService
+from audiobook_generator.core.diagnostics import safe_diagnostic
 from audiobook_generator.core.job_manifest import fingerprint
 from audiobook_generator.tts_providers.registry import BUILTINS
 
@@ -26,6 +27,8 @@ from .providers import ProfileTransport, build_general_config
 from .storage import checked_file, preflight, safe_cover, validate_previous
 
 SPAWN = multiprocessing.get_context("spawn")
+MAX_CHAPTERS = 5000
+PROGRESS = ("started", "chapter_started", "chapter_skipped", "chapter_completed", "chapter_failed", "failed")
 
 
 def resolve(path, default):
@@ -165,7 +168,7 @@ def prepare(config, spec):
 
 
 def snapshot(job, inspection):
-    if not 1 <= len(job.expected) <= 5000 or inspection.total_chars > 24000000:
+    if not 1 <= len(job.expected) <= MAX_CHAPTERS or inspection.total_chars > 24000000:
         raise Problem(413, "book_too_large")
     skipped = job.skips
     billable = sum(c.char_count for c in inspection.chapters if c.idx not in skipped)
@@ -237,6 +240,9 @@ def inspect(config, spec):
     _, chapters, *_, job, inspection = service.plan(general, req.chapter_indices)
     result = dict(
         plan=snapshot(job, inspection),
+        book_language=inspection.book_language,
+        language_source=inspection.language_source,
+        suggested_language=inspection.suggested_language,
         chapters=[
             dict(
                 idx=c.idx,
@@ -307,46 +313,49 @@ def supervised_inspection(config, spec):
             stop_process(process)
 
 
-class JobLog(logging.Handler):
-    """Only structured events from our fixed logger can become public log lines."""
+class JobLog:
+    """Accept only core conversion events, never provider log records."""
 
     def __init__(self, jid, pipe, path):
-        super().__init__()
         self.jid = jid
         self.pipe = pipe
         self.file = RotatingFileHandler(
             path, maxBytes=1 << 20, backupCount=2, encoding="utf8"
         )
-        self.messages = queue.Queue(512)
+        # Even a stalled pipe can hold the whole admitted job: two events per
+        # chapter, plus started, a possible job failure, and the final outcome.
+        self.messages = queue.Queue(2 * MAX_CHAPTERS + 3)
         self.thread = threading.Thread(target=self.send, daemon=True)
         self.thread.start()
 
-    def emit(self, record):
-        if record.name == "eta.progress" and record.msg in (
-            "started",
-            "chapter_started",
-            "chapter_skipped",
-            "chapter_completed",
-            "chapter_failed",
-        ):
-            # Never forward arbitrary log arguments or exception text to IPC.
-            idx = getattr(record, "idx", None)
-            if idx is None or type(idx) is int:
-                self.messages.put_nowait((record.msg, idx))
+    def emit(self, event):
+        name, idx = event.event_type, event.chapter_idx
+        if name not in PROGRESS or (idx is not None and type(idx) is not int):
+            return
+        diagnostic = safe_diagnostic(event.diagnostic)
+        if name == "failed" and not diagnostic:
+            return  # Individual chapter failures were already reported.
+        self.messages.put_nowait((name, (idx, diagnostic)))
 
     def send(self):
+        with closing(self.pipe), closing(self.file):
+            self._send()
+
+    def _send(self):
         seq = 0
         while True:
             event, value = self.messages.get()
             seq += 1
             if event != "final":
+                idx, diagnostic = value
+                code = diagnostic["code"] if diagnostic else ""
                 self.file.emit(
                     logging.LogRecord(
                         "progress",
                         logging.INFO,
                         "",
                         0,
-                        f"{self.jid} {event} {value or ''}",
+                        f"{self.jid} {event} {idx or ''} {code}".rstrip(),
                         (),
                         None,
                     )
@@ -408,14 +417,7 @@ def managed_piper(config, general, spec, cancel):
 def run_conversion_worker(config, spec, cancel, pipe):
     isolate(config.conversion_timeout_seconds)
     log = JobLog(spec["job_id"], pipe, Path(spec["job_dir"]) / "job.log")
-    logger = logging.getLogger("eta.progress")
-    logger.handlers = [log]
-    logger.setLevel(logging.INFO)
-    logger.propagate = False
     outcome = "failed"
-
-    def event(e):
-        logger.info(e.event_type, extra={"idx": e.chapter_idx})
 
     def check(job, inspection):
         validate_previous(Path(spec["folder"]), spec["nonce"], spec["previous"])
@@ -428,7 +430,7 @@ def run_conversion_worker(config, spec, cancel, pipe):
             result = service.convert(
                 general,
                 chapter_indices=req.chapter_indices,
-                on_event=event,
+                on_event=log.emit,
                 cancel_event=cancel,
                 run_id=spec["run_id"],
                 on_plan=check,
@@ -442,7 +444,9 @@ def run_conversion_worker(config, spec, cancel, pipe):
     except Exception:
         outcome = "failed"
     finally:
-        log.messages.put(("final", outcome), timeout=5)
-        log.thread.join()
-        log.file.close()
-        pipe.close()
+        log.messages.put_nowait(("final", outcome))
+        while log.thread.is_alive():
+            log.thread.join(0.1)
+            if cancel.is_set():
+                # The parent reconciles the manifest even if IPC is stalled.
+                break

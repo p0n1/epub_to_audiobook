@@ -12,6 +12,7 @@ import edge_tts
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core import audio_io
 from audiobook_generator.core.audio_tags import AudioTags
+from audiobook_generator.core.diagnostics import NoAudioError, synthesis_diagnostic
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.tts_providers.microsoft import (
     DEFAULT_VOICES,
@@ -57,10 +58,6 @@ class CommWithPauses:
         self.parsed = self.parse_text()
 
     def parse_text(self):
-        logger.debug(
-            "Parsing the text, looking for break/pauses in text: "
-            f"<{self.full_text}>"
-        )
         parts = self.full_text.split(self.break_string)
 
         # Filter out empty parts and parts that don't contain meaningful text which may cause NoAudioReceived error in Edge TTS, then strip each meaningful part
@@ -69,7 +66,7 @@ class CommWithPauses:
             if self._is_meaningful_text(part):
                 meaningful_parts.append(part.strip())
         
-        logger.debug(f"split into <{len(meaningful_parts)}> meaningful parts: {meaningful_parts}")
+        logger.debug("Split into %s meaningful parts", len(meaningful_parts))
         return meaningful_parts
 
     def _is_meaningful_text(self, text: str) -> bool:
@@ -94,9 +91,7 @@ class CommWithPauses:
             char.isalnum() for char in stripped_text
         ):  # means every character in the text is not alphanumeric
             if len(stripped_text) >= 50:
-                logger.warning(
-                    f"Found a long text chunk without alphanumeric content: <{stripped_text}>, this might be a bug for specific text, please open an issue on https://github.com/p0n1/epub_to_audiobook/issues"
-                )
+                logger.warning("Skipping %s characters without alphanumeric content", len(stripped_text))
             return False
         return True
 
@@ -128,7 +123,7 @@ class CommWithPauses:
                 if chunk["type"] == "audio":
                     stream.write(chunk["data"])
             if not stream.tell():
-                raise RuntimeError("EdgeTTS received empty audio stream for text chunk")
+                raise NoAudioError("EdgeTTS received empty audio stream for text chunk")
         try:
             size = await audio_io.async_decode_audio_to_pcm_file(source, decoded, cancel_event=cancel_event)
         except (InterruptedError, FileNotFoundError, asyncio.CancelledError):
@@ -245,7 +240,7 @@ class EdgeTTSProvider(BaseTTSProvider):
                 if getattr(exc, "errno", None) == errno.ENOSPC or retry == MAX_RETRIES - 1:
                     raise
                 delay = min(60, 2**retry)
-                logger.warning("Failed %s (%s), retrying in %s seconds", chunk_id, exc, delay)
+                logger.warning("Failed %s (%s), retrying in %s seconds", chunk_id, synthesis_diagnostic(exc)["code"], delay)
                 if cancel_event is None:
                     sleep(delay)
                 elif cancel_event.wait(delay):

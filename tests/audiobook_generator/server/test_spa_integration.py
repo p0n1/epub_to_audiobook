@@ -11,13 +11,13 @@ from fastapi.testclient import TestClient
 from audiobook_generator.server.app import create_app
 from audiobook_generator.server.config import ServerConfig
 
-from . import test_jobs
+from . import helpers
 
 
 class UnbuiltSpaTests(unittest.TestCase):
     def test_diagnostic(self):
         with tempfile.TemporaryDirectory() as root:
-            config = test_jobs.setup_config(
+            config = helpers.setup_config(
                 Path(root) / "out", static_dir=Path(root) / "absent"
             )
             with TestClient(create_app(config), base_url="http://localhost") as client:
@@ -28,7 +28,7 @@ class UnbuiltSpaTests(unittest.TestCase):
                 self.assertFalse(client.get("/api/health").json()["ui_built"])
 
 
-class BuiltSpaTests(test_jobs.Base):
+class BuiltSpaTests(helpers.Base):
     def make_config(self):
         root = Path(self.temp.name)
         static = root / "static"
@@ -40,7 +40,7 @@ class BuiltSpaTests(test_jobs.Base):
             '<link rel="stylesheet" href="/assets/index-abcdef12.css">'
             '<script type="module" src="/assets/index-abcdef12.js"></script>'
         )
-        return test_jobs.setup_config(root / "out", static_dir=static)
+        return helpers.setup_config(root / "out", static_dir=static)
 
     def assert_policy(self, response):
         policy = response.headers["content-security-policy"]
@@ -56,7 +56,7 @@ class BuiltSpaTests(test_jobs.Base):
         self.assert_bundle(self.client, self.config.static_dir)
         static = ServerConfig.static_dir
         if os.getenv("ETA_REQUIRE_BUILT_SPA") == "1" or (static / "index.html").is_file():
-            config = test_jobs.setup_config(Path(self.temp.name) / "real")
+            config = helpers.setup_config(Path(self.temp.name) / "real")
             with TestClient(create_app(config), base_url="http://localhost") as client:
                 self.assert_bundle(client, config.static_dir)
 

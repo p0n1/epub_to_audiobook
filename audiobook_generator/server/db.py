@@ -63,6 +63,8 @@ class Database:
                     != 1
                 ):
                     raise RuntimeError("Unsupported schema")
+                if "diagnostics" not in {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}:
+                    conn.execute("ALTER TABLE jobs ADD COLUMN diagnostics TEXT")
                 # Older databases kept the unique name after completed deletions.
                 # A live job means removal is still pending recovery.
                 conn.execute(
@@ -146,8 +148,29 @@ def job_logs(conn, jid, limit=None):
     for seq, payload in rows:
         data = json.loads(payload)
         yield dict(
-            seq=seq, chapter_idx=data.get("chapter_idx"), message=data["message"]
+            seq=seq, chapter_idx=data.get("chapter_idx"), message=data["message"],
+            diagnostic=data.get("diagnostic"),
         )
+
+
+def logs_pruned(conn, jid):
+    row = conn.execute("SELECT min(seq) FROM job_events WHERE job_id=?", (jid,)).fetchone()
+    return (row[0] or 0) > 1
+
+
+def diagnostics(row):
+    return json.loads(row["diagnostics"]) if row["diagnostics"] else dict(items=[], truncated=False)
+
+
+def record_diagnostic(conn, jid, item):
+    # Retain failures independently of the rolling SSE replay window.
+    row = conn.execute("SELECT diagnostics FROM jobs WHERE job_id=?", (jid,)).fetchone()
+    history = diagnostics(row)
+    history["items"].append(item)
+    if len(history["items"]) > 50:
+        history["items"].pop(0)
+        history["truncated"] = True
+    conn.execute("UPDATE jobs SET diagnostics=? WHERE job_id=?", (json.dumps(history), jid))
 
 
 def append(conn, jid, event, **payload):

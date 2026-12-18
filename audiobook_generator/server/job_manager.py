@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from audiobook_generator.core.diagnostics import safe_diagnostic
 from audiobook_generator.core.job_manifest import (
     directory_lock,
     file_digest,
@@ -210,6 +211,9 @@ class JobManager:
                 book_id=bid,
                 **json.loads(source["metadata"]),
                 **quote_response(plan),
+                book_language=result["book_language"],
+                language_source=result["language_source"],
+                suggested_language=result["suggested_language"],
                 chapters=result["chapters"],
                 total_chapters=len(result["chapters"]),
             )
@@ -499,7 +503,7 @@ class JobManager:
                     if event == "final":
                         final = value
                     else:
-                        self.progress(jid, event, value)
+                        self.progress(jid, event, *value)
                 # The worker closes the pipe before interpreter shutdown completes.
                 wait = 0.2
                 if final is not None:
@@ -512,15 +516,24 @@ class JobManager:
             finally:
                 worker.stop_process(proc)
 
-    def progress(self, jid, event, idx):
+    def progress(self, jid, event, idx, diagnostic):
+        if event not in worker.PROGRESS or (idx is not None and type(idx) is not int):
+            raise ValueError("Invalid worker event")
+        detail = safe_diagnostic(diagnostic)
+
         def update(conn):
             if event.startswith("chapter_"):
                 conn.execute(
                     "UPDATE job_chapters SET status=? WHERE job_id=? AND idx=?",
                     (event[8:], jid, idx),
                 )
-            db.append(conn, jid, event, chapter_idx=idx)
-            db.append(conn, jid, "log", message=event, chapter_idx=idx)
+            if event != "failed":
+                db.append(conn, jid, event, chapter_idx=idx)
+            log = dict(message=event, chapter_idx=idx)
+            if detail:
+                log["diagnostic"] = dict(detail, chapter_idx=idx)
+                db.record_diagnostic(conn, jid, log["diagnostic"])
+            db.append(conn, jid, "log", **log)
 
         self.db.write(update)
         self.hub.notify(jid)
@@ -669,8 +682,19 @@ class JobManager:
 
     def log_text(self, jid):
         with self.db.read() as conn:
-            db.job(conn, jid)
-            return "".join(
+            history = db.diagnostics(db.job(conn, jid))
+            lines = []
+            if history["truncated"]:
+                lines.append("[diagnostics truncated]\n")
+            for item in history["items"]:
+                idx = item["chapter_idx"]
+                label = f"Chapter {idx}" if idx is not None else "Job"
+                lines.append(
+                    f"{label}: {item['stage']} {item['code']} retryable={item['retryable']}\n"
+                )
+            if db.logs_pruned(conn, jid):
+                lines.append("[logs truncated]\n")
+            lines.extend(
                 f"[{entry['seq']}] "
                 + (
                     f"Chapter {entry['chapter_idx']}: "
@@ -681,6 +705,7 @@ class JobManager:
                 + "\n"
                 for entry in db.job_logs(conn, jid)
             )
+            return "".join(lines)
 
     def detail(self, jid):
         with self.db.read() as conn:
@@ -695,6 +720,8 @@ class JobManager:
             status = row["status"]
             config = json.loads(row["config"])
             counts = Counter(c["status"] for c in chapters)
+            logs = list(db.job_logs(conn, jid, limit=501))
+            history = db.diagnostics(row)
             phase = status
             if status == "running":
                 if all(c["status"] in ("completed", "skipped") for c in chapters):
@@ -722,7 +749,10 @@ class JobManager:
                     worker_count=row["workers"],
                     chapter_indices=json.loads(row["selection"]),
                 ),
-                logs=list(db.job_logs(conn, jid, limit=500)),
+                logs=logs[-500:],
+                logs_truncated=len(logs) > 500 or db.logs_pruned(conn, jid),
+                diagnostics=history["items"],
+                diagnostics_truncated=history["truncated"],
                 quote=quote_response(json.loads(row["plan"])),
                 allowed_actions=["cancel"] if status in ACTIVE else ["retry", "delete"],
             )
@@ -861,7 +891,7 @@ class JobManager:
                         "UPDATE outputs SET canonical=NULL WHERE output_id=?", (oid,)
                     )
                 conn.execute(
-                    "UPDATE jobs SET deleted=1,config=NULL,plan=NULL WHERE job_id=?",
+                    "UPDATE jobs SET deleted=1,config=NULL,plan=NULL,diagnostics=NULL WHERE job_id=?",
                     (jid,),
                 )
                 conn.execute("DELETE FROM job_events WHERE job_id=?", (jid,))

@@ -8,7 +8,7 @@ import uvicorn
 
 from audiobook_generator.server.app import create_app
 from audiobook_generator.server.config import ServerConfig
-from tests.audiobook_generator.server.test_jobs import Fake, synthetic
+from tests.audiobook_generator.server.helpers import Fake, synthetic
 
 
 class PaidFake(Fake):

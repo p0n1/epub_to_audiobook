@@ -12,6 +12,7 @@ import requests
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_io import RAW_FORMATS, merge_audio_segments
 from audiobook_generator.core.audio_tags import AudioTags
+from audiobook_generator.core.diagnostics import NoAudioError, synthesis_diagnostic
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.tts_providers.microsoft import (
     DEFAULT_VOICES,
@@ -141,7 +142,8 @@ class AzureTTSProvider(BaseTTSProvider):
                 return access_token
             except requests.exceptions.RequestException as e:
                 logger.warning(
-                    f"Network error while getting access token (attempt {retry + 1}/{MAX_RETRIES}): {e}"
+                    "Azure token request failed (attempt %s/%s): %s",
+                    retry + 1, MAX_RETRIES, synthesis_diagnostic(e)["code"],
                 )
                 if not _is_retryable_request_error(e) or retry == MAX_RETRIES - 1:
                     raise
@@ -185,18 +187,13 @@ class AzureTTSProvider(BaseTTSProvider):
             logger.info(
                 f"Processing {chunk_id}, length={len(chunk)}"
             )
-            logger.debug(
-                f"Processing {chunk_id}, length={len(chunk)}, text=[{chunk}]"
-            )
             escaped_text = html.escape(chunk)
-            logger.debug(f"Escaped text: [{escaped_text}]")
             # replace MAGIC_BREAK_STRING with a break tag for section/paragraph break
             escaped_text = escaped_text.replace(
                 break_marker,
                 f" <break time='{self.config.break_duration}ms' /> ",
             )  # strip in case leading bank is missing
             ssml = self._build_ssml(escaped_text)
-            logger.debug(f"SSML: [{ssml}]")
 
             cached_token = self.access_token if not self.is_access_token_expired() else None
             for retry in range(MAX_RETRIES):
@@ -227,13 +224,14 @@ class AzureTTSProvider(BaseTTSProvider):
                         + str(len(response.content))
                     )
                     if not response.content:
-                        raise ValueError("Empty audio response")
+                        raise NoAudioError("Empty audio response")
                     audio_segments.append(io.BytesIO(response.content))
                     chunk_ids.append(chunk_id)
                     break
                 except requests.exceptions.RequestException as e:
                     logger.warning(
-                        f"Error while converting text to speech (attempt {retry + 1}): {e}"
+                        "Azure speech request failed (attempt %s/%s): %s",
+                        retry + 1, MAX_RETRIES, synthesis_diagnostic(e)["code"],
                     )
                     if (e.response is not None and e.response.status_code == 401
                             and cached_token is not None and token == cached_token):

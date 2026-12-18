@@ -15,7 +15,7 @@ import uvicorn
 
 from audiobook_generator.server.app import create_app
 
-from .test_jobs import setup_config, synthetic
+from .helpers import setup_config, synthetic
 
 
 class LiveTests(unittest.TestCase):

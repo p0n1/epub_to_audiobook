@@ -136,6 +136,9 @@ class TestHandleArgs(unittest.TestCase):
             self.assertFalse(data["ok"])
             self.assertTrue(data["errors"])
             self.assertIsNone(data["manifest"])
+            self.assertEqual(data["diagnostics"], [
+                dict(code="planning_failed", stage="planning", retryable=False, chapter_idx=None)
+            ])
 
     def test_failed_conversion_has_no_stale_manifest(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -170,7 +173,7 @@ class TestHandleArgs(unittest.TestCase):
             })
 
     def test_piper_child_stdout_isolated(self):
-        from tests.audiobook_generator.server.test_jobs import synthetic
+        from tests.audiobook_generator.server.helpers import synthetic
 
         with tempfile.TemporaryDirectory() as folder:
             book = Path(folder, "sample.epub")
@@ -220,6 +223,32 @@ raise SystemExit(main())
                 else:
                     self.assertEqual(data["tts"], "gemini")
                     self.assertIn("Kore", [v["id"] for v in data["voices"]])
+
+    @patch.dict(os.environ, clear=True)
+    def test_discovered_formats_can_be_previewed_offline(self):
+        from tests.quality.books import write_book
+
+        with patch("sys.argv", ["program", "--list_providers", "--json"]), patch("sys.stdout", io.StringIO()) as out:
+            self.assertEqual(main(), 0)
+            providers = {item["name"]: item for item in json.loads(out.getvalue())["providers"]}
+        self.assertEqual(set(providers), {"edge", "azure", "piper", "openai", "gemini"})
+        self.assertIn("mp3", providers["azure"]["output_formats"])
+        self.assertIn("audio-24khz-48kbitrate-mono-mp3", providers["azure"]["output_format_choices"])
+        with tempfile.TemporaryDirectory() as folder:
+            book = Path(folder, "book.epub")
+            write_book(book)
+            for name, spec in providers.items():
+                self.assertTrue(spec["output_format_choices"])
+                for value in spec["output_format_choices"]:
+                    args = ["program", str(book), "--tts", name, "--preview", "--json", "--output_format", value]
+                    with (
+                        self.subTest(name=name, value=value),
+                        patch("sys.argv", args),
+                        patch("sys.stdout", io.StringIO()) as stdout,
+                        patch("sys.stderr", io.StringIO()) as stderr,
+                    ):
+                        self.assertEqual(main(), 0, stderr.getvalue())
+                        self.assertEqual(json.loads(stdout.getvalue())["tts"], name)
 
     @patch("sys.argv", ["program", "--list_voices", "--json"])
     @patch("audiobook_generator.cli.get_provider_spec")
@@ -307,6 +336,7 @@ raise SystemExit(main())
                         self.assertEqual(data, dict(
                             schema_version=1, skipped_count=0, skipped_chapters=[], billable_count=1, billable_chars=6,
                             book_title="Book", book_author="Author", tts=tts, chapter_start=2, chapter_end=2,
+                            book_language=None, language_source=None, suggested_language=None,
                             total_chapters=2, selected_chapters=1, total_chars=6,
                             chapters=[dict(idx=2, title=title, char_count=6, action="synthesize")],
                         ))

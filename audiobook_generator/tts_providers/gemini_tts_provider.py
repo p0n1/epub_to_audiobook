@@ -22,6 +22,7 @@ from threading import Event
 import requests
 
 from audiobook_generator.core import audio_io
+from audiobook_generator.core.diagnostics import ProviderHTTPError
 from audiobook_generator.utils.pauses import punctuate_paragraphs
 from audiobook_generator.utils.utils import set_audio_tags, split_text
 
@@ -57,6 +58,11 @@ def get_gemini_supported_voices():
 
 def get_gemini_supported_output_formats():
     return list(BUILTINS["gemini"].capabilities.output_formats)
+
+
+def chunk_budget(language, instructions):
+    limit = 300 if (language or "").lower().startswith(("zh", "ja", "ko")) else 1000
+    return limit - len(instructions or "")
 
 
 class _Truncated(Exception):
@@ -189,8 +195,11 @@ class GeminiTTSProvider(BaseTTSProvider):
             raise ValueError("Invalid Gemini model name")
         if self.config.output_format not in get_gemini_supported_output_formats():
             raise ValueError("Unsupported Gemini output format")
+        self._budget = chunk_budget(self.config.language, self.config.instructions)
+        if self._budget <= 0:
+            raise ValueError("Gemini instructions exceed the chunk budget")
         if self.config.voice_name not in VOICES:
-            logger.warning("Unrecognized Gemini voice %s. Trying it as supplied.", self.config.voice_name)
+            logger.warning("Unrecognized Gemini voice. Trying it as supplied.")
         if not self.config.preview and not self._key:
             raise ValueError("Set GOOGLE_API_KEY or GEMINI_API_KEY for Gemini TTS")
 
@@ -255,7 +264,7 @@ class GeminiTTSProvider(BaseTTSProvider):
                             body.extend(block)
                         return json.loads(body)
                     if status not in (408, 429, 500, 502, 503, 504) or retry == MAX_RETRIES:
-                        raise ValueError(f"Gemini TTS failed with HTTP {status}")
+                        raise ProviderHTTPError(status)
                     header = response.headers.get("Retry-After")
             except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError):
                 audio_io.check_cancelled(self.cancel)
@@ -287,11 +296,7 @@ class GeminiTTSProvider(BaseTTSProvider):
     def text_to_speech(self, text, output_file, audio_tags):
         audio_io.check_cancelled(self.cancel)
         language = self.config.language or "en-US"
-        limit = 300 if language.lower()[:2] in ("zh", "ja", "ko") else 1000
-        budget = limit - len(self.config.instructions or "")
-        if budget <= 0:
-            raise ValueError("Gemini instructions exceed the chunk budget")
-        chunks = split_text(punctuate_paragraphs(text, language), budget, language)
+        chunks = split_text(punctuate_paragraphs(text, language), self._budget, language)
         if not chunks:
             raise ValueError("Empty Gemini input")
         with tempfile.TemporaryDirectory() as directory:
