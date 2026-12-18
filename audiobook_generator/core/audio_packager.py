@@ -80,6 +80,27 @@ def _prepare_cover(cover_path, directory, cancel_event):
         return None
 
 
+def _check_m4b_size(path: Path) -> None:
+    # Our seekable FFmpeg output has explicit top-level box sizes. Decoding
+    # alone can miss a truncated mdat when EOF falls between AAC packets.
+    end = path.stat().st_size
+    has_media = False
+    with path.open("rb") as stream:
+        while (offset := stream.tell()) < end:
+            header = stream.read(8)
+            size = int.from_bytes(header[:4], "big")
+            header_size = 16 if size == 1 else 8
+            if size == 1:
+                size = int.from_bytes(stream.read(8), "big")
+            if size < header_size or offset + size > end:
+                raise ValueError("Invalid or truncated M4B box")
+            if header[4:] == b"mdat" and size > header_size:
+                has_media = True
+            stream.seek(offset + size)
+    if not has_media:
+        raise ValueError("M4B has no media data")
+
+
 def package_m4b(
     chapters: Sequence[tuple[int, str, str]],
     output_path: str,
@@ -97,6 +118,8 @@ def package_m4b(
         bitrate = normalize_m4b_bitrate(bitrate)
         with audio_io.stage_atomic_output(output_path) as staged:
             _encode_book(chapters, staged, book_title, book_author, cover_path, cancel_event, bitrate)
+            audio_io.validate_playable_audio(staged, cancel_event)
+            _check_m4b_size(staged)
             audio_io.check_cancelled(cancel_event)
     except InterruptedError:
         if cancel_event is not None and cancel_event.is_set():

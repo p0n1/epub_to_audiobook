@@ -16,6 +16,7 @@ from mutagen.mp4 import MP4, MP4Cover
 from audiobook_generator import cli
 from audiobook_generator.core import audio_io
 from audiobook_generator.core.audio_packager import (
+    _check_m4b_size,
     build_concat_list,
     build_ffmetadata,
     escape_ffmetadata,
@@ -96,6 +97,19 @@ class TestAudioPackager(unittest.TestCase):
     def test_package_requires_chapters(self):
         with self.assertRaises(ValueError):
             package_m4b([], "book.m4b", "Book", "Author")
+
+    def test_m4b_box_sizes_allow_extended_length_and_reject_invalid_bounds(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "book.m4b"
+            prefix = (8).to_bytes(4, "big") + b"free"
+            extended = (1).to_bytes(4, "big") + b"mdat"
+            media = extended + (20).to_bytes(8, "big") + b"data"
+            path.write_bytes(prefix + media)
+            _check_m4b_size(path)
+            for data in (prefix, bytes(4) + b"mdat", extended + (8).to_bytes(8, "big"), media[:-1], media + b"x"):
+                with self.subTest(data=data), self.assertRaises(ValueError):
+                    path.write_bytes(data)
+                    _check_m4b_size(path)
 
     def test_package_requires_chapter_files(self):
         with TemporaryDirectory() as directory:
@@ -292,7 +306,7 @@ class TestAudioPackagerRoundTrip(unittest.TestCase):
         chapters = [(i, f"Part {i}", str(source)) for i in range(25)]
         with patch.object(audio_io, "run_ffmpeg", wraps=audio_io.run_ffmpeg) as run:
             package_m4b(chapters, self.output, "Book", "Author", bitrate="112k")
-        command = run.call_args.args[0]
+        command, = (call.args[0] for call in run.call_args_list if "-b:a" in call.args[0])
         self.assertEqual(command[command.index("-b:a") + 1], "112k")
         probe = subprocess.run(["ffprobe", "-v", "error", "-show_chapters", "-show_streams",
                                 "-of", "json", str(self.output)], capture_output=True, check=True)
@@ -348,6 +362,42 @@ class TestAudioPackagerRoundTrip(unittest.TestCase):
                         self.assertRaises(subprocess.CalledProcessError):
                     package_m4b(self.chapters, self.output, "Book", "Author", cover)
                 self.assertEqual(self.output.read_bytes(), b"previous")
+
+    def test_invalid_encoder_output_preserves_existing_audiobook(self):
+        source = self.directory / "silence.wav"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        "anullsrc=r=16000:cl=mono:d=10", str(source)], check=True)
+        chapters = [(1, "First", str(source))]
+        package_m4b(chapters, self.output, "Existing Book", "Author")
+        previous = self.output.read_bytes()
+        previous_paths = set(self.directory.iterdir())
+
+        # Losing whole AAC packets can look like clean EOF to FFmpeg.
+        for data in (b"", b"broken audio", previous[:-128]):
+            def encode(chapters, staged, *args, data=data):
+                staged.write_bytes(data)
+
+            with self.subTest(size=len(data)), patch("audiobook_generator.core.audio_packager._encode_book", encode):
+                with self.assertRaises(ValueError):
+                    package_m4b(chapters, self.output, "Replacement Book", "Author")
+                self.assertEqual(self.output.read_bytes(), previous)
+                self.assertEqual(set(self.directory.iterdir()), previous_paths)
+
+    def test_cancellation_during_validation_preserves_existing_audiobook(self):
+        cancel = Event()
+        self.output.write_bytes(b"existing audiobook")
+        previous_paths = set(self.directory.iterdir())
+
+        def cancel_validation(staged, cancel_event):
+            self.assertIs(cancel_event, cancel)
+            cancel_event.set()
+
+        with patch.object(audio_io, "validate_playable_audio", side_effect=cancel_validation):
+            result = package_m4b(self.chapters, self.output, "Book", "Author", cancel_event=cancel)
+
+        self.assertIsNone(result)
+        self.assertEqual(self.output.read_bytes(), b"existing audiobook")
+        self.assertEqual(set(self.directory.iterdir()), previous_paths)
 
     def test_ffmpeg_failure_preserves_existing_audiobook(self):
         result = package_m4b(self.chapters, str(self.output), "Existing Book", "Author")
