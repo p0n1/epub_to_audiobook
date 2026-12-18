@@ -1,6 +1,8 @@
 import io
 import json
+import logging
 import os
+import queue
 import sqlite3
 import tempfile
 import time
@@ -135,6 +137,83 @@ class InspectionBudgetTests(unittest.TestCase):
                 release.set()
                 thread.join(2)
                 self.assertTrue(closed.wait(2))
+
+    def test_synthesis_details_leave_room_for_all_control_messages(self):
+        from audiobook_generator.core.conversion_service import ConversionEvent
+        from audiobook_generator.core.diagnostics import diagnostic
+
+        release, pipe, service = Event(), Mock(), Mock()
+        sent = []
+        logger = logging.getLogger("audiobook_generator.synthesis")
+        previous = (logger.level, logger.propagate, list(logger.handlers))
+
+        def send(data):
+            release.wait(5)
+            sent.append(data)
+
+        def convert(*args, on_event, **kwargs):
+            try:
+                on_event(ConversionEvent("started"))
+                extra = {"chapter_idx": 1, "synthesis_event": True}
+                logger.info("Oversized %s", "🌸" * 4096, extra=extra)
+                for i in range(3000):
+                    logger.debug("Chunk %d", i, extra=extra)
+                for idx in range(1, worker.MAX_CHAPTERS + 1):
+                    on_event(ConversionEvent("chapter_started", idx))
+                    on_event(ConversionEvent("chapter_completed", idx))
+                on_event(ConversionEvent("failed", diagnostic=diagnostic("packaging_failed")))
+                return SimpleNamespace(status="failed")
+            finally:
+                release.set()
+
+        service.convert.side_effect = convert
+        pipe.send_bytes.side_effect = send
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(worker, "MAX_CHAPTERS", 4),
+            patch.object(worker, "isolate"),
+            patch.object(worker, "prepare", return_value=(service, Mock(), Mock())),
+        ):
+            worker.run_conversion_worker(
+                self.config, dict(job_id="job", job_dir=folder, run_id="run"), Event(), pipe
+            )
+        self.assertEqual((logger.level, logger.propagate, logger.handlers), previous)
+        self.assertLessEqual(max(map(len, sent)), 4096)
+        messages = [json.loads(data) for data in sent]
+        self.assertIn("truncated", str(messages))
+        self.assertLess(len(messages), 3000)
+        self.assertEqual([m[2] for m in messages if m[2] != "log"],
+                         ["started"] + ["chapter_started", "chapter_completed"] * 4 + ["failed", "final"])
+        self.assertEqual(messages[-1][3], "failed")
+
+    def test_synthesis_details_resume_after_backpressure(self):
+        from audiobook_generator.core.synthesis_log import progress
+
+        messages = queue.Queue()
+        with worker.SynthesisLog(messages):
+            for _ in range(worker.LOG_BACKLOG * 3):
+                progress.debug("Chunk")
+            self.assertEqual(messages.qsize(), worker.LOG_BACKLOG + 1)
+            while not messages.empty():
+                messages.get_nowait()
+            progress.warning("Edge retry=1/9 wait=1s code=no_audio")
+        self.assertEqual(messages.get_nowait(), ("log", (None, "warning", "Edge retry=1/9 wait=1s code=no_audio")))
+
+    @patch("audiobook_generator.server.job_manager.time")
+    def test_detail_cannot_extend_parsing_deadline(self, clock):
+        clock.monotonic.return_value = 0
+
+        def poll(timeout):
+            clock.monotonic.return_value += 61
+            return True
+
+        self.reader.poll.side_effect = poll
+        self.reader.recv_bytes.side_effect = [
+            b'["job", 1, "log", [null, "debug", "Planning"]]',
+            b'["job", 2, "final", "succeeded"]',
+            EOFError,
+        ]
+        self.assertIsNone(self.consume())
 
     def test_pre_diagnostics_database_remains_readable(self):
         with tempfile.TemporaryDirectory() as folder:

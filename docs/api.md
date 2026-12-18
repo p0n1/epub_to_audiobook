@@ -122,6 +122,14 @@ before treating either list as complete. A log entry or SSE `log` event may
 carry a `diagnostic` object. Download `GET /api/jobs/{job_id}/logs` for
 the retained history. The download marks any pruned history explicitly.
 
+Synthesis details in both job history and SSE `log` events can include
+`level` (`debug`, `info`, `warning` or `error`). It may be null or absent
+for lifecycle events and older jobs. Treat `message` as display text.
+Use the structured diagnostics and job status to make recovery decisions.
+A warning about a retry can appear in a successful job. If the worker
+cannot keep up with the log volume, it marks gaps in synthesis details
+and continues reporting chapter status and failures.
+
 - Poll `GET /api/jobs/{job_id}` while `status` is `queued`, `running` or
   `cancelling`. Terminal states are `succeeded`, `partial`, `failed`,
   `cancelled` and `interrupted`.

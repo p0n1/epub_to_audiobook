@@ -6,6 +6,7 @@ import logging
 import multiprocessing
 import os
 import queue
+import re
 import signal
 import sys
 import threading
@@ -20,7 +21,9 @@ from audiobook_generator.core import audio_tools
 from audiobook_generator.core.conversion_service import ConversionService
 from audiobook_generator.core.diagnostics import safe_diagnostic
 from audiobook_generator.core.job_manifest import fingerprint
+from audiobook_generator.core.synthesis_log import progress
 from audiobook_generator.tts_providers.registry import BUILTINS
+from audiobook_generator.utils.logging_utils import redact_credentials
 
 from . import credentials, terminal
 from .models import CreateJobRequest, Problem
@@ -29,6 +32,8 @@ from .storage import checked_file, preflight, safe_cover, validate_previous
 
 SPAWN = multiprocessing.get_context("spawn")
 MAX_CHAPTERS = 5000
+LOG_BACKLOG = 256
+LOG_LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING, "error": logging.ERROR}
 PROGRESS = ("started", "chapter_started", "chapter_skipped", "chapter_completed", "chapter_failed", "failed")
 
 
@@ -314,8 +319,73 @@ def supervised_inspection(config, spec):
             stop_process(process)
 
 
+def safe_log(value):
+    """Validate bounded, single-line synthesis details on both sides of IPC."""
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        return None
+    idx, level, message = value
+    if idx is not None and (type(idx) is not int or not 1 <= idx <= MAX_CHAPTERS):
+        return None
+    if not isinstance(level, str) or level not in LOG_LEVELS or not isinstance(message, str):
+        return None
+    text = redact_credentials(message)
+    # The fixed templates use slashes only in counts such as chunk=1/3.
+    if not text or not text.isprintable() or re.search(r"\\|(?<!\d)/|/(?!\d)", text):
+        return None
+    # JSON may escape a Unicode character as two six-byte surrogates.
+    return idx, level, text if len(text) <= 300 else text[:280] + " [truncated]"
+
+
+class SynthesisLog(logging.Handler):
+    """Capture only explicitly marked business records during conversion."""
+
+    def __init__(self, messages):
+        super().__init__(logging.DEBUG)
+        self.messages = messages
+        self.logger = progress.logger
+        self.dropping = False
+
+    def __enter__(self):
+        self.previous = self.logger.level, self.logger.propagate
+        self.logger.propagate = False
+        self.logger.setLevel(logging.DEBUG)
+        self.logger.addHandler(self)
+
+    def __exit__(self, *args):
+        self.logger.removeHandler(self)
+        level, self.logger.propagate = self.previous
+        self.logger.setLevel(level)
+        self.close()
+
+    def emit(self, record):
+        if (
+            record.name != self.logger.name
+            or getattr(record, "synthesis_event", None) is not True
+            or record.exc_info or record.stack_info
+            or not isinstance(record.msg, str)
+            or not isinstance(record.args, tuple)
+            or any(type(arg) not in (str, int, float) for arg in record.args)
+        ):
+            return
+        # Handler.handle serializes emit across chapters. Leave the whole control
+        # budget intact, and resume details after a slow reader catches up.
+        pending = self.messages.qsize()
+        if self.dropping and pending > LOG_BACKLOG // 2:
+            return
+        self.dropping = pending >= LOG_BACKLOG
+        if self.dropping:
+            self.messages.put_nowait(("log", (None, "warning", "[synthesis logs truncated]")))
+            return
+        try:
+            value = safe_log((getattr(record, "chapter_idx", None), record.levelname.lower(), record.getMessage()))
+        except Exception:
+            return  # Formatting a broken log record must not fail a chapter.
+        if value:
+            self.messages.put_nowait(("log", value))
+
+
 class JobLog:
-    """Accept only core conversion events, never provider log records."""
+    """Serialize core events and bounded synthesis details on the same pipe."""
 
     def __init__(self, jid, pipe, path):
         self.jid = jid
@@ -327,7 +397,7 @@ class JobLog:
         )
         # Even a stalled pipe can hold the whole admitted job: two events per
         # chapter, plus started, a possible job failure, and the final outcome.
-        self.messages = queue.Queue(2 * MAX_CHAPTERS + 3)
+        self.messages = queue.Queue(2 * MAX_CHAPTERS + 3 + LOG_BACKLOG + 1)
         self.thread = threading.Thread(target=self.send, daemon=True)
         self.thread.start()
 
@@ -358,17 +428,17 @@ class JobLog:
             event, value = self.messages.get()
             seq += 1
             if event != "final":
-                idx, diagnostic, _ = value
-                code = diagnostic["code"] if diagnostic else ""
+                if event == "log":
+                    idx, level, message = value
+                    label = f"chapter={idx} " if idx is not None else ""
+                    line = f"{self.jid} [{level.upper()}] {label}{message}"
+                else:
+                    idx, diagnostic, _ = value
+                    code = diagnostic["code"] if diagnostic else ""
+                    line = f"{self.jid} {event} {idx or ''} {code}".rstrip()
                 self.file.emit(
                     logging.LogRecord(
-                        "progress",
-                        logging.INFO,
-                        "",
-                        0,
-                        f"{self.jid} {event} {idx or ''} {code}".rstrip(),
-                        (),
-                        None,
+                        "progress", logging.INFO, "", 0, line, (), None,
                     )
                 )
             self.pipe.send_bytes(json.dumps([self.jid, seq, event, value]).encode())
@@ -443,7 +513,7 @@ def run_conversion_worker(config, spec, cancel, pipe):
 
     try:
         service, general, req = prepare(config, spec)
-        with managed_piper(config, general, spec, cancel):
+        with managed_piper(config, general, spec, cancel), SynthesisLog(log.messages):
             result = service.convert(
                 general,
                 chapter_indices=req.chapter_indices,

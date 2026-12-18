@@ -8,6 +8,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
+from audiobook_generator.core.synthesis_log import progress, with_chapter
 from audiobook_generator.server import credentials, providers
 from audiobook_generator.server.config import ServerConfig
 from audiobook_generator.server.models import TTS
@@ -31,10 +32,24 @@ class CredentialProvider(Fake):
             raise AssertionError("Unrelated OpenAI key in Gemini worker")
         (self.root / "planned").touch()
 
+    @with_chapter
     def text_to_speech(self, text, path, tags):
         key = os.environ["GEMINI_API_KEY"]
         logging.getLogger("eta.progress").error("provider failed %s", key)
         logging.getLogger("eta.progress").info("chapter_failed", extra={"idx": key})
+        progress.debug("Gemini split chunks=3 max_chars=1000")
+        progress.info("Gemini chunk=1/3 chars=120 sk-SK")
+        progress.warning("Gemini retry=1/6 wait=1s detail=%s", key)
+        progress.error("Gemini code=no_audio")
+        progress.logger.info("untrusted-CANARY %s", text)
+        progress.logger.getChild("other").error("child-CANARY", extra={"synthesis_event": True})
+        progress.info("destination /private/path-CANARY")
+        progress.info("endpoint https://private-CANARY.invalid")
+        try:
+            raise ValueError("exception-CANARY")
+        except ValueError as exc:
+            progress.exception("stack-CANARY")
+            progress.error("exception=%s", exc)
         if key == SECRETS["gemini"] and key not in redact_message(f"error {key}"):
             (self.root / "converted").touch()
         raise RuntimeError(key)
@@ -358,15 +373,36 @@ class CredentialsTests(Base):
         self.check(self.put("gemini"))
         self.check(self.put("openai"))
         self.upload()
-        job = self.submit(dict(book_id=self.bid, tts={"id": "gemini"}))
+        with self.assertLogs("eta.webui", "DEBUG") as output:
+            job = self.submit(dict(book_id=self.bid, tts={"id": "gemini"}))
+            detail = self.wait(job["detail_url"], ("failed", "partial"))
         self.assertTrue((self.root / "planned").exists())
-        detail = self.wait(job["detail_url"], ("failed", "partial"))
         self.assertTrue((self.root / "converted").exists())
         self.assertNotIn("GEMINI_API_KEY", os.environ)
         self.assertNotIn("CANARY", json.dumps(detail))
         logs = self.client.get(job["detail_url"] + "/logs")
         self.assertEqual(logs.status_code, 200)
         self.assertNotIn("CANARY", logs.text)
+        expected = {
+            "debug": "Gemini split chunks=3 max_chars=1000",
+            "info": "Gemini chunk=1/3 chars=120 sk-SK",
+            "warning": "Gemini retry=1/6 wait=1s",
+            "error": "Gemini code=no_audio",
+        }
+        events = self.client.get(job["events_url"]).text
+        job_log = (self.root / "jobs" / job["job_id"] / "job.log").read_text()
+        for level, msg in expected.items():
+            self.assertTrue(any(
+                line.get("level") == level and line["chapter_idx"] == 1 and msg in line["message"]
+                for line in detail["logs"]
+            ), msg)
+            self.assertIn(f"[{level.upper()}]", logs.text)
+            self.assertIn(f'"level": "{level}"', events)
+            self.assertIn(f"{level.upper()}:eta.webui:{job['job_id'][:10]} chapter=1 {msg}", str(output.output))
+            for text in (logs.text, job_log, events, str(output.output)):
+                self.assertIn(msg, text)
+                self.assertNotIn("CANARY", text)
+                self.assertNotIn("Read chapter", text)
         with self.app.state.manager.db.read() as conn:
             for query in ("SELECT config FROM jobs", "SELECT * FROM job_events"):
                 rows = [tuple(row) for row in conn.execute(query)]

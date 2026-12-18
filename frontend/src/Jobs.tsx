@@ -289,33 +289,41 @@ function Logs({ job }: { job: Detail }) {
   const locale = useI18n();
   const { t, term } = locale;
   const [follow, set] = useState(true);
+  const [debug, showDebug] = useState(false);
   const [query, search] = useState("");
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (follow && box.current) box.current.scrollTop = box.current.scrollHeight;
-  }, [job.logs, follow, query]);
+  }, [job.logs, follow, query, debug]);
+  const needle = query.trim().toLowerCase();
   const lines = job.logs
+    .filter((e) => debug || e.level !== "debug")
     .map((e) => ({
       seq: e.seq,
       code: e.message,
+      level: e.level,
       text:
         "#" +
         e.seq +
         " · " +
+        (e.level ? e.level.toUpperCase() + " · " : "") +
         (e.chapter_idx ? t("Chapter ", "章节 ") + e.chapter_idx + " · " : "") +
-        ((e.diagnostic && diagnosticLog(e.diagnostic, job.error_code, locale)) ||
-          term("log_" + e.message, e.message)),
+        (e.level
+          ? e.message
+          : (e.diagnostic && diagnosticLog(e.diagnostic, job.error_code, locale)) ||
+            term("log_" + e.message, e.message)),
     }))
-    .filter((line) =>
-      (line.text + " " + line.code)
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
-    );
+    .filter((line) => (line.text + " " + line.code).toLowerCase().includes(needle));
   return (
     <section className="panel stack">
       <div className="row justify-between">
         <h2>{t("Logs", "日志")}</h2>
         <div className="row">
+          <Check
+            value={debug}
+            onChange={showDebug}
+            label={t("Show debug logs", "显示调试日志")}
+          />
           <Check
             value={follow}
             onChange={set}
@@ -325,7 +333,14 @@ function Logs({ job }: { job: Detail }) {
             value={lines.map((line) => line.text).join("\n")}
             label={t("Copy logs", "复制日志")}
           />
-          <a download href={api.logs(job.job_id)}>
+          <a
+            download
+            href={api.logs(job.job_id)}
+            title={t(
+              "Download all retained logs, including debug entries",
+              "下载所有仍保留的日志，包括调试日志",
+            )}
+          >
             {t("Download .log", "下载 .log")}
           </a>
         </div>
@@ -347,10 +362,25 @@ function Logs({ job }: { job: Detail }) {
       />
       <div className="scroll font-mono" role="log" ref={box}>
         {lines.length
-          ? lines.map((line) => <p key={line.seq}>{line.text}</p>)
-          : query
+          ? lines.map((line) => (
+              <p
+                key={line.seq}
+                className={
+                  line.level === "warning"
+                    ? "text-[var(--amber)]"
+                    : line.level === "error"
+                      ? "text-[var(--rose)]"
+                      : undefined
+                }
+              >
+                {line.text}
+              </p>
+            ))
+          : needle
             ? t("No matching entries.", "没有匹配的日志。")
-            : t("No messages yet.", "暂无日志。")}
+            : job.logs.length
+              ? t("Debug logs are hidden.", "调试日志已隐藏。")
+              : t("No messages yet.", "暂无日志。")}
       </div>
     </section>
   );

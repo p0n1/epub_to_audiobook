@@ -204,6 +204,7 @@ export interface Diagnostic {
 export interface LogEntry {
   seq: number;
   chapter_idx: number | null;
+  level?: "debug" | "info" | "warning" | "error" | null;
   message: string;
   diagnostic?: Diagnostic | null;
 }

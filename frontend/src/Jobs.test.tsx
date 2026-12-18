@@ -14,6 +14,51 @@ import { auth, click, json, setupAppTest } from "./appTestHelpers";
 
 beforeEach(setupAppTest);
 
+it("filters and copies visible levels without refetching or carrying filters to a retry", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.detail).mockResolvedValueOnce({
+    ...job,
+    child_job_ids: ["b"],
+    logs: [
+      ...job.logs,
+      { seq: 4, chapter_idx: 1, level: "debug", message: "Edge split chunks=2" },
+      { seq: 5, chapter_idx: 1, level: "info", message: "Edge chunk=1/2 chars=100" },
+      { seq: 6, chapter_idx: 1, level: "warning", message: "Edge retry=1/5 code=no_audio" },
+      { seq: 7, chapter_idx: null, level: "error", message: "No audio" },
+    ],
+  }).mockResolvedValueOnce({ ...job, job_id: "b" });
+  const copy = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: copy },
+    configurable: true,
+  });
+  render(<App />);
+  const log = await screen.findByRole("log");
+  const toggle = screen.getByLabelText("Show debug logs");
+  const search = screen.getByLabelText("Search logs");
+  expect(toggle).not.toBeChecked();
+  expect(log).not.toHaveTextContent("Edge split");
+  expect(log).toHaveTextContent("Preparing audio");
+  expect(log).toHaveTextContent("INFO · Chapter 1 · Edge chunk=1/2 chars=100");
+  expect(log).toHaveTextContent("ERROR · No audio");
+  fireEvent.click(toggle);
+  expect(log).toHaveTextContent("DEBUG · Chapter 1 · Edge split chunks=2");
+  for (const value of ["warning", "NO_AUDIO", "retry=1"]) {
+    fireEvent.change(search, { target: { value } });
+    expect(log.children).toHaveLength(1);
+    expect(log).toHaveTextContent("WARNING · Chapter 1 · Edge retry=1/5 code=no_audio");
+  }
+  await click("Copy logs");
+  expect(copy).toHaveBeenCalledWith(log.textContent);
+  expect(screen.getByText("Download .log")).toHaveAttribute("href", "/api/jobs/a/logs?download=true");
+  expect(api.detail).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("link", { name: "Retry job b" }));
+  expect(await screen.findByRole("log")).toHaveTextContent("Preparing audio");
+  expect(screen.getByLabelText("Search logs")).toHaveValue("");
+  expect(screen.getByLabelText("Show debug logs")).not.toBeChecked();
+});
+
 it.each([
   ["audio_tools_unavailable", "Check the FFmpeg installation"],
   ["stale_plan", "Inspect the book again"],
@@ -92,6 +137,7 @@ it("localizes diagnostics without guessing language or exposing unknown fields",
   expect(report).toHaveTextContent("M4B");
   expect(report).not.toHaveTextContent("语言");
   expect(document.body).not.toHaveTextContent("sk-CANARY");
+  expect(screen.getByLabelText("显示调试日志")).not.toBeChecked();
 });
 
 it("falls back to the job error when older jobs have no diagnostics", async () => {
@@ -250,6 +296,16 @@ it("bounds live logs, renders messages as text and disconnects on route changes"
   });
   expect(log).toHaveTextContent("The provider returned no audio");
   expect(screen.getByRole("alert")).toHaveTextContent("Speech synthesis · Chapter 2");
+  act(() => {
+    stream.dispatchEvent(new MessageEvent("log", {
+      data: JSON.stringify({
+        job_id: "a", seq: 506, message: "FFmpeg encode", chapter_idx: 3, level: "debug",
+      }),
+    }));
+  });
+  expect(log).not.toHaveTextContent("FFmpeg encode");
+  fireEvent.click(screen.getByLabelText("Show debug logs"));
+  expect(log.lastChild).toHaveTextContent("DEBUG · Chapter 3 · FFmpeg encode");
   expect(screen.queryByText(/Retry keeps the same settings/)).toBeNull();
   fireEvent.click(screen.getByText("← All jobs"));
   expect(stream.close).toHaveBeenCalledOnce();

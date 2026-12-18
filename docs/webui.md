@@ -40,6 +40,24 @@ Use `--log-level warning` for quieter output. The default is `info`.
 HTTP access logging stays off even at `debug`. The log level only affects
 the terminal. It does not change the job history in the browser.
 
+## Inspect a job's logs
+
+Open **Jobs**, choose a conversion and scroll to **Logs**. Look for
+warnings before the final status. A job can succeed after a retry.
+For example, this warning means Edge received no audio for the first of
+four chunks and scheduled its first retry after one second.
+
+```text
+WARNING · Chapter 1 · Edge chunk=1/4 retry=1/5 wait=1s code=no_audio
+```
+
+Select **Show debug logs** to see details such as chunk sizes and FFmpeg
+encoding settings. You can do this after conversion, even if the terminal
+used the default log level. Search for a chapter, level or code such as
+`no_audio`. **Copy logs** copies the visible results. **Download .log**
+includes all retained entries, including debug messages. Review the file
+before sharing it. Older jobs only contain the details recorded at the time.
+
 If a script starts the server with stderr connected to a pipe, read it
 continuously or redirect it to a file. When the terminal falls behind and
 the log queue fills, the launcher can drop terminal messages to keep jobs
@@ -58,8 +76,7 @@ books by hand. A book's metadata can be wrong.
 
 ### Recover from a failed chapter
 
-For conversion details, open the job and look under
-**Logs** or use the log download. The server also keeps a rotating
+The server also keeps a rotating
 `job.log` under `<data directory>/jobs/<job_id>/`. Keep this directory private.
 
 Open **Jobs** to see which chapters failed and what to check. Use

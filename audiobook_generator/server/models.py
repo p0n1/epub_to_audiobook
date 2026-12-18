@@ -363,6 +363,7 @@ class LogEntry(Model):
     seq: int
     chapter_idx: int | None = None
     message: str
+    level: Literal["debug", "info", "warning", "error"] | None = None
     diagnostic: Diagnostic | None = None
 
 

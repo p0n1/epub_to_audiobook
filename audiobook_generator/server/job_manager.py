@@ -477,12 +477,13 @@ class JobManager:
             proc.start()
             sender.close()
             seq = 0
+            planning = True
             final = None
             deadline = time.monotonic() + self.config.conversion_timeout_seconds
             parsing = time.monotonic() + worker.inspection_wall_timeout(self.config, spec)
             try:
                 while time.monotonic() < deadline:
-                    if not seq and time.monotonic() > parsing:
+                    if planning and time.monotonic() > parsing:
                         break
                     if cancel.is_set():
                         deadline = min(
@@ -504,6 +505,10 @@ class JobManager:
                     if final or attempt != jid or number != seq + 1:
                         return None
                     seq = number
+                    if event == "log":
+                        self.synthesis_log(jid, value)
+                        continue
+                    planning = False
                     if event == "final":
                         final = value
                     else:
@@ -520,6 +525,18 @@ class JobManager:
                 return final if proc.exitcode == 0 else None
             finally:
                 worker.stop_process(proc)
+
+    def synthesis_log(self, jid, value):
+        entry = worker.safe_log(value)
+        if not entry:
+            return
+        idx, level, message = entry
+        self.db.write(lambda conn: db.append(
+            conn, jid, "log", chapter_idx=idx, level=level, message=message,
+        ))
+        self.hub.notify(jid)
+        label = f"chapter={idx} " if idx is not None else ""
+        terminal.log(jid, worker.LOG_LEVELS[level], "%s%s", label, message)
 
     def progress(self, jid, event, idx, diagnostic):
         if event not in worker.PROGRESS or (idx is not None and type(idx) is not int):
@@ -701,6 +718,7 @@ class JobManager:
                 lines.append("[logs truncated]\n")
             lines.extend(
                 f"[{entry['seq']}] "
+                + (f"[{entry['level'].upper()}] " if entry["level"] else "")
                 + (
                     f"Chapter {entry['chapter_idx']}: "
                     if entry["chapter_idx"] is not None

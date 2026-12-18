@@ -66,6 +66,19 @@ to stderr without creating a log file. The object includes book metadata, the
 selected chapter range, per-chapter counts, total characters and a cost estimate
 (`free`, `estimated` or `unknown`). An unknown cost has a null amount.
 
+## Inspect conversion logs
+
+Normal CLI runs write progress to stderr and a file under `logs/` in the
+working directory. Look for the chapter number, chunk count and retry
+warnings. The details depend on the provider. Retries internal to an SDK
+may not be visible. Use `--log DEBUG` for details such as audio encoding.
+With `--json`, progress stays on stderr and no log file is created.
+
+The CLI masks known credentials and common authentication fields. Logs
+can still include titles, paths, endpoint URLs and provider details.
+Review them before sharing. The [WebUI log viewer](webui.md#inspect-a-jobs-logs)
+shows the same synthesis messages alongside each job's status.
+
 ## Automation and exit codes
 
 ```sh
