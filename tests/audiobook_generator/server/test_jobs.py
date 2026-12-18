@@ -1121,8 +1121,15 @@ class JobTests(Base):
         try:
             job = self.submit(dict(book_id=self.bid))
             self.wait_marker("parsing")
-            response = self.client.post(job["detail_url"] + "/cancel")
-            self.assertEqual(response.json()["status"], "cancelling")
+            with patch("audiobook_generator.server.terminal.deliver") as deliver:
+                for _ in range(2):
+                    response = self.client.post(job["detail_url"] + "/cancel")
+                    self.assertEqual(response.json()["status"], "cancelling")
+                    logs = self.client.get(job["detail_url"]).json()["logs"]
+                    entries = [e for e in logs if e["message"] == "cancelling"]
+                    self.assertEqual(len(entries), 1)
+                    deliver.assert_called_once()
+                    self.assertEqual(deliver.call_args.args[0]["seq"], entries[0]["seq"])
         finally:
             hold.unlink()
         self.wait(job["detail_url"], ["cancelled"])

@@ -32,16 +32,27 @@ function SynthesisProgress({ job }: { job: Detail }) {
   // Replay the same bounded history for both snapshots and live updates.
   let speed: number | null | undefined;
   let eta: number | null | undefined;
+  // A truncated window may have lost a parallel chapter's last wait.
+  // Snapshots use "started" and live chapter events use "running".
+  const unseen = new Set<number>();
+  if (job.logs_truncated) {
+    for (const chapter of job.chapters)
+      if (chapter.status === "started" || chapter.status === "running")
+        unseen.add(chapter.idx);
+  }
   const waits = new Map<number | null, NonNullable<LogEntry["waiting"]>>();
   for (const { chapter_idx, progress, waiting } of job.logs) {
     // Book stages run outside chapter workers. Parallel chapters wait independently.
     if (chapter_idx == null && waiting) waits.clear();
-    if (chapter_idx != null) waits.delete(null);
+    if (chapter_idx != null) {
+      unseen.delete(chapter_idx);
+      waits.delete(null);
+    }
     if (waiting) waits.set(chapter_idx, waiting);
     else waits.delete(chapter_idx);
     if (progress) speed = progress.chars_per_second;
     // A wait invalidates the estimate until a fresh sample arrives with no waits.
-    if (waits.size) eta = undefined;
+    if (waits.size || unseen.size) eta = undefined;
     else if (progress) eta = progress.eta_seconds;
   }
   const metrics = [];

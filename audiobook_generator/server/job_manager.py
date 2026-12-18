@@ -53,6 +53,8 @@ class JobManager:
         self.wake = threading.Event()
         self.admission = threading.RLock()
         self.lock = threading.RLock()
+        # Keep terminal delivery in commit order across worker and cancel threads.
+        self.log_lock = threading.Lock()
         self.running = {}
         self.readers = Counter()
         self.inspection_slots = threading.BoundedSemaphore(2)
@@ -532,10 +534,11 @@ class JobManager:
         if not entry:
             return
         idx, level, message, *extra = entry
-        _, data = self.db.write(lambda conn: db.append(
-            conn, jid, "log", chapter_idx=idx, level=level, message=message, **(extra[0] if extra else {}),
-        ))
-        terminal.deliver(data)
+        with self.log_lock:
+            _, data = self.db.write(lambda conn: db.append(
+                conn, jid, "log", chapter_idx=idx, level=level, message=message, **(extra[0] if extra else {}),
+            ))
+            terminal.deliver(data)
         self.hub.notify(jid)
 
     def progress(self, jid, event, idx, diagnostic, extra=None):
@@ -570,9 +573,10 @@ class JobManager:
                 db.record_diagnostic(conn, jid, log["diagnostic"])
             return [db.append(conn, jid, "log", **log)], title
 
-        records, title = self.db.write(update)
-        for _, data in records:
-            terminal.deliver(data, title)
+        with self.log_lock:
+            records, title = self.db.write(update)
+            for _, data in records:
+                terminal.deliver(data, title)
         self.hub.notify(jid)
 
     def finalize(self, jid, outcome):
@@ -651,12 +655,13 @@ class JobManager:
                 db.transition(conn, jid, status, book_ready=ready, error_code=error, counts=counts)
                 return data
 
-            data = self.db.write(commit)
-        terminal.deliver(data, json.loads(row["metadata"])["book_title"])
+            with self.log_lock:
+                data = self.db.write(commit)
+                terminal.deliver(data, json.loads(row["metadata"])["book_title"])
         self.hub.notify(jid)
 
     def cancel_job(self, jid):
-        with self.lock:
+        with self.lock, self.log_lock:
 
             def cancel(conn):
                 row = db.job(conn, jid)
@@ -673,14 +678,15 @@ class JobManager:
                     db.transition(conn, jid, "cancelled")
                 elif status == "running":
                     db.transition(conn, jid, "cancelling")
+                    _, data = db.append(conn, jid, "log", message="cancelling")
                 return data, job_summary(conn, jid)
 
             data, response = self.db.write(cancel)
             if jid in self.running and response["status"] == "cancelling":
                 self.running[jid][1].set()
+            if data:
+                terminal.deliver(data, response["book_title"])
         self.hub.notify(jid)
-        if data:
-            terminal.deliver(data, response["book_title"])
         return response
 
     def recent_books(self, limit, offset):

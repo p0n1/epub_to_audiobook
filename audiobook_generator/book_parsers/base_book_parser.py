@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.cover_image import CoverImage
@@ -24,6 +24,7 @@ class ParsedChapter:
     source_href: str | None = None
     spine_index: int | None = None
     boundary_key: tuple[str, int, int, int] | None = None
+    _explicit_title: bool = field(default=False, kw_only=True, repr=False, compare=False)
 
 
 class BaseBookParser:

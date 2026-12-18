@@ -18,6 +18,28 @@ class WaitingFake(Fake):
 
 
 class TerminalTests(Base):
+    def test_terminal_omits_body_title_after_symbols_but_keeps_heading(self):
+        from tests.quality.books import BOOKS, write_book
+
+        body = "这是不应出现在日志中的私人内容。"
+        heading = "雨后的清晨"
+        chapters = [
+            ("one.xhtml", "1", "Untitled", f"<p>***</p><p>{body}</p>"),
+            ("two.xhtml", "2", "Untitled", f"<h2>{heading}</h2>"),
+        ]
+        path = self.root / "sample.epub"
+        with patch.dict(BOOKS, zh=chapters):
+            write_book(path, "zh")
+        upload = self.client.post("/api/books", files={"file": (path.name, path.read_bytes())})
+        with self.assertLogs("eta.webui", "INFO") as logs:
+            job = self.submit(dict(book_id=upload.json()["book_id"]))
+            detail = self.wait(job["detail_url"])
+        self.assertEqual([c["title"] for c in detail["chapters"]], [body, heading])
+        text = "\n".join(logs.output)
+        self.assertIn("chapter_started chapter=1", text)
+        self.assertNotIn(body, text)
+        self.assertIn(f'title="{heading}"', text)
+
     def test_terminal_mirrors_committed_logs_with_private_titles(self):
         self.upload()
         (self.root / "fail2").touch()

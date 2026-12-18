@@ -172,6 +172,8 @@ class JobManifest:
         self.indices = indices
         self.track_publication = run_id is not None
         self.standalone = standalone
+        # In-memory provenance only. Keep it out of manifest records and fingerprints.
+        self._explicit_titles = {ch.idx for ch in chapters if getattr(ch, "_explicit_title", False) is True}
         self.expected = {
             str(ch.idx): dict(idx=ch.idx, filename=Path(paths[ch.idx].audio).name,
                               display_title=ch.display_title, text_sha256=digest(ch.text.encode()),

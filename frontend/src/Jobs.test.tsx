@@ -389,6 +389,38 @@ it("requires fresh progress after a parallel chapter stops waiting", async () =>
   expect(summary).toHaveTextContent("18 chars/s");
 });
 
+it.each(["refresh", "SSE"])("keeps ETA hidden after a parallel wait leaves the log window on %s", async (mode) => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  const samples = Array.from({ length: 500 }, (_, i) => ({ ...running.logs[0], seq: i + 4 }));
+  vi.mocked(api.detail).mockResolvedValue({
+    ...running,
+    completed_chapters: 0,
+    chapters: running.chapters.map(c => ({ ...c, status: mode === "refresh" ? "started" : "running" })),
+    logs: mode === "refresh" ? samples : [running.logs[1], ...samples.slice(0, -1)],
+    logs_truncated: mode === "refresh",
+    last_seq: mode === "refresh" ? 503 : 502,
+  });
+  const stream = liveLogs();
+  const send = (entry: object) => act(() => {
+    stream.dispatchEvent(new MessageEvent("log", {
+      data: JSON.stringify({ job_id: "a", ...entry }),
+    }));
+  });
+  render(<App />);
+  await screen.findByRole("log");
+  const summary = screen.getByRole("progressbar").closest("section")!;
+  if (mode === "SSE") send(samples[499]);
+  expect(summary).toHaveTextContent("12.5 chars/s");
+  expect(summary).not.toHaveTextContent("Estimated synthesis remaining");
+  send({ ...running.logs[1], seq: 504 });
+  expect(summary).toHaveTextContent("Waiting 30s");
+  send({ chapter_idx: 2, seq: 505, message: "next" });
+  expect(summary).not.toHaveTextContent(/Waiting|Estimated/);
+  send({ ...samples[0], seq: 506 });
+  expect(summary).toHaveTextContent("Estimated synthesis remaining 5s");
+});
+
 it("clears a book wait as soon as the first chapter starts, without interpreting legacy text", async () => {
   history.replaceState(null, "", "/jobs/a");
   vi.spyOn(api, "status").mockResolvedValue(auth);
