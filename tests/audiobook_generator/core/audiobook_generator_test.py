@@ -286,6 +286,10 @@ class TestAudiobookGenerator(unittest.TestCase):
             self.assertEqual(self.generator.run(), 0)
         self.assertIn("Narration: piper, en-US, en_US-lessac-medium", str(logs.output))
         self.assertNotIn("ignored", str(logs.output))
+        self.config.model_name = "/tmp/voices/sk-SK model.onnx"
+        with self.assertLogs(generator.__name__, "INFO") as logs:
+            self.assertEqual(self.generator.run(), 0)
+        self.assertIn("/tmp/voices/sk-SK model.onnx", str(logs.output))
 
     def test_plain_preview_hides_unsafe_voice_values(self):
         self.mock_conversion_dependencies()

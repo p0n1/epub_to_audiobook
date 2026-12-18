@@ -1,6 +1,5 @@
 import json
 import logging
-import re
 import sys
 import threading
 from contextlib import contextmanager, nullcontext, redirect_stdout
@@ -32,7 +31,7 @@ from audiobook_generator.core.conversion_service import (
 from audiobook_generator.core.diagnostics import diagnostic, safe_diagnostic
 from audiobook_generator.core.job_manifest import JobManifest, input_hashes
 from audiobook_generator.tts_providers.base_tts_provider import get_tts_provider
-from audiobook_generator.utils.logging_utils import redact_message
+from audiobook_generator.utils.logging_utils import redact_credentials, redact_message
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +59,9 @@ def _preview(job, inspection):
         schema_version=1, book_title=inspection.book_title, book_author=inspection.book_author,
         book_language=inspection.book_language, language_source=inspection.language_source,
         suggested_language=inspection.suggested_language,
-        tts=config.tts, language=config.language, voice_name=config.voice_name, model_name=config.model_name,
+        tts=config.tts, language=redact_credentials(config.language) if config.language else config.language,
+        voice_name=redact_credentials(config.voice_name) if config.voice_name else config.voice_name,
+        model_name=redact_credentials(config.model_name) if config.model_name else config.model_name,
         chapter_start=config.chapter_start, chapter_end=job.indices[-1], total_chapters=len(job.expected),
         selected_chapters=len(inspection.chapters), total_chars=inspection.total_chars,
         skipped_count=len(skipped), skipped_chapters=skipped,
@@ -78,9 +79,9 @@ def _preview(job, inspection):
 def _preview_label(value):
     if not value:
         return "default"
-    if not re.fullmatch(r"[\w.+-]{1,128}", value):
+    if not value.isprintable():
         return "[redacted]"
-    return redact_message(value)
+    return redact_credentials(value)
 
 
 def _log_chapter_event(event: ConversionEvent) -> None:

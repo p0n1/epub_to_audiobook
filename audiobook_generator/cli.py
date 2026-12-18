@@ -1,8 +1,7 @@
 import argparse
 import json
-import logging
 import sys
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,7 +22,9 @@ from audiobook_generator.tts_providers.registry import (
     get_supported_tts_providers,
 )
 from audiobook_generator.utils.log_handler import (
+    DiagnosticStream,
     generate_unique_log_path,
+    json_logging,
     setup_logging,
 )
 from audiobook_generator.version import package_version
@@ -336,6 +337,14 @@ def handle_args():
 
 
 def main(config=None, log_file=None, cancel_event=None) -> int:
+    with redirect_stderr(DiagnosticStream(sys.stderr)) as diagnostics:
+        try:
+            return _main(config, log_file, cancel_event)
+        finally:
+            diagnostics.flush()
+
+
+def _main(config, log_file, cancel_event):
     if not config:  # config passed from UI, or uses args if CLI
         config = handle_args()
 
@@ -399,15 +408,8 @@ def main(config=None, log_file=None, cancel_event=None) -> int:
 
 def _run(config, log_file, cancel_event):
     if config.json:
-        root = logging.getLogger()
-        handlers, level = root.handlers, root.level
-        try:
-            root.handlers = [logging.StreamHandler(sys.stderr)]
-            root.setLevel(config.log or logging.INFO)
+        with json_logging(config.log):
             return AudiobookGenerator(config).run(cancel_event)
-        finally:
-            root.handlers = handlers
-            root.setLevel(level)
 
     if log_file:
         # If log_file is provided (e.g., from UI), use it directly as a Path object.

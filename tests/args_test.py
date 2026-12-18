@@ -1,5 +1,6 @@
 import io
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -16,6 +17,71 @@ from main import handle_args, main
 
 
 class TestHandleArgs(unittest.TestCase):
+    @patch.dict(os.environ, {"GEMINI_API_KEY": "opaque-CANARY"}, clear=True)
+    def test_stderr_filters_usage_errors_and_discovery_prints(self):
+        with (
+            patch("sys.argv", ["program", "--tts", "opaque-CANARY"]),
+            patch("sys.stderr", new_callable=io.StringIO) as err,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            main()
+        self.assertEqual(raised.exception.code, 2)
+        self.assertNotIn("CANARY", err.getvalue())
+        with (
+            patch("sys.argv", ["program", "--list_voices", "--json", "--tts", "gemini"]),
+            patch("sys.stdout", new_callable=io.StringIO) as out,
+            patch("sys.stderr", new_callable=io.StringIO) as err,
+            patch("audiobook_generator.cli.get_provider_spec") as spec,
+        ):
+            def discover(config):
+                print("provider opaque-CANARY")
+                print("Authorization: Basic CANARY", file=sys.stderr)
+                print("Authorization:", "Bearer", "CANARY", file=sys.stderr)
+                print("flushed Authorization:", "ApiKey", "CANARY", end="", flush=True)
+                self.assertIn("flushed", err.getvalue())
+                print("last part", end="")
+                return []
+
+            spec.return_value.list_voices.side_effect = discover
+            self.assertEqual(main(), 0)
+            self.assertEqual(json.loads(out.getvalue())["voices"], [])
+            self.assertIn("provider [redacted]", err.getvalue())
+            self.assertIn("last part", err.getvalue())
+            self.assertNotIn("CANARY", err.getvalue())
+
+    @patch.dict(os.environ, {"GEMINI_API_KEY": "opaque-CANARY"}, clear=True)
+    def test_json_preview_filters_credentials_without_rewriting_the_book_or_settings(self):
+        args = ["program", "book.epub", "--tts", "gemini", "--language", "sk-SK", "--log", "DEBUG",
+                "--voice_name", "opaque-CANARY", "--model_name", "opaque-CANARY", "--preview", "--json"]
+        with (
+            patch("sys.argv", args),
+            patch("sys.stdout", new_callable=io.StringIO) as out,
+            patch("sys.stderr", new_callable=io.StringIO) as err,
+            patch("audiobook_generator.core.audiobook_generator.get_book_parser") as factory,
+        ):
+            parser = factory.return_value
+            parser.get_book_title.return_value = "Book opaque-CANARY"
+            parser.get_book_author.return_value = "Author"
+            parser.get_book_cover.return_value = None
+            parser.get_chapters.return_value = [("Title", "Contents")]
+
+            def inspect(config):
+                self.assertEqual(config.voice_name, "opaque-CANARY")
+                logging.getLogger("audiobook_generator.synthesis").debug(
+                    "Edge chunk=1/3 key=opaque-CANARY", extra={"chapter_idx": 5, "synthesis_event": True},
+                )
+                logging.getLogger("httpx").debug("private request body")
+                return parser
+
+            factory.side_effect = inspect
+            self.assertEqual(main(), 0, err.getvalue())
+            data = json.loads(out.getvalue())
+            self.assertEqual(data["book_title"], "Book opaque-CANARY")
+            self.assertEqual(data["language"], "sk-SK")
+            self.assertEqual((data["voice_name"], data["model_name"]), ("[redacted]", "[redacted]"))
+            self.assertIn("chapter=5 Edge chunk=1/3", err.getvalue())
+            self.assertNotIn("private request body", err.getvalue())
+            self.assertNotIn("CANARY", err.getvalue())
 
     @patch.dict(os.environ, clear=True)
     @patch("audiobook_generator.cli.AudiobookGenerator")
