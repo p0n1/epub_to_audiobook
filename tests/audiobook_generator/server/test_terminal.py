@@ -194,6 +194,17 @@ class LabelTests(unittest.TestCase):
             self.assertIn(warning, str(labels))
             self.assertNotIn("CANARY", str(labels))
 
+    def test_terminal_hides_credential_arguments(self):
+        from audiobook_generator.server.terminal import title_label
+
+        for title in ("--token lowercase", "--token 'abc123XYZ'", "--secret 'abc123XYZ'",
+                      "run --access-token lowercase", "--client-secret 'lowercase'",
+                      '--token "lowercase"', "token 'abc123'", "secret 'lowercase'"):
+            with self.subTest(title=title):
+                self.assertFalse(title_label(title))
+        for title in ("A Token of Friendship", "The Secret of the Old Clock", "Alice's Adventures"):
+            self.assertEqual(title_label(title), f' title="{title}"')
+
     def test_structured_synthesis_fields(self):
         from queue import Queue
 

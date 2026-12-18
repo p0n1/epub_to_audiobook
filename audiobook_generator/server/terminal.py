@@ -131,7 +131,9 @@ def title_label(title):
         return ""
     if re.search(r'[/\\@"=]|sk-|AIza|bearer|password|api[ _-]?key|authorization|credential', title, re.I):
         return ""
-    if re.search(r"(?i:secret|token)(?:\s*[:_-]|\s+(?:[A-Z]{2}|[\w-]*[0-9_-]))", title):
+    if re.search(r"--(?:[\w-]+[-_])?(?:token|secret)\b", title, re.I):
+        return ""
+    if re.search(r"(?i:secret|token)(?:\s*[:_-]|\s+(?:'|[A-Z]{2}|[\w-]*[0-9_-]))", title):
         return ""
     for word in re.findall(r"[a-zA-Z0-9_-]{16,}", title):
         if not re.fullmatch(r"[A-Z]?[a-z]{15,23}", word):
