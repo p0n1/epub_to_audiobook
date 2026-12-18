@@ -16,6 +16,36 @@ the server version. If they differ, refresh the page. When running from
 source, rebuild the web interface with `npm --prefix frontend run build`
 after UI changes, even if the version number stayed the same.
 
+## Follow jobs in the terminal
+
+By default the launcher writes the server version, job and chapter
+progress, language warnings, failure codes and elapsed time to stderr.
+Use the short job ID to follow one conversion when several are running.
+The job's total time includes time spent waiting in the queue.
+
+If a chapter fails, look for its `stage` and `code`. For example,
+`stage=synthesis code=no_audio` means the speech service returned no
+audio. Check the selected voice and preview text before retrying.
+A language warning alone cannot identify the cause of a failure.
+
+Restart the server with `--log-level debug` for more detail about how jobs
+move through the queue. From a [source checkout](installation.md#run-from-source)
+with the UI dependencies installed, run
+
+```sh
+uv run --no-sync epub-to-audiobook-ui --log-level debug
+```
+
+Use `--log-level warning` for quieter output. The default is `info`.
+HTTP access logging stays off even at `debug`. The log level only affects
+the terminal. It does not change the job history in the browser.
+
+If a script starts the server with stderr connected to a pipe, read it
+continuously or redirect it to a file. When the terminal falls behind and
+the log queue fills, the launcher can drop terminal messages to keep jobs
+running. For automation, use the [job API](api.md#monitor-download-and-retry)
+to check the outcome.
+
 ## Create a job
 
 In **Studio**, choose an available provider such as Edge, upload your book and select chapters. Check the text preview after changing parsing options. Review the quote, acknowledge any cost and choose **Create audiobook**. In **Jobs**, open the job to play or download results. Use **Retry** to review the remaining work after a failure.
@@ -28,8 +58,7 @@ books by hand. A book's metadata can be wrong.
 
 ### Recover from a failed chapter
 
-The launcher prints startup and shutdown messages to stderr. HTTP access
-logging is disabled. For conversion details, open the job and look under
+For conversion details, open the job and look under
 **Logs** or use the log download. The server also keeps a rotating
 `job.log` under `<data directory>/jobs/<job_id>/`. Keep this directory private.
 
