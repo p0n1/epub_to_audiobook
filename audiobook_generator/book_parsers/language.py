@@ -44,10 +44,16 @@ _ENGLISH = frozenset("a an the this that these those is was are were have had as
 
 
 def _sample(chapters):
-    # Up to 9 chapters × 5 disjoint windows; check only the tail for a license.
-    count = min(9, len(chapters))
-    for i in range(count):
-        text = chapters[i * (len(chapters) - 1) // max(1, count - 1)].text
+    # Five adjacent pairs avoid always sampling the same side of an
+    # alternating translation. Sample at most 3,000 characters per chapter.
+    count = len(chapters)
+    if count <= 10:
+        indices = range(count)
+    else:
+        starts = (i * (count - 2) // 4 for i in range(5))
+        indices = (index for start in starts for index in (start, start + 1))
+    for i in indices:
+        text = chapters[i].text
         end = len(text)
         if i == count - 1:
             license_start = _LICENSE.search(text, max(0, end - 32000))

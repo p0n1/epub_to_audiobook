@@ -35,6 +35,14 @@ class BookLanguageTest(unittest.TestCase):
                     self.assertTrue(hint.mixed)
                     self.assertEqual((hint.language, hint.source), (tag, "metadata" if tag else None))
 
+    def test_alternating_translations_with_or_without_a_title_page(self):
+        for pairs in (8, 9, 16, 17, 24, 32):
+            for title, order in ((["Title"], [EN, ZH]), ([], [ZH, EN])):
+                with self.subTest(pairs=pairs, title=bool(title)):
+                    book = chapters(*(title + order * pairs))
+                    hint = language.detect_book_language("en", book)
+                    self.assertEqual((hint.language, hint.source, hint.mixed), ("en", "metadata", True))
+
     def test_incidental_foreign_text_is_not_bilingual(self):
         for book in (
             chapters(ZH * 10, EN[:70]),

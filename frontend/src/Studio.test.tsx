@@ -157,6 +157,74 @@ it("matches Traditional Chinese text when metadata is generic zh", async () => {
   expect(screen.getByLabelText("Voice name")).toHaveValue("zh-TW-HsiaoChenNeural");
 });
 
+it.each(["unknown", "mixed"])("drops automatic narration when edited text becomes %s", async (reason) => {
+  const { inspect, create } = narration();
+  const original = inspect.getMockImplementation()!;
+  inspect.mockImplementation(async (...args) => {
+    const info = await original(...args);
+    if (args[1].parse.footnote_mode !== "remove") return info;
+    return reason === "mixed"
+      ? { ...info, book_language_warning: "mixed", suggested_language: null }
+      : { ...info, book_language: null, language_source: null, suggested_language: null };
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByLabelText(/I accept/, {}, { timeout: 2500 }));
+  expect(screen.getByLabelText("Voice name")).toHaveValue("zh-CN-YunxiNeural");
+  const notes = screen.getByLabelText("Footnotes");
+  fireEvent.change(notes, { target: { value: "remove" } });
+  expect(screen.queryByText("Create audiobook")).toBeNull();
+  expect(await screen.findByLabelText(/I accept/, {}, { timeout: 2500 })).not.toBeChecked();
+  expect(screen.getByLabelText("Voice name")).toHaveValue("en-US-GuyNeural");
+  if (reason === "mixed") expect(screen.getByText(/mixes Chinese and English/)).toBeVisible();
+  expect(screen.queryByText(/Automatically selected/)).toBeNull();
+  fireEvent.change(notes, { target: { value: "keep" } });
+  expect(await screen.findByText(/Automatically selected zh-CN/, {}, { timeout: 2500 })).toBeVisible();
+  expect(inspect.mock.calls.map(([, req]) => req.tts.options.language))
+    .toEqual(["en-US", "zh-CN", "en-US", "en-US", "zh-CN"]);
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("keeps an undo action without looping when changing the voice alone removes language evidence", async () => {
+  const { inspect } = narration();
+  const original = inspect.getMockImplementation()!;
+  inspect.mockImplementation(async (...args) => {
+    const info = await original(...args);
+    return args[1].tts.options.language === "zh-CN" ? { ...info, book_language: null } : info;
+  });
+  render(<App />);
+  expect(await screen.findByText(/earlier inspection/i, {}, { timeout: 2500 })).toBeVisible();
+  expect(screen.getByLabelText("Voice name")).toHaveValue("zh-CN-YunxiNeural");
+  await click("Undo automatic choice");
+  expect(await screen.findByText("Switch narration to zh-CN")).toBeVisible();
+  expect(screen.getByLabelText("Voice name")).toHaveValue("en-US-GuyNeural");
+  expect(inspect.mock.calls.map(([, req]) => req.tts.options.language)).toEqual(["en-US", "zh-CN", "en-US"]);
+});
+
+it("rematches a different Chinese script after parsing changes, but keeps manual choices", async () => {
+  const { inspect } = narration();
+  const original = inspect.getMockImplementation()!;
+  inspect.mockImplementation(async (...args) => {
+    const info = await original(...args);
+    return args[1].parse.footnote_mode === "keep" ? info : {
+      ...info, book_language: "zh-Hant", suggested_language: info.suggested_language && "zh-TW",
+    };
+  });
+  render(<App />);
+  await screen.findByText(/Automatically selected zh-CN/, {}, { timeout: 2500 });
+  const notes = screen.getByLabelText("Footnotes");
+  fireEvent.change(notes, { target: { value: "inline" } });
+  await screen.findByText(/Automatically selected zh-TW/, {}, { timeout: 2500 });
+  expect(screen.getByLabelText("Voice name")).toHaveValue("zh-TW-HsiaoChenNeural");
+  await click("Switch narration to en-US");
+  await screen.findByText("Switch narration to zh-TW");
+  fireEvent.change(screen.getByLabelText("Voice name"), { target: { value: "en-US-JennyNeural" } });
+  fireEvent.change(notes, { target: { value: "keep" } });
+  await screen.findByText("Switch narration to zh-CN");
+  expect(screen.getByLabelText("Voice name")).toHaveValue("en-US-JennyNeural");
+  expect(inspect.mock.calls.map(([, req]) => req.tts.options.language))
+    .toEqual(["en-US", "zh-CN", "en-US", "zh-TW", "en-US", "en-US"]);
+});
+
 it("waits for the matching voice, then restores defaults for the next book", async () => {
   const { inspect } = narration();
   let release!: () => void;

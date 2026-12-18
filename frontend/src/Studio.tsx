@@ -190,9 +190,9 @@ function Editor({
   const [banner, show] = useState(initial.reused);
   const [provider, choose] = useState(initial.provider);
   const [values, setValues] = useState(initial.values);
-  const [narration, setNarration] = useState<"default" | "manual" | "auto">(
-    initial.manualNarration ? "manual" : "default",
-  );
+  const [narration, setNarration] = useState<
+    "default" | "manual" | { autoFor: typeof initial.parse }
+  >(initial.manualNarration ? "manual" : "default");
   // Adopt the refreshed schema before rendering choices or inspecting a book.
   if (!providers.includes(provider)) {
     const next = providers.find((p) => p.id === provider.id) ?? providers[0];
@@ -249,7 +249,9 @@ function Editor({
     ? effective
     : { ...effective, m4b_bitrate: initialOutput.m4b_bitrate };
   const inspect = { parse, tts: { id: provider.id, options } };
-  const waitingForVoice = narration === "auto" && !options.voice_name;
+  const microsoft = provider.id === "edge" || provider.id === "azure";
+  const automatic = typeof narration === "object";
+  const waitingForVoice = microsoft && narration !== "manual" && !options.voice_name;
   const inspection = useRequest(
     id && provider.available && !waitingForVoice ? JSON.stringify([id, inspect]) : "",
     (signal) => api.inspect(id!, inspect, signal),
@@ -257,12 +259,13 @@ function Editor({
   );
   const info = inspection.data;
   const mixed = info?.book_language_warning === "mixed";
+  const chinese = info?.book_language?.split("-")[0] === "zh";
+  const changedHint = mixed || !chinese || !!info?.suggested_language;
   const conflict = info?.book_language_warning === "metadata_conflict";
   const suggested =
-    mixed || (conflict && !info.suggested_language?.startsWith("zh-"))
+    automatic || mixed || (conflict && !info.suggested_language?.startsWith("zh-"))
       ? null
       : info?.suggested_language;
-  const automatic = narration === "auto" && !suggested;
   const conflictNote = conflict && (info.declared_language
     ? t(
         `EPUB metadata says ${info.declared_language}, but the text appears to be Chinese.`,
@@ -280,19 +283,20 @@ function Editor({
   if (draft.id !== id) {
     select(undefined);
     setDraft({ id, range: "", invalid: false });
-    if (narration === "auto") {
-      setNarration("default");
-      setValues(change(provider, values, "language", "en-US"));
-    }
+  }
+  if (automatic && (draft.id !== id || narration.autoFor !== parse)) {
+    // Recheck the default voice only when the book or parsing changes, never on a voice change.
+    setNarration("default");
+    setValues(change(provider, values, "language", "en-US"));
   } else if (
     narration === "default" &&
-    (provider.id === "edge" || provider.id === "azure") &&
+    microsoft &&
     options.language === "en-US" &&
-    info?.book_language?.split("-")[0] === "zh" &&
+    chinese &&
     suggested?.startsWith("zh-")
   ) {
     // Reinspect with the new voice before the original quote can be accepted.
-    setNarration("auto");
+    setNarration({ autoFor: parse });
     setValues(change(provider, values, "language", suggested));
   } else if (manual?.table && table && manual.table !== table) {
     // Latch invalidation even if a later inspection restores the original table.
@@ -485,16 +489,16 @@ function Editor({
               {book && (
                 <BookCard key={id} book={book} bytes={upload?.size_bytes} />
               )}
-              {mixed ? (
-                <p className="notice" role="status">
-                  {t(
-                    "This book mixes Chinese and English. Check that the voice can read both languages.",
-                    "检测到中英混排。请确认所选声音适合朗读这两种语言。",
-                  )}
-                </p>
-              ) : info?.book_language && (
-                <div className={suggested || conflict || narration === "auto" ? "notice" : ""}>
-                  {!conflict && (
+              {info && (mixed || info.book_language || automatic) && (
+                <div className={suggested || conflict || mixed || automatic ? "notice" : ""}>
+                  {mixed ? (
+                    <p role="status">
+                      {t(
+                        "This book mixes Chinese and English. Check that the voice can read both languages.",
+                        "检测到中英混排。请确认所选声音适合朗读这两种语言。",
+                      )}
+                    </p>
+                  ) : !conflict && info.book_language && (
                     <small>
                       {t("Book language", "书籍语言")} · {info.book_language} ·{" "}
                       {info.language_source === "text"
@@ -505,18 +509,18 @@ function Editor({
                   {automatic ? (
                     <div className="row justify-between mt-2">
                       <p role="status">
-                        {conflictNote
+                        {changedHint
                           ? t(
-                              `${conflictNote} Automatically selected ${options.language}.`,
-                              `${conflictNote}已自动选择 ${options.language} 朗读。`,
+                              `An earlier inspection selected ${options.language}. The language estimate has changed.`,
+                              `已根据上次解析自动选择 ${options.language}。本次语言判断有变化。`,
                             )
                           : t(
-                              `Automatically selected ${options.language} to match this Chinese book.`,
-                              `检测到中文书籍，已自动选择 ${options.language} 朗读。`,
+                              `${conflictNote || "Chinese text detected."} Automatically selected ${options.language}.`,
+                              `${conflictNote || "检测到中文书籍。"}已自动选择 ${options.language} 朗读。`,
                             )}
                       </p>
                       <button type="button" onClick={() => switchLanguage("en-US")}>
-                        {conflict
+                        {conflict || changedHint
                           ? t("Undo automatic choice", "撤销自动选择")
                           : t("Switch narration to en-US", "切换朗读语言为 en-US")}
                       </button>
