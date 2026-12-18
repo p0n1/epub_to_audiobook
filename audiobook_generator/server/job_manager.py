@@ -1,6 +1,7 @@
 """Durable admission, process supervision and publication reconciliation."""
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -19,7 +20,7 @@ from audiobook_generator.core.job_manifest import (
     fingerprint,
 )
 
-from . import db, worker
+from . import db, terminal, worker
 from ._files import check_root, is_link, private_directory, regular_file
 from .job_views import artifacts, job_summary, quote_response, retry_history, summary
 from .models import ACTIVE, CreateJobRequest, Problem
@@ -373,6 +374,7 @@ class JobManager:
                         raise Problem(409, "output_busy")
                     response = self.db.write(admit)
                 cleanup.pop_all()
+            terminal.log(jid, logging.DEBUG, "queued workers=%d", req.worker_count)
             self.wake.set()
             return response
 
@@ -424,9 +426,11 @@ class JobManager:
                 row = db.job(conn, jid)
             req = json.loads(row["config"])
             req["chapter_indices"] = json.loads(row["selection"])
+            terminal.log(jid, logging.DEBUG, "dispatching workers=%d", row["workers"])
             directory = self.root / "jobs" / jid
             spec = dict(
                 job_id=jid,
+                parent_job_id=row["parent_job_id"],
                 job_dir=str(directory),
                 source=str(self.root / "books" / row["book_id"] / "source.epub"),
                 source_sha256=json.loads(row["plan"])["source"],
@@ -503,7 +507,8 @@ class JobManager:
                     if event == "final":
                         final = value
                     else:
-                        self.progress(jid, event, *value)
+                        self.progress(jid, event, *value[:2])
+                        terminal.progress(spec, event, *value)
                 # The worker closes the pipe before interpreter shutdown completes.
                 wait = 0.2
                 if final is not None:
@@ -603,22 +608,18 @@ class JobManager:
                     "INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?)",
                     [(uid("a"), jid, *f) for f in files],
                 )
-                db.transition(
-                    conn,
-                    jid,
-                    status,
-                    book_ready=ready,
-                    error_code=error,
-                    counts=dict(
-                        conn.execute(
-                            "SELECT status,count(*) FROM job_chapters WHERE job_id=? GROUP BY status",
-                            (jid,),
-                        ).fetchall()
-                    ),
+                counts = dict(
+                    conn.execute(
+                        "SELECT status,count(*) FROM job_chapters WHERE job_id=? GROUP BY status",
+                        (jid,),
+                    ).fetchall()
                 )
+                db.transition(conn, jid, status, book_ready=ready, error_code=error, counts=counts)
+                return counts
 
-            self.db.write(commit)
+            counts = self.db.write(commit)
         self.hub.notify(jid)
+        terminal.finished(jid, status, counts, row["created_at"], error)
 
     def cancel_job(self, jid):
         with self.lock:
@@ -633,12 +634,16 @@ class JobManager:
                     db.transition(conn, jid, "cancelled")
                 elif status == "running":
                     db.transition(conn, jid, "cancelling")
-                return job_summary(conn, jid)
+                return status, job_summary(conn, jid)
 
-            response = self.db.write(cancel)
+            previous, response = self.db.write(cancel)
             if jid in self.running and response["status"] == "cancelling":
                 self.running[jid][1].set()
         self.hub.notify(jid)
+        if previous == "queued":
+            terminal.finished(jid, "cancelled", {}, response["created_at"])
+        elif previous == "running":
+            terminal.log(jid, logging.INFO, "cancelling")
         return response
 
     def recent_books(self, limit, offset):

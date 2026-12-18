@@ -9,6 +9,7 @@ import queue
 import signal
 import sys
 import threading
+import time
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from logging.handlers import RotatingFileHandler
@@ -21,7 +22,7 @@ from audiobook_generator.core.diagnostics import safe_diagnostic
 from audiobook_generator.core.job_manifest import fingerprint
 from audiobook_generator.tts_providers.registry import BUILTINS
 
-from . import credentials
+from . import credentials, terminal
 from .models import CreateJobRequest, Problem
 from .providers import ProfileTransport, build_general_config
 from .storage import checked_file, preflight, safe_cover, validate_previous
@@ -319,6 +320,8 @@ class JobLog:
     def __init__(self, jid, pipe, path):
         self.jid = jid
         self.pipe = pipe
+        self.narration = None
+        self.started = {}
         self.file = RotatingFileHandler(
             path, maxBytes=1 << 20, backupCount=2, encoding="utf8"
         )
@@ -335,7 +338,15 @@ class JobLog:
         diagnostic = safe_diagnostic(event.diagnostic)
         if name == "failed" and not diagnostic:
             return  # Individual chapter failures were already reported.
-        self.messages.put_nowait((name, (idx, diagnostic)))
+        # Core serializes these callbacks. Measure before IPC or database delays.
+        extra = None
+        if name == "started":
+            extra = self.narration
+        elif name == "chapter_started":
+            self.started[idx] = time.monotonic()
+        elif idx in self.started:
+            extra = time.monotonic() - self.started.pop(idx)
+        self.messages.put_nowait((name, (idx, diagnostic, extra)))
 
     def send(self):
         with closing(self.pipe), closing(self.file):
@@ -347,7 +358,7 @@ class JobLog:
             event, value = self.messages.get()
             seq += 1
             if event != "final":
-                idx, diagnostic = value
+                idx, diagnostic, _ = value
                 code = diagnostic["code"] if diagnostic else ""
                 self.file.emit(
                     logging.LogRecord(
@@ -423,6 +434,12 @@ def run_conversion_worker(config, spec, cancel, pipe):
         validate_previous(Path(spec["folder"]), spec["nonce"], spec["previous"])
         if snapshot(job, inspection)["digest"] != spec["plan"]["digest"]:
             raise Problem(409, "stale_plan")
+        settings = job.config
+        log.narration = terminal.narration(
+            settings.tts, settings.language,
+            settings.model_name if settings.tts == "piper" else settings.voice_name,
+            inspection.book_language, inspection.suggested_language,
+        )
 
     try:
         service, general, req = prepare(config, spec)
