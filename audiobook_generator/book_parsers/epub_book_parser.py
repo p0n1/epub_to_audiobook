@@ -720,7 +720,13 @@ class EpubBookParser(BaseBookParser):
                     image.find_parent("a") is anchor for image in sup.find_all("img")
                 ):
                     citation = sup
-                note_target = self._has_note_target_evidence(container, fragment, marker)
+                has_citation_label = (
+                    marker or label.isdigit() or _PLAIN_MARKER.fullmatch(label) is not None
+                    or (not label and anchor.find("img") is not None)
+                )
+                note_target = (marker and container.name == "aside") or self._has_note_target_evidence(
+                    container, fragment, has_citation_label
+                )
                 candidate = (soup, anchor, citation, target_soup, container, not (explicit or note_target), marker)
                 if note_target:
                     target_matches.append(candidate)
@@ -907,15 +913,19 @@ class EpubBookParser(BaseBookParser):
             self._has_epub_type(tag, kind) for kind in ("footnote", "endnote", "rearnote")
         )
 
-    def _has_note_target_evidence(self, container, fragment: str, marker: bool = False) -> bool:
+    def _has_note_target_evidence(self, container, fragment: str, has_citation_label: bool = False) -> bool:
         classes = container.get("class") or []
         if isinstance(classes, str):
             classes = classes.split()
-        return (
+        if (
             self._is_typed_note(container)
             or any(self._is_notes_section(parent) for parent in container.parents)
-            or (marker and container.name == "aside")
-            or any(_NOTE_ID.match(name) for name in (fragment, container.get("id", "")))
+            or any(name.casefold() in ("footnote", "endnote") for name in classes)
+        ):
+            return True
+        # Generated IDs and CSS classes like n1 also occur on ordinary prose.
+        return has_citation_label and (
+            any(_NOTE_ID.match(name) for name in (fragment, container.get("id", "")))
             or any(_NOTE_ID.match(name) and name.casefold() != "note" for name in classes)
         )
 

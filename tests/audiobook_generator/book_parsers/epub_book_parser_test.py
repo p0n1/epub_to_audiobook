@@ -369,6 +369,37 @@ class TestEpubParserRegressions(unittest.TestCase):
                 "See [2]. See [2]. Ordinary prose. see box tip see also 2 Quote. Advice. related More ↩",
                 "Under the bench..."])
 
+    def test_prose_link_to_note_like_id_preserves_both_chapters(self):
+        self.add_chapter("one", '<p>See <a href="two.xhtml#n1">the next chapter</a> for the answer.</p>')
+        self.add_chapter("two", '<p id="n1">The answer was blue.</p>')
+        for mode in ("remove", "inline"):
+            with self.subTest(mode=mode):
+                self.config.footnote_mode = mode
+                self.assertEqual([c.text for c in self.parser.get_parsed_chapters(" ")], [
+                    "See the next chapter for the answer.", "The answer was blue."])
+
+    def test_weak_note_identifiers_need_citation_evidence(self):
+        self.add_chapter("one", '<body><p>Read <a href="#passage">the story</a> and '
+                         '<a href="#box">the quote</a>.<a href="#n2">2</a></p>'
+                         '<p id="note-2026"><span id="passage"/>Story.</p>'
+                         '<p class="n1" id="box">Quote.</p><p id="n2">Explanation.</p></body>')
+        for mode, expected in (("remove", "Read the story and the quote. Story. Quote."),
+                               ("inline", "Read the story and the quote. (Note: Explanation. End of note.) Story. Quote.")):
+            with self.subTest(mode=mode):
+                self.config.footnote_mode = mode
+                self.assertEqual(self.parser.get_chapters(" ")[0][1], expected)
+
+    def test_letter_citation_needs_a_note_like_target(self):
+        self.add_chapter("one", '<p>Read<a href="two.xhtml#footnote-1">[a]</a> and '
+                         '<a href="two.xhtml#box">[B]</a>.</p>')
+        self.add_chapter("two", '<body><aside id="footnote-1">Text.</aside>'
+                         '<aside id="box">Quote.</aside></body>')
+        for mode, expected in (("remove", "Read and [B]."),
+                               ("inline", "Read (Note: Text. End of note.) and [B].")):
+            with self.subTest(mode=mode):
+                self.config.footnote_mode = mode
+                self.assertEqual([c.text for c in self.parser.get_parsed_chapters(" ")], [expected, "Quote."])
+
     def test_backlink_must_resolve_to_actual_citation(self):
         self.add_chapter("a", '<body><p id="ref">Original</p><p id="ref">See <a href="#p4">[2]</a>.</p>'
                          '<p id="p4">Ordinary prose. <a href="#ref">↩</a></p></body>')
