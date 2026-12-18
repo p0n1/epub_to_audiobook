@@ -129,8 +129,13 @@ def finished(status, counts, created, error=None):
 def title_label(title):
     if not isinstance(title, str) or not title or not title.isprintable() or redact_credentials(title) != title:
         return ""
-    if re.search(r'[/\\@"=]|sk-|AIza|bearer|password|secret|token|api[ _-]?key|authorization|credential|[a-z0-9_-]{16}', title, re.I):
+    if re.search(r'[/\\@"=]|sk-|AIza|bearer|password|api[ _-]?key|authorization|credential', title, re.I):
         return ""
+    if re.search(r"(?i:secret|token)(?:\s*[:_-]|\s+(?:[A-Z]{2}|[\w-]*[0-9_-]))", title):
+        return ""
+    for word in re.findall(r"[a-zA-Z0-9_-]{16,}", title):
+        if not re.fullmatch(r"[A-Z]?[a-z]{15,23}", word):
+            return ""
     return ' title="' + (title if len(title) <= 48 else title[:47] + "…") + '"'
 
 

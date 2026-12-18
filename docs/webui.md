@@ -25,8 +25,10 @@ For that job, `seq=17` in the terminal and `#17` in **Jobs → Logs**
 identify the same stored event. Gaps are normal because status events
 and hidden debug lines also take sequence numbers. The terminal only
 shows new activity. Open the job to see earlier messages. The terminal
-can also show shortened book and chapter titles. Review them before
-sharing terminal output.
+can also show shortened book and chapter titles. If a chapter has no
+heading or you select `first_few`, its title may include the opening
+words of the chapter. Review terminal output before sharing it, or use
+**Copy logs** in Jobs to omit chapter titles.
 
 The job's total time includes time spent waiting in the queue. A separate
 estimate in the job details covers the remaining synthesis time. It uses

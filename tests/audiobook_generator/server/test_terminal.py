@@ -18,10 +18,10 @@ class WaitingFake(Fake):
 
 
 class TerminalTests(Base):
-    def test_terminal_omits_body_title_after_symbols_but_keeps_heading(self):
+    def test_body_titles_and_headings_stay_in_terminal_feedback(self):
         from tests.quality.books import BOOKS, write_book
 
-        body = "这是不应出现在日志中的私人内容。"
+        body = "清晨的阳光穿过树林。" * 7
         heading = "雨后的清晨"
         chapters = [
             ("one.xhtml", "1", "Untitled", f"<p>***</p><p>{body}</p>"),
@@ -31,14 +31,21 @@ class TerminalTests(Base):
         with patch.dict(BOOKS, zh=chapters):
             write_book(path, "zh")
         upload = self.client.post("/api/books", files={"file": (path.name, path.read_bytes())})
-        with self.assertLogs("eta.webui", "INFO") as logs:
-            job = self.submit(dict(book_id=upload.json()["book_id"]))
-            detail = self.wait(job["detail_url"])
-        self.assertEqual([c["title"] for c in detail["chapters"]], [body, heading])
-        text = "\n".join(logs.output)
-        self.assertIn("chapter_started chapter=1", text)
-        self.assertNotIn(body, text)
-        self.assertIn(f'title="{heading}"', text)
+        for mode in ("auto", "first_few"):
+            with self.subTest(mode=mode):
+                with self.assertLogs("eta.webui", "INFO") as logs:
+                    job = self.submit(dict(book_id=upload.json()["book_id"], parse={"title_mode": mode}), key=mode)
+                    detail = self.wait(job["detail_url"])
+                self.assertEqual([c["title"] for c in detail["chapters"]], [body[:60], heading])
+                text = "\n".join(logs.output)
+                self.assertRegex(text, f'chapter_started chapter=1 .*title="{body[:47]}…"')
+                self.assertNotIn(body[:48], text)
+                self.assertIn(f'title="{heading}"', text)
+                for public in (str(detail["logs"]), self.client.get(job["events_url"]).text,
+                               self.client.get(job["detail_url"] + "/logs").text,
+                               (self.root / "jobs" / job["job_id"] / "job.log").read_text()):
+                    self.assertNotIn(body[:10], public)
+                    self.assertNotIn(heading, public)
 
     def test_terminal_mirrors_committed_logs_with_private_titles(self):
         self.upload()
@@ -177,6 +184,10 @@ class LabelTests(unittest.TestCase):
             self.assertFalse(title_label(title))
         with patch.dict("os.environ", OPENAI_API_KEY="unusual opaque value"):
             self.assertFalse(title_label("Part 1 unusual opaque value"))
+        for title in ("The Secret Garden", "Introduction to Internationalization"):
+            self.assertEqual(title_label(title), f' title="{title}"')
+        for title in ("secret: CANARY", "token CANARY", "secret abc123", "aBcdEfGhiJkLmNop", "abcdefgh12345678"):
+            self.assertFalse(title_label(title))
         self.assertLess(len(title_label("章节" * 100)), 60)
         for warning in ("metadata_conflict", "mixed"):
             labels = list(startup(["edge", "zh-CN", "CANARY", "zh", None, "CANARY", warning], 2, None))

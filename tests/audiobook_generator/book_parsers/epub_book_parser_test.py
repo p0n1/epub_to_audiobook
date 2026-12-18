@@ -451,7 +451,6 @@ class TestEpubParserRegressions(unittest.TestCase):
                 self.assertEqual([c.text for c in chapters], [
                     "Opening", "Title|One|" + word + ("|" if newline == "single" else " ") + "now",
                     "Second|beautiful!—Great\u200b\u200c\u200d" + suffix])
-                self.assertEqual([c._explicit_title for c in chapters[1:]], [title != "first_few"] * 2)
                 self.assertEqual([c.display_title for c in chapters][1:], {
                     "auto": ["First", "Second"], "tag_text": ["Title One", "Second"],
                     "first_few": [c.text.replace("|", " ")[:60] for c in chapters[1:]],
@@ -962,7 +961,6 @@ class TestEpubParserRegressions(unittest.TestCase):
             chapter, = self.parser.get_parsed_chapters(" @BRK#")
             self.assertEqual(chapter.text, "Read this.")
             self.assertEqual(chapter.display_title, "Raw: A Tale!")
-            self.assertTrue(chapter._explicit_title)
 
     def test_generic_and_generated_raw_titles_fall_back_to_clean_body(self):
         self.add_chapter("chapter", "<body><script>Hidden</script><p>Opening words.</p></body>")
@@ -976,7 +974,6 @@ class TestEpubParserRegressions(unittest.TestCase):
                 self.book.items[0].content = f"<html><head><title>{title}</title></head></html>"
                 chapter, = self.parser.get_parsed_chapters(" ")
                 self.assertEqual(chapter.display_title, "Opening words.")
-                self.assertFalse(chapter._explicit_title)
 
     def test_generated_ids_are_allowed_in_toc_and_headings_but_symbols_are_not(self):
         self.add_chapter("a", "<body><h1>Heading</h1></body>")

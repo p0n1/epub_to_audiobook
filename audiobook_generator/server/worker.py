@@ -568,11 +568,8 @@ def run_conversion_worker(config, spec, cancel, pipe):
         if snapshot(job, inspection)["digest"] != spec["plan"]["digest"]:
             raise Problem(409, "stale_plan")
         settings = job.config
-        # Only signal eligibility over IPC. Never log excerpts used as chapter titles.
-        log.titled = {
-            c.idx for c in inspection.chapters
-            if c.idx in job._explicit_titles and terminal.title_label(c.title)
-        }
+        # Check worker-local credentials here. Only eligibility crosses IPC.
+        log.titled = {c.idx for c in inspection.chapters if terminal.title_label(c.title)}
         log.narration = terminal.narration(
             settings.tts, settings.language,
             settings.model_name if settings.tts == "piper" else settings.voice_name,

@@ -335,10 +335,7 @@ class EpubBookParser(BaseBookParser):
                 blocks = doc.blocks[start:end]
                 paragraphs = list(self._paragraphs(blocks, rules))
                 label = labels.get(start, "" if split else hints.get(spine_index, ""))
-                explicit_title = self._explicit_title(doc, blocks, label, split)
-                display = explicit_title if explicit_title is not None else self._fallback_title(
-                    blocks, paragraphs, rules
-                )
+                display = self._display_title(doc, blocks, label, split, paragraphs, rules)
                 if break_string.strip() == BREAK_MARKER:
                     text = MarkedText(tuple(self._convert(p) for p in paragraphs))
                 else:
@@ -350,8 +347,7 @@ class EpubBookParser(BaseBookParser):
                 else:
                     logger.info("Skipping empty chapter after cleanup at %s", doc.path)
                 key = (doc.path, spine_index, start, end) if split else None
-                yield ParsedChapter(idx, self._convert(display), text, doc.path, spine_index, key,
-                                    _explicit_title=explicit_title is not None)
+                yield ParsedChapter(idx, self._convert(display), text, doc.path, spine_index, key)
 
     def _paragraphs(self, blocks, rules, for_title=False):
         for block in blocks:
@@ -371,7 +367,7 @@ class EpubBookParser(BaseBookParser):
                     if cleaned:
                         yield cleaned
 
-    def _explicit_title(self, doc, blocks, label, split) -> str | None:
+    def _display_title(self, doc, blocks, label, split, paragraphs, rules):
         if self.config.title_mode == "tag_text":
             if not split and not _symbol_only(doc.title):
                 return doc.title
@@ -413,11 +409,8 @@ class EpubBookParser(BaseBookParser):
                 if (_effective(title) and title not in rejected and title.casefold() not in _GENERIC_TITLES
                         and title.casefold() != book_title.casefold() and not _DOCUMENT_ID.fullmatch(title)):
                     return title
-        return None
-
-    def _fallback_title(self, blocks, paragraphs, rules):
-        if self.config.title_mode == "auto" and any(b.text != b.title_text for b in blocks):
-            paragraphs = self._paragraphs(blocks, rules, for_title=True)
+            if any(b.text != b.title_text for b in blocks):
+                paragraphs = self._paragraphs(blocks, rules, for_title=True)
         prefix = _label(" ".join(dropwhile(_symbol_only, paragraphs)))[:60].strip()
         return "Untitled" if _symbol_only(prefix) else prefix
 
