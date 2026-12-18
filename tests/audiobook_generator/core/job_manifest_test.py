@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import subprocess
 import threading
 import unittest
@@ -9,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from audiobook_generator.book_parsers.base_book_parser import BaseBookParser
 from audiobook_generator.config.general_config import GeneralConfig
-from audiobook_generator.core import audio_io
+from audiobook_generator.core import audio_io, job_manifest
 from audiobook_generator.core.conversion_service import ConversionService
 from audiobook_generator.core.cover_image import CoverImage
 from audiobook_generator.core.job_manifest import directory_lock
@@ -505,6 +506,74 @@ class ManifestTests(unittest.TestCase):
         self.config.voice_name = "new"
         self.assertFalse(self.convert(chapter_indices=[2]).book_ready)
         self.assertEqual(set(self.manifest()["chapters"]), {"2"})
+
+    def test_legacy_m4b_migration_ignores_unsafe_names_and_links(self):
+        self.convert()
+        old = self.manifest()
+        self.config.implicit_output = self.config.skip_existing = True
+        outside = self.root / "outside.m4b"
+        outside.write_bytes(b"personal")
+        (self.folder / "link.m4b").symlink_to(outside)
+        (self.folder / "hard.m4b").hardlink_to(outside)
+        for name in ("../outside.m4b", str(outside), "link.m4b", "hard.m4b",
+                     "bad\\name.m4b", "bad:name.m4b", "bad\x00.m4b", ".m4b", "notes.txt"):
+            with self.subTest(name=name):
+                if name in (".m4b", "notes.txt") or (
+                    os.name != "nt" and name in ("bad\\name.m4b", "bad:name.m4b")
+                ):
+                    (self.folder / name).write_bytes(b"personal")
+                self.path.write_text(json.dumps(dict(old, m4b_filename=name)))
+                self.convert()
+                self.assertNotIn(name, self.manifest()["output_hashes"])
+
+    @patch("audiobook_generator.core.conversion_service.package_m4b", side_effect=OSError("failed"))
+    def test_legacy_m4b_failed_repack_keeps_original_digest(self, package):
+        self.convert()
+        target = self.folder / "Test_Book.m4b"
+        target.write_bytes(b"original")
+        self.path.write_text(json.dumps(dict(self.manifest(), m4b_filename=target.name)))
+        self.config.implicit_output = self.config.skip_existing = self.config.output_m4b = True
+        with self.assertRaises(OSError):
+            self.convert()
+        saved = self.manifest()
+        self.assertEqual(saved["output_hashes"][target.name], hashlib.sha256(b"original").hexdigest())
+        target.write_bytes(b"personal")
+        saved.update(m4b_filename=target.name, m4b_sha256=hashlib.sha256(b"personal").hexdigest())
+        self.path.write_text(json.dumps(saved))
+        with self.assertRaises(job_manifest.UnsafeDefaultOutput):
+            self.convert()
+        package.assert_called_once()
+
+    @patch("audiobook_generator.core.conversion_service.package_m4b")
+    def test_legacy_m4b_survives_intermediate_conversion(self, package):
+        def package_audio(files, path, **kwargs):
+            Path(path).write_text(kwargs["bitrate"])
+            return path
+
+        package.side_effect = package_audio
+        self.config.output_m4b = True
+        target = Path(self.convert().m4b_path)
+        self.assertNotIn("output_hashes", self.manifest())
+        self.assertNotIn("m4b_sha256", self.manifest())
+        original = target.read_bytes()
+        self.speak.reset_mock()
+        self.config.implicit_output = self.config.skip_existing = True
+        self.config.output_m4b = False
+        with patch.object(job_manifest, "file_digest", wraps=job_manifest.file_digest) as digest:
+            self.assertTrue(self.convert().book_ready)
+            self.assertEqual(sum(call.args[0] == target for call in digest.call_args_list), 1)
+        self.assertEqual(self.manifest()["output_hashes"][target.name], hashlib.sha256(original).hexdigest())
+
+        self.config.output_m4b = True
+        self.config.m4b_bitrate = "96k"
+        target.write_bytes(b"personal")
+        with self.assertRaisesRegex(ValueError, "explicit"):
+            self.convert()
+        self.assertEqual(target.read_bytes(), b"personal")
+        target.write_bytes(original)
+        self.assertTrue(self.convert().book_ready)
+        self.assertEqual(target.read_text(), "96k")
+        self.speak.assert_not_called()
 
     @patch("audiobook_generator.core.conversion_service.package_m4b")
     def test_subset_identity_and_bitrate_only_repackaging(self, package):

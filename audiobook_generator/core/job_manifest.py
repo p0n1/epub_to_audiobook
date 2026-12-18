@@ -178,6 +178,7 @@ class JobManifest:
         self.indices = indices
         self.cover_name = cover_name
         self.targets = {}
+        self._legacy_package = None
         if config.implicit_output:
             if config.output_text:
                 selected = set(indices)
@@ -225,24 +226,39 @@ class JobManifest:
                  and r.get("audio_sha256")}
         owned.update(audio)
         package = previous.get("m4b_filename")
-        if isinstance(package, str) and previous.get("m4b_sha256"):
-            owned[package] = previous["m4b_sha256"]
+        if (isinstance(package, str) and not any(c in package for c in "/\\:\x00")
+                and Path(package).suffix == ".m4b" and package not in owned):
+            if previous.get("m4b_sha256"):
+                owned[package] = previous["m4b_sha256"]
+            elif "m4b_sha256" not in previous and "output_hashes" not in previous:
+                self._legacy_package = package
         for name, content_hash in self.targets.items():
             path = self.path.parent / name
             try:
-                mode = path.lstat().st_mode
+                info = path.lstat()
             except FileNotFoundError:
                 continue
-            if not stat.S_ISREG(mode):
+            if not stat.S_ISREG(info.st_mode):
                 raise UnsafeDefaultOutput()
             if name in audio:  # Recorded audio can be damaged and need regeneration.
                 continue
-            if name == package and name.endswith(".m4b") and name not in owned:
-                continue  # Older CLI manifests recorded only the package name.
+            if name == self._legacy_package and info.st_nlink == 1 and info.st_size:
+                continue
             prior_hash = owned.get(name)
             if not (content_hash or prior_hash) or file_digest(path) not in (content_hash, prior_hash):
                 raise UnsafeDefaultOutput()
         self.data["output_hashes"] = owned
+
+    def _migrate_legacy_package(self):
+        # Hash once under the publication lock, before even a failed retry
+        # can replace the old CLI manifest with one lacking the package name.
+        path = self.path.parent / self._legacy_package
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size:
+            self.data["output_hashes"][path.name] = file_digest(path)
 
     def _plan(self, previous):
         records = {}
@@ -344,6 +360,8 @@ class JobManifest:
                     or self._plan(previous) != self.skips):
                 raise ValueError("Conversion plan changed during confirmation. Retry to recalculate cost.")
             if not self.config.preview:
+                if self._legacy_package:
+                    self._migrate_legacy_package()
                 result.manifest_path = str(self.path)
                 self._write()
             try:
