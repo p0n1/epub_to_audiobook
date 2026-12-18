@@ -84,9 +84,10 @@ with them for future runs. Use a separate folder for each book or voice.
 ### Check the voice
 
 Edge and Azure automatically choose a matching voice for recognized
-Chinese books when you leave both language and voice unset. Check the
-preview for bilingual books or incorrect metadata. To override the choice,
-pass a language explicitly.
+Chinese books when you leave both language and voice unset. The preview
+flags English labels that conflict with Chinese text. If it finds both
+Chinese and English passages, check the selected voice and choose a
+language before converting.
 
 ```sh
 epub-to-audiobook book.epub --language zh-TW --preview
@@ -160,8 +161,9 @@ Check the exit code before parsing stdout. A successful preview writes
 one JSON object. Human-readable logs go to stderr.
 
 - Read `chapters` for each chapter’s `idx`, `title` and `char_count`.
-- Compare `book_language` with `language` and `voice_name`. If there is a
-  `suggested_language`, ask before switching and preview the new settings.
+- Compare `book_language` with `language` and `voice_name`. Check
+  `book_language_warning` for conflicting metadata or a bilingual book.
+  Ask before switching to a `suggested_language` and preview the new settings.
 - Check `selected_chapters`, `total_chars` and `cost_estimate.kind`
   (`free`, `estimated` or `unknown`). An unknown amount is `null`.
 - Confirm the destination and any spending with the user before synthesis.

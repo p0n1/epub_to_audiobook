@@ -318,6 +318,7 @@ class EpubBookParser(BaseBookParser):
                 # Removed anchors must not be recovered on unrelated headings.
                 doc.excluded_ids.update(_anchor_names(doc.body))
             inline_notes = self._process_footnotes([(doc.path, doc.body) for doc in documents])
+        self.has_inline_notes = any(inline_notes.values())
 
         indexed = []
         for doc in documents:

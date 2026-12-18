@@ -79,10 +79,13 @@ remaining work after a failure.
 Changing the interface language only changes the controls. With default
 Edge or Azure settings, Studio selects a matching voice for recognized
 Chinese books and refreshes the quote. You can override the language or
-voice. Reusing a job keeps its settings. If Studio suggests a
-different narration language for Edge or Azure, you can keep your choice
-or switch and review the updated voice and quote. Check multilingual
-books by hand. A book's metadata can be wrong.
+voice. Reusing a job keeps its settings.
+
+If the book is labeled English but the sampled text is clearly Chinese,
+Studio explains the conflict. For a generic Chinese label, traditional
+characters can lead to a Taiwanese Mandarin voice. When Studio detects
+both Chinese and English passages, it keeps your current settings.
+Try a short chapter in each language and review the quote after any change.
 
 ### Recover from a failed chapter
 

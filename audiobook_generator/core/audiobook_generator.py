@@ -60,6 +60,7 @@ def _preview(job, inspection):
         schema_version=1, book_title=inspection.book_title, book_author=inspection.book_author,
         book_language=inspection.book_language, language_source=inspection.language_source,
         suggested_language=inspection.suggested_language,
+        declared_language=inspection.declared_language, book_language_warning=inspection.book_language_warning,
         tts=config.tts, language=redact_credentials(config.language) if config.language else config.language,
         voice_name=redact_credentials(config.voice_name) if config.voice_name else config.voice_name,
         model_name=redact_credentials(config.model_name) if config.model_name else config.model_name,
@@ -220,7 +221,16 @@ class AudiobookGenerator:
 
             logger.info("Book title: %s", self.book_title)
             logger.info("Book author: %s", self.book_author)
-            if inspection.book_language:
+            if inspection.book_language_warning == "mixed":
+                logger.warning(
+                    "The text appears to contain mixed Chinese and English (metadata: %s). "
+                    "Check --language and --voice_name before synthesis. No settings were changed.",
+                    inspection.declared_language or "unknown",
+                )
+            elif inspection.book_language_warning == "metadata_conflict":
+                logger.warning("Book language: %s (text) conflicts with EPUB metadata (%s). Check the narration voice.",
+                               inspection.book_language, inspection.declared_language)
+            elif inspection.book_language:
                 logger.info("Book language: %s (%s)", inspection.book_language, inspection.language_source)
             else:
                 logger.info("Book language: unknown")

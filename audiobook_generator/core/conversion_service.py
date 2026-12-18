@@ -16,7 +16,7 @@ from audiobook_generator.book_parsers.base_book_parser import (
     ParsedChapter,
     get_book_parser,
 )
-from audiobook_generator.book_parsers.language import book_language
+from audiobook_generator.book_parsers.language import LanguageHint, detect_book_language
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core import audio_tools
 from audiobook_generator.core.audio_io import (
@@ -114,6 +114,8 @@ class BookInspection:
     book_language: str | None = None
     language_source: str | None = None
     suggested_language: str | None = None
+    declared_language: str | None = None
+    book_language_warning: str | None = None
 
 
 @dataclass
@@ -315,21 +317,20 @@ class ConversionService:
     @contextmanager
     def _read_book(self, config: GeneralConfig):
         auto = config.auto_language and not config.voice_name and config.tts in ("edge", "azure")
-        chapters = None
+        chapters = hint = None
         with self._parser_context():
             parser = self._book_parser_factory(config)
             tag = getattr(parser, "get_book_language", lambda: None)()
-            hint = book_language(tag, ())
-            if auto and not hint[0]:
+            if auto:
                 # Both Microsoft engines use the same paragraph markers. Detect
                 # the language before the provider chooses its default voice.
                 chapters = _chapters(parser, MICROSOFT_BREAK)
-                hint = book_language(None, chapters)
-        if auto and hint[0] and hint[0].split("-")[0] == "zh":
-            selected = suggested_language(config, hint[0])
+                hint = detect_book_language(tag, chapters)
+        if hint and not hint.mixed and hint.language and hint.language.split("-")[0] == "zh":
+            selected = suggested_language(config, hint.language)
             if selected:
                 config.language = selected
-                if config.footnote_mode == "inline":
+                if config.footnote_mode == "inline" and getattr(parser, "has_inline_notes", True):
                     chapters = None  # Localize inserted note labels too.
         provider = self._tts_provider_factory(config)
         try:
@@ -337,8 +338,8 @@ class ConversionService:
             with self._parser_context():
                 if chapters is None or break_string != MICROSOFT_BREAK:
                     chapters = _chapters(parser, break_string)
-                    if not hint[0]:
-                        hint = book_language(None, chapters)
+                    if hint is None:
+                        hint = detect_book_language(tag, chapters)
                 metadata = (parser.get_book_title(), parser.get_book_author(), parser.get_book_cover(), hint)
             yield metadata, provider, chapters
         finally:
@@ -346,7 +347,7 @@ class ConversionService:
 
     @staticmethod
     def _inspect(
-        book_title: str, book_author: str, cover: CoverImage | None, hint,
+        book_title: str, book_author: str, cover: CoverImage | None, hint: LanguageHint,
         provider: BaseTTSProvider,
         chapters: list[ParsedChapter],
         indices: Sequence[int], skipped=(), *, config,
@@ -366,7 +367,11 @@ class ConversionService:
         else:
             amount = provider.estimate_cost(billable)
             estimate = CostEstimate("free") if provider.is_free() else CostEstimate("estimated", amount)
-        language, source = hint
+        warning = None
+        if hint.mixed:
+            warning = "mixed"
+        elif hint.metadata and hint.language and hint.metadata.split("-")[0] != hint.language.split("-")[0]:
+            warning = "metadata_conflict"
         return BookInspection(
             book_title=book_title,
             book_author=book_author,
@@ -376,9 +381,11 @@ class ConversionService:
             estimated_cost=amount,
             is_free=estimate.kind == "free",
             cost_estimate=estimate,
-            book_language=language,
-            language_source=source,
-            suggested_language=suggested_language(config, language),
+            book_language=hint.language,
+            language_source=hint.source,
+            suggested_language=None if hint.mixed else suggested_language(config, hint.language),
+            declared_language=hint.metadata,
+            book_language_warning=warning,
         )
 
     def inspect_book(self, config: GeneralConfig) -> BookInspection:

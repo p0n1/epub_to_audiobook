@@ -320,6 +320,25 @@ class WorkerCleanupTests(unittest.TestCase):
 
 
 class ApiEnrichmentTests(Base):
+    def test_inspect_warns_on_incorrect_and_mixed_language_without_changing_quote(self):
+        from tests.quality.books import BOOKS, write_book
+
+        zh = "这是一个安静的小村庄，我们一直住在这里，他们已经回来了。" * 40
+        mixed = "这是一个安静的小村庄，我们一直住在这里。 We have always lived in this quiet village. " * 40
+        for tag, text, warning, suggestion in (("en", zh, "metadata_conflict", "zh-CN"), ("zh", mixed, "mixed", None)):
+            path = Path(self.temp.name, "sample.epub")
+            with patch.dict(BOOKS, {tag: [("story.xhtml", "Story", "Story", f"<p>{text}</p>")]}):
+                write_book(path, tag)
+            upload = self.client.post("/api/books", files={"file": (path.name, path.read_bytes())})
+            url = "/api/books/" + upload.json()["book_id"]
+            settings = dict(tts=dict(id="edge", options={}))
+            info = self.client.post(url + "/inspect", json=settings).json()
+            self.assertEqual((info["book_language"], info["declared_language"], info["book_language_warning"],
+                              info["suggested_language"]), ("zh", tag, warning, suggestion))
+            quote = self.client.post(url + "/quote", json=dict(settings, inspection_id=info["inspection_id"]))
+            self.assertEqual(quote.json()["quote_fingerprint"], info["quote_fingerprint"])
+        self.assertFalse((self.root / "calls").exists())
+
     def test_inspection_language_is_advisory(self):
         from tests.quality.books import write_book
 

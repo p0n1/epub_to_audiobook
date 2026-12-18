@@ -76,9 +76,16 @@ quote and creation. Include the inspection ID for a selection of one-based
 indices. Omit `chapter_indices` for the whole book.
 
 The CLI and Studio can choose a Chinese voice automatically. API clients
-control this choice themselves. Inspection returns `book_language`, `language_source` (`metadata` or
-`text`) and `suggested_language`. These fields can be null. An Edge or Azure
-language suggestion is advisory. To accept one, change the language, clear
+control this choice themselves. Inspection returns `declared_language`
+(normalized EPUB tag), `book_language` (best available hint),
+`language_source` (`metadata` or `text`) and `suggested_language`.
+`book_language_warning` can flag a conflict between the tag and the
+sampled text (`metadata_conflict`) or Chinese and English passages (`mixed`).
+For `mixed`, the hint may still contain the declared language. Show the
+user a choice even if `suggested_language` is null. These fields can be
+null and older servers may omit them.
+
+An Edge or Azure language suggestion is advisory. To accept one, change the language, clear
 any incompatible voice or choose a matching one, then inspect and quote
 again before submitting.
 

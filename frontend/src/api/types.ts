@@ -130,6 +130,8 @@ export interface Quote {
 export interface Inspection extends Book, Quote {
   inspection_id: string;
   book_language?: string | null;
+  declared_language?: string | null;
+  book_language_warning?: "mixed" | "metadata_conflict" | null;
   language_source?: "metadata" | "text" | null;
   suggested_language?: string | null;
   total_chapters: number;

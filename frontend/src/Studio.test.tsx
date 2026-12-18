@@ -9,6 +9,7 @@ import {
 import { beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { api } from "./api/client";
+import type { Inspection } from "./api/types";
 import { field, job, provider, quote } from "./fixtures";
 import {
   auth,
@@ -43,11 +44,11 @@ it("prefers available Edge on first use and reset, but remembers a paid provider
   expect(screen.getByText("Edge")).toHaveAttribute("aria-pressed", "true");
 });
 
-function narration(id = "edge", language = "zh", suggestion = "zh-CN") {
+function narration(id = "edge", language = "zh", suggestion = "zh-CN", hint: Partial<Inspection> = {}) {
   history.replaceState(null, "", "/books/b");
   vi.spyOn(api, "status").mockResolvedValue(auth);
   const fields = [
-    field("language", { default: "en-US", enum: ["en-US", "zh-CN", "ja-JP"] }),
+    field("language", { default: "en-US", enum: ["en-US", "zh-CN", "zh-TW", "ja-JP"] }),
     field("voice_name", { label: "Voice name", choices: { source: "voices", depends_on: ["language"] } }),
   ];
   vi.mocked(api.providers).mockResolvedValue({
@@ -55,7 +56,10 @@ function narration(id = "edge", language = "zh", suggestion = "zh-CN") {
     providers: [{ ...provider, id, options_schema: { version: 1, fields } }],
   });
   vi.spyOn(api, "choices").mockImplementation(async (_, _source, params) => {
-    const value = params.get("language") === "zh-CN" ? "zh-CN-YunxiNeural" : "en-US-GuyNeural";
+    const value = ({
+      "zh-CN": "zh-CN-YunxiNeural",
+      "zh-TW": "zh-TW-HsiaoChenNeural",
+    })[params.get("language")!] ?? "en-US-GuyNeural";
     const items = [{ value, label: value }];
     if (params.get("language") === "en-US")
       items.push({ value: "en-US-JennyNeural", label: "Jenny" });
@@ -65,6 +69,7 @@ function narration(id = "edge", language = "zh", suggestion = "zh-CN") {
     ...book, ...quote, chapters, total_chapters: 3, inspection_id: String(tts.options.language),
     book_language: language, language_source: "metadata" as const,
     suggested_language: tts.options.language === "en-US" ? suggestion : null,
+    ...hint,
   }));
   const price = vi.spyOn(api, "quote").mockResolvedValue(quote);
   const create = vi.spyOn(api, "create").mockResolvedValue(job);
@@ -103,6 +108,55 @@ it("keeps non-Chinese suggestions advisory", async () => {
   expect(screen.getByLabelText("Narration language")).toHaveValue("en-US");
 });
 
+it("keeps the voice and omits suggestions for mixed Chinese and English text", async () => {
+  const { inspect } = narration("edge", "zh", "zh-CN", { book_language_warning: "mixed" });
+  render(<App />);
+  expect(await screen.findByText(/mixes Chinese and English/)).toBeVisible();
+  expect(screen.getByLabelText("Narration language")).toHaveValue("en-US");
+  expect(screen.queryByText(/Switch narration|Automatically selected|Book language/)).toBeNull();
+  expect(inspect).toHaveBeenCalledTimes(1);
+  await click("Interface language");
+  selectOption("中文");
+  expect(screen.getByText(/中英混排/)).toBeVisible();
+});
+
+const conflict = {
+  declared_language: "en",
+  book_language_warning: "metadata_conflict",
+  language_source: "text",
+} as const;
+
+it("explains a metadata conflict once after matching Chinese text and refreshing the quote", async () => {
+  const { inspect, create } = narration("edge", "zh", "zh-CN", conflict);
+  inspect.mockResolvedValueOnce({
+    ...book, ...quote, chapters, total_chapters: 3, inspection_id: "original", book_language: "en",
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  expect(screen.getByText("Create audiobook")).toBeEnabled();
+  fireEvent.change(screen.getByLabelText("Footnotes"), { target: { value: "remove" } });
+  expect(screen.queryByText("Create audiobook")).toBeNull();
+  expect(await screen.findByLabelText(/I accept/, {}, { timeout: 2500 })).not.toBeChecked();
+  expect(screen.getByText("Create audiobook")).toBeDisabled();
+  expect(screen.getByText(/EPUB metadata says en/)).toHaveTextContent("Automatically selected zh-CN");
+  expect(screen.queryByText(/Switch narration|may not match|Book language/)).toBeNull();
+  expect(screen.getByLabelText("Voice name")).toHaveValue("zh-CN-YunxiNeural");
+  await click("Undo automatic choice");
+  expect(await screen.findByText("Switch narration to zh-CN")).toBeVisible();
+  expect(screen.getByLabelText("Voice name")).toHaveValue("en-US-GuyNeural");
+  expect(inspect.mock.calls.map(([, req]) => req.tts.options.language))
+    .toEqual(["en-US", "en-US", "zh-CN", "en-US"]);
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("matches Traditional Chinese text when metadata is generic zh", async () => {
+  narration("azure", "zh-Hant", "zh-TW", { declared_language: "zh", language_source: "text" });
+  render(<App />);
+  expect(await screen.findByText(/Book language · zh-Hant · Estimated from text/, {}, { timeout: 2500 })).toBeVisible();
+  expect(screen.getByText(/Automatically selected zh-TW/)).toBeVisible();
+  expect(screen.getByLabelText("Voice name")).toHaveValue("zh-TW-HsiaoChenNeural");
+});
+
 it("waits for the matching voice, then restores defaults for the next book", async () => {
   const { inspect } = narration();
   let release!: () => void;
@@ -126,7 +180,7 @@ it("waits for the matching voice, then restores defaults for the next book", asy
 });
 
 it("preserves a reused English narration setting even when it equals the default", async () => {
-  narration();
+  narration("edge", "zh", "zh-CN", conflict);
   history.replaceState(null, "", "/jobs/a");
   vi.mocked(api.detail).mockResolvedValue({
     ...job,
@@ -135,6 +189,7 @@ it("preserves a reused English narration setting even when it equals the default
   render(<App />);
   await click("Reuse settings");
   expect(await screen.findByText("Switch narration to zh-CN")).toBeVisible();
+  expect(screen.getByText(/EPUB metadata says en/)).toHaveTextContent("Chinese");
   expect(screen.getByLabelText("Narration language")).toHaveValue("en-US");
 });
 

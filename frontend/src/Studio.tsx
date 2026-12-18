@@ -256,7 +256,19 @@ function Editor({
     350,
   );
   const info = inspection.data;
-  const suggested = info?.suggested_language;
+  const mixed = info?.book_language_warning === "mixed";
+  const conflict = info?.book_language_warning === "metadata_conflict";
+  const suggested =
+    mixed || (conflict && !info.suggested_language?.startsWith("zh-"))
+      ? null
+      : info?.suggested_language;
+  const automatic = narration === "auto" && !suggested;
+  const conflictNote = conflict && (info.declared_language
+    ? t(
+        `EPUB metadata says ${info.declared_language}, but the text appears to be Chinese.`,
+        `EPUB 元数据标注为 ${info.declared_language}，正文主要是中文。`,
+      )
+    : t("The text appears to be Chinese despite the EPUB language tag.", "EPUB 语言标注与中文正文不符。"));
   function switchLanguage(language: string) {
     setNarration("manual");
     setValues((v) => change(provider, v, "language", language));
@@ -473,9 +485,16 @@ function Editor({
               {book && (
                 <BookCard key={id} book={book} bytes={upload?.size_bytes} />
               )}
-              {(info?.book_language || narration === "auto") && (
-                <div className={suggested || narration === "auto" ? "notice" : ""}>
-                  {info?.book_language && (
+              {mixed ? (
+                <p className="notice" role="status">
+                  {t(
+                    "This book mixes Chinese and English. Check that the voice can read both languages.",
+                    "检测到中英混排。请确认所选声音适合朗读这两种语言。",
+                  )}
+                </p>
+              ) : info?.book_language && (
+                <div className={suggested || conflict || narration === "auto" ? "notice" : ""}>
+                  {!conflict && (
                     <small>
                       {t("Book language", "书籍语言")} · {info.book_language} ·{" "}
                       {info.language_source === "text"
@@ -483,37 +502,43 @@ function Editor({
                         : t("EPUB metadata", "EPUB 元数据")}
                     </small>
                   )}
-                  {narration === "auto" && !suggested && (
+                  {automatic ? (
                     <div className="row justify-between mt-2">
                       <p role="status">
-                        {t(
-                          `Automatically selected ${options.language} to match this Chinese book.`,
-                          `检测到中文书籍，已自动选择 ${options.language} 朗读。`,
-                        )}
+                        {conflictNote
+                          ? t(
+                              `${conflictNote} Automatically selected ${options.language}.`,
+                              `${conflictNote}已自动选择 ${options.language} 朗读。`,
+                            )
+                          : t(
+                              `Automatically selected ${options.language} to match this Chinese book.`,
+                              `检测到中文书籍，已自动选择 ${options.language} 朗读。`,
+                            )}
                       </p>
                       <button type="button" onClick={() => switchLanguage("en-US")}>
-                        {t("Switch narration to en-US", "切换朗读语言为 en-US")}
+                        {conflict
+                          ? t("Undo automatic choice", "撤销自动选择")
+                          : t("Switch narration to en-US", "切换朗读语言为 en-US")}
                       </button>
                     </div>
+                  ) : (suggested || conflict) && (
+                    <p className="my-2">
+                      {conflictNote || t(
+                        "The selected voice may not match this book. Check the narration language and voice before starting.",
+                        "所选声音可能与书籍语言不符。开始前请核对朗读语言和声音。",
+                      )}
+                    </p>
                   )}
                   {suggested && (
-                    <>
-                      <p className="my-2">
-                        {t(
-                          "The selected voice may not match this book. Check the narration language and voice before starting.",
-                          "所选声音可能与书籍语言不符。开始前请核对朗读语言和声音。",
-                        )}
-                      </p>
-                      <div className="row justify-between">
-                        <strong>{[options.language, options.voice_name].filter(Boolean).join(" · ")}</strong>
-                        <button
-                          type="button"
-                          onClick={() => switchLanguage(suggested)}
-                        >
-                          {t(`Switch narration to ${suggested}`, `切换朗读语言为 ${suggested}`)}
-                        </button>
-                      </div>
-                    </>
+                    <div className="row justify-between">
+                      <strong>{[options.language, options.voice_name].filter(Boolean).join(" · ")}</strong>
+                      <button
+                        type="button"
+                        onClick={() => switchLanguage(suggested)}
+                      >
+                        {t(`Switch narration to ${suggested}`, `切换朗读语言为 ${suggested}`)}
+                      </button>
+                    </div>
                   )}
                 </div>
               )}

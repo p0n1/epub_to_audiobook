@@ -277,6 +277,8 @@ class InspectionResponse(QuoteResponse):
     book_language: str | None
     language_source: Literal["metadata", "text"] | None
     suggested_language: str | None
+    declared_language: str | None
+    book_language_warning: Literal["mixed", "metadata_conflict"] | None
     book_title: str
     book_author: str
     cover_url: str | None

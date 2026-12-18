@@ -82,12 +82,12 @@ class BookSnapshots(unittest.TestCase):
 # original XHTML without artwork or stylesheets.
 class CorpusSnapshots(unittest.TestCase):
     def test_book_language_and_voice_suggestions(self):
-        for name, language, suggestion in (
-            ("zh_daodejing_pg7337", "zh", "zh-CN"),
-            ("ja_rashomon_pg1982", "ja", "ja-JP"),
-            ("es_quijote_excerpt", "es", "es-ES"),
-            ("fr_candide_excerpt", "fr", "fr-FR"),
-            ("se_frankenstein_excerpt", "en", None),
+        for name, language, source, suggestion in (
+            ("zh_daodejing_pg7337", "zh-Hant", "text", "zh-TW"),
+            ("ja_rashomon_pg1982", "ja", "metadata", "ja-JP"),
+            ("es_quijote_excerpt", "es", "metadata", "es-ES"),
+            ("fr_candide_excerpt", "fr", "metadata", "fr-FR"),
+            ("se_frankenstein_excerpt", "en", "metadata", None),
         ):
             with self.subTest(book=name):
                 path = Path(__file__).with_name("corpus") / (name + ".epub")
@@ -95,7 +95,8 @@ class CorpusSnapshots(unittest.TestCase):
                                        tts="edge", language="en-US", preview=True)
                 info = ConversionService().inspect_book(config)
                 self.assertEqual((info.book_language, info.language_source, info.suggested_language),
-                                 (language, "metadata", suggestion))
+                                 (language, source, suggestion))
+                self.assertIsNone(info.book_language_warning)
                 self.assertEqual((config.language, config.voice_name), ("en-US", None))
 
     def read(self, name, mode="keep", **options):

@@ -322,6 +322,61 @@ class TestAudiobookGenerator(unittest.TestCase):
             self.assertNotIn("online", str(logs.output))
             self.assertEqual(len(calls), 1)
 
+    def test_bad_metadata_preview_and_real_plan_agree_on_inline_notes(self):
+        from audiobook_generator.tts_providers.edge_tts_provider import EdgeTTSProvider
+        from tests.quality.books import BOOKS, write_book
+
+        path = Path(self.output_folder) / "book.epub"
+        first, notes = BOOKS["zh"]
+        prose = "这是一个安静的小村庄，我们一直住在这里，他们已经回来了。" * 40
+        with patch.dict(BOOKS, en=[(*first[:3], first[3] + f"<p>{prose}</p>"), notes]):
+            write_book(path)
+        self.config.input_file = str(path)
+        self.config.title_mode, self.config.newline_mode = "auto", "double"
+        self.config.footnote_mode = "inline"
+        self.config.tts, self.config.language = "edge", "en-US"
+        self.config.auto_language = self.config.preview = self.config.json = True
+        with patch.object(EdgeTTSProvider, "text_to_speech") as speak:
+            speak.side_effect = lambda text, path, tags: Path(path).write_bytes(wav_tone(80, 440).getvalue())
+            with patch("sys.stdout", new_callable=io.StringIO) as out, self.assertLogs(generator.__name__, "WARNING") as logs:
+                self.assertEqual(self.generator.run(), 0)
+                data = json.loads(out.getvalue())
+            self.assertEqual((data["declared_language"], data["book_language"], data["language_source"],
+                              data["book_language_warning"]), ("en", "zh", "text", "metadata_conflict"))
+            self.assertEqual((data["language"], data["voice_name"]), ("zh-CN", "zh-CN-YunxiNeural"))
+            self.assertIsNone(data["suggested_language"])
+            self.assertIn("metadata", str(logs.output))
+            self.assertNotIn(prose[:20], str(logs.output))
+            self.config.preview = self.config.json = False
+            self.assertEqual(self.generator.run(), 0)
+            text = speak.call_args.args[0]
+            self.assertIn("注解：", text)
+            self.assertEqual(len(text), data["billable_chars"])
+            self.config.skip_existing = True
+            self.config.auto_language = False
+            with self.assertLogs(generator.__name__, "ERROR") as logs:
+                self.assertEqual(self.generator.run(), 1)
+            self.assertIn("Manifest conflict", str(logs.output))
+            self.config.language = "zh-CN"
+            self.assertEqual(self.generator.run(), 0)
+            speak.assert_called_once()
+
+    def test_mixed_preview_warns_without_suggesting_a_single_language(self):
+        self.mock_conversion_dependencies()
+        parser = generator.get_book_parser.return_value
+        parser.get_book_language.return_value = "zh"
+        text = "这是一个安静的小村庄，我们一直住在这里。 We have always lived in this quiet village. " * 40
+        parser.get_chapters.return_value = [("One", text)]
+        self.config.tts, self.config.language = "edge", "en-US"
+        self.config.auto_language = self.config.preview = self.config.json = True
+        with patch("sys.stdout", new_callable=io.StringIO) as out, self.assertLogs(generator.__name__, "WARNING") as logs:
+            self.assertEqual(self.generator.run(), 0)
+            data = json.loads(out.getvalue())
+        self.assertEqual((data["book_language_warning"], data["language"], data["suggested_language"]),
+                         ("mixed", "en-US", None))
+        self.assertIn("mixed", str(logs.output).lower())
+        self.assertNotIn(text[:20], str(logs.output))
+
     def test_plain_preview_reports_piper_model_as_voice(self):
         self.mock_conversion_dependencies()
         self.config.preview = True

@@ -633,6 +633,18 @@ class TestEpubParserRegressions(unittest.TestCase):
         self.add_chapter("a", "<p>Table A2 B12 R2D2 in-i8. MP3 word2</p>")
         self.assertEqual(self.parser.get_chapters(" ")[0][1], "Table A2 B12 R2D2 in-i8. MP3 word")
 
+    def test_inline_note_detection_follows_actual_insertions_on_each_parse(self):
+        self.add_chapter("a", "<p>Before.</p>")
+        self.config.footnote_mode = "inline"
+        self.parser.get_chapters(" ")
+        self.assertFalse(self.parser.has_inline_notes)
+        self.add_chapter("b", '<body><p>After[1]</p><p class="footnote">[1] Explanation</p></body>')
+        self.parser.get_chapters(" ")
+        self.assertTrue(self.parser.has_inline_notes)
+        self.config.footnote_mode = "keep"
+        self.parser.get_chapters(" ")
+        self.assertFalse(self.parser.has_inline_notes)
+
     def test_same_file_footnote_modes_and_spoken_markers(self):
         self.add_chapter("chapter", (
             '<body xmlns:epub="http://www.idpf.org/2007/ops">'

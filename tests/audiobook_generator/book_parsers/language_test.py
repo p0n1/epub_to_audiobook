@@ -1,0 +1,89 @@
+import unittest
+
+from audiobook_generator.book_parsers import language
+from audiobook_generator.book_parsers.base_book_parser import ParsedChapter
+
+ZH = "这是一个会讲故事的钟，我们每天都来这里听它讲海边的事。" * 12
+HANT = "書中記載風雲變幻，東邊傳來長長的鐘聲，樹上的鳥兒飛過廣場。" * 12
+EN = "The clock was on the wall and it told us a story about the sea. " * 16
+
+
+def chapters(*texts):
+    return [ParsedChapter(i, "", text) for i, text in enumerate(texts, 1)]
+
+
+class BookLanguageTest(unittest.TestCase):
+    def test_clear_chinese_body_corrects_english_tag_even_after_credits(self):
+        book = chapters("Credits " * 250 + ZH * 40 + "https://example.org/the/story?of=the&in=a " * 50)
+        self.assertEqual(language.book_language("en", book), ("zh", "text"))
+        hint = language.detect_book_language(" EN_us ", book)
+        self.assertEqual((hint.language, hint.source, hint.metadata, hint.mixed), ("zh", "text", "en-US", False))
+
+    def test_generic_chinese_can_be_refined_even_without_modern_phrases(self):
+        self.assertEqual(language.book_language("zh", chapters(HANT)), ("zh-Hant", "text"))
+        book = chapters("這是一個安靜的小村莊，我們在這裡生活了很多年。" * 12)
+        self.assertEqual(language.book_language("zh", book), ("zh-Hant", "text"))
+        for tag in ("zh-CN", "zh-TW", "zh-HK", "zh-Hans", "zh-Hant", "ja", "ko"):
+            with self.subTest(tag=tag):
+                self.assertEqual(language.book_language(tag, chapters(HANT, ZH)), (tag, "metadata"))
+
+    def test_bilingual_books_keep_the_tag_but_signal_a_choice(self):
+        for tag in ("en", "zh-CN", "zh", None):
+            for book in (chapters(EN, ZH), chapters((EN + ZH) * 12)):
+                with self.subTest(tag=tag, chapters=len(book)):
+                    hint = language.detect_book_language(tag, book)
+                    self.assertTrue(hint.mixed)
+                    self.assertEqual((hint.language, hint.source), (tag, "metadata" if tag else None))
+
+    def test_incidental_foreign_text_is_not_bilingual(self):
+        for book in (
+            chapters(ZH * 10, EN[:70]),
+            chapters(ZH, "Mary Bell, John White, Edward West. " * 7, ZH),
+            chapters(ZH, "https://example.org/the/story?of=the&in=a " * 70),
+            chapters(ZH, "*** END OF THE PROJECT GUTENBERG EBOOK *** " + EN * 30),
+            chapters(ZH + " The Full Project Gutenberg License " + EN * 10),
+            chapters("Released under the Project Gutenberg License. " + ZH),
+        ):
+            hint = language.detect_book_language("en", book)
+            self.assertFalse(hint.mixed)
+            self.assertEqual(hint.language, "zh")
+
+    def test_inserted_note_labels_do_not_count_as_a_translation(self):
+        for label in (" (Note: 夜 End of note.) ", "（注解：夜 回到正文）", "（註解：夜 回到正文）"):
+            text = ("这是一个安静的小村庄，我们一直住在这里。" + label) * 50
+            hint = language.detect_book_language("en", chapters(text))
+            self.assertEqual((hint.language, hint.mixed), ("zh", False))
+
+    def test_foreign_prose_and_kanji_are_not_chinese(self):
+        for text in ("東京大学 山田太郎 北京 上海 " * 100, "これは一個の作品です。" * 20, "오늘은 좋은 날입니다." * 30):
+            self.assertNotIn(language.book_language(None, chapters(text))[0], ("zh", "zh-Hant"))
+            self.assertEqual(language.book_language("en", chapters(text)), ("en", "metadata"))
+            self.assertFalse(language.detect_book_language("en", chapters(text, EN)).mixed)
+        book = chapters(*([EN] * 25), "中譯名與致謝。" + ZH[:100])
+        hint = language.detect_book_language("en", book)
+        self.assertEqual((hint.language, hint.mixed), ("en", False))
+
+    def test_samples_a_bounded_number_of_chapters_and_characters(self):
+        reads = []
+        slices = []
+
+        class LongText(str):
+            def __getitem__(self, key):
+                piece = super().__getitem__(key)
+                slices.append(len(piece))
+                return piece
+
+        text = LongText(ZH * 500)
+
+        class LongBook:
+            def __len__(self):
+                return 10**6
+
+            def __getitem__(self, index):
+                reads.append(index)
+                return ParsedChapter(index, "", text)
+
+        self.assertEqual(language.book_language("en", LongBook()), ("zh", "text"))
+        self.assertLessEqual(len(reads), 12)
+        self.assertGreater(max(reads), 900_000)
+        self.assertLessEqual(sum(slices), 30_000)

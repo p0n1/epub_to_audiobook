@@ -249,6 +249,8 @@ def inspect(config, spec):
         book_language=inspection.book_language,
         language_source=inspection.language_source,
         suggested_language=inspection.suggested_language,
+        declared_language=inspection.declared_language,
+        book_language_warning=inspection.book_language_warning,
         chapters=[
             dict(
                 idx=c.idx,

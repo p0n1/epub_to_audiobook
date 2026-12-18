@@ -581,6 +581,7 @@ raise SystemExit(main())
                             schema_version=1, skipped_count=0, skipped_chapters=[], billable_count=1, billable_chars=6,
                             book_title="Book", book_author="Author", tts=tts, chapter_start=2, chapter_end=2,
                             book_language=None, language_source=None, suggested_language=None,
+                            declared_language=None, book_language_warning=None,
                             total_chapters=2, selected_chapters=1, total_chars=6,
                             chapters=[dict(idx=2, title=title, char_count=6, action="synthesize")],
                         ))

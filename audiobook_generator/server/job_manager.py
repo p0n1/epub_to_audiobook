@@ -215,6 +215,8 @@ class JobManager:
                 book_language=result["book_language"],
                 language_source=result["language_source"],
                 suggested_language=result["suggested_language"],
+                declared_language=result["declared_language"],
+                book_language_warning=result["book_language_warning"],
                 chapters=result["chapters"],
                 total_chapters=len(result["chapters"]),
             )

@@ -79,18 +79,18 @@ async function smoke(page: Page, scenario: "zip" | "reload" | "partial" | "cance
       await expect(voice).toHaveValue("en-US-GuyNeural");
       const [matched] = await Promise.all([
         page.waitForResponse((r) =>
-          r.url().endsWith("/inspect") && r.request().postDataJSON().tts.options.language === "zh-CN",
+          r.url().endsWith("/inspect") && r.request().postDataJSON().tts.options.language === "zh-TW",
         ),
         page.locator('input[type="file"][accept*=".epub"]').setInputFiles(
           resolve("../tests/quality/corpus/zh_daodejing_pg7337.epub"),
         ),
       ]);
       expect(matched.ok()).toBeTruthy();
-      expect(matched.request().postDataJSON().tts.options.voice_name).toBe("zh-CN-YunxiNeural");
-      await expect(page.getByText("Book language · zh · EPUB metadata")).toBeVisible();
-      await expect(page.getByText(/Automatically selected zh-CN/)).toBeVisible();
-      await expect(language).toHaveValue("zh-CN");
-      await expect(voice).toHaveValue("zh-CN-YunxiNeural");
+      expect(matched.request().postDataJSON().tts.options.voice_name).toBe("zh-TW-HsiaoChenNeural");
+      await expect(page.getByText("Book language · zh-Hant · Estimated from text")).toBeVisible();
+      await expect(page.getByText(/Automatically selected zh-TW/)).toBeVisible();
+      await expect(language).toHaveValue("zh-TW");
+      await expect(voice).toHaveValue("zh-TW-HsiaoChenNeural");
       const consent = page.getByRole("checkbox", { name: "I accept the potential charges" });
       await expect(consent).not.toBeChecked();
       await consent.check();
@@ -104,14 +104,14 @@ async function smoke(page: Page, scenario: "zip" | "reload" | "partial" | "cance
       await consent.check();
       const [response] = await Promise.all([
         page.waitForResponse(/\/inspect$/),
-        page.getByRole("button", { name: "Switch narration to zh-CN" }).click(),
+        page.getByRole("button", { name: "Switch narration to zh-TW" }).click(),
       ]);
-      expect(response.request().postDataJSON().tts.options.language).toBe("zh-CN");
-      await expect(language).toHaveValue("zh-CN");
-      await expect(voice).toHaveValue("zh-CN-YunxiNeural");
+      expect(response.request().postDataJSON().tts.options.language).toBe("zh-TW");
+      await expect(language).toHaveValue("zh-TW");
+      await expect(voice).toHaveValue("zh-TW-HsiaoChenNeural");
       await expect(consent).not.toBeChecked();
       await expect(create).toBeDisabled();
-      await expect(page.getByText("Switch narration to zh-CN")).toHaveCount(0);
+      await expect(page.getByText("Switch narration to zh-TW")).toHaveCount(0);
       expect(await (await page.request.get(new URL("/api/jobs", url).href)).json()).toEqual([]);
       expect(errors).toEqual([]);
       return;

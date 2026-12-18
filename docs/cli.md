@@ -140,16 +140,28 @@ includes `language`, `voice_name`, `model_name`, `skipped_count`,
 Each chapter's `action` is
 `reuse` or `synthesize`. Only billable characters contribute to the estimate.
 
-Check `book_language` and `language_source` to see what the book declares
-or what the converter could infer from the text. When you omit both
-`--language` and `--voice_name`, Edge and Azure match recognized Chinese
-books to a Chinese voice. For example, `zh` selects `zh-CN`, `zh-Hant`
-selects `zh-TW` and `zh-HK` selects `zh-HK`. Other books keep the
-`en-US` default. Text alone can be ambiguous. Check the chosen language
-and voice before conversion, especially for multilingual books.
+When you omit both `--language` and `--voice_name`, Edge and Azure choose a
+voice for recognized Chinese books. A generic `zh` tag normally selects
+`zh-CN`. Clear evidence of traditional characters can refine it to
+`zh-Hant` and select `zh-TW`. An explicit region such as `zh-HK` is kept.
+Check the preview before converting. A sample can miss a language change
+later in the book.
 
-A non-null
-`suggested_language` is a suggestion for Edge or Azure. Preview the change
+In JSON previews, `declared_language` is the normalized EPUB tag.
+`book_language` is the result of checking the book and `language_source`
+indicates whether it came from metadata or text. Check `book_language_warning`
+before relying on the selection.
+
+- `metadata_conflict` means the text strongly suggests Chinese despite
+  an English label. Check the selected voice in `voice_name`.
+- `mixed` means the sample contains Chinese and English passages. The
+  CLI keeps the current settings (English by default) and makes no
+  single-language recommendation. Try a chapter before converting the book.
+
+To resume an older run whose automatic choice has changed, specify the
+original language and voice. Use another output folder to try a different voice.
+
+A non-null `suggested_language` is a suggestion for Edge or Azure. Preview the change
 with `--language` before converting. When you specify a voice, make sure
 it matches the language. For example, try a Mandarin preview with
 

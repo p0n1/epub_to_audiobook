@@ -285,6 +285,37 @@ class TestConversionService(unittest.TestCase):
                 *_, job, _ = self.service.plan(self.config)
                 self.assertEqual((job.config.language, job.config.voice_name), ("en-US", voice))
 
+    def test_metadata_conflict_and_mixed_narration_plans(self):
+        from audiobook_generator.tts_providers.base_tts_provider import get_tts_provider
+
+        self.config.preview = True
+        self.config.tts = "edge"
+        self.provider_factory.side_effect = get_tts_provider
+        zh = "这是一个安静的小村庄，我们一直住在这里，他们已经回来了。" * 40
+        hant = "這是一個安靜的小村莊，我們一直住在這裡，他們已經從學校帶書回來了。" * 40
+        mixed = "这是一个安静的小村庄，我们一直住在这里。 We have always lived in this quiet village. " * 40
+        for tag, body, language, voice, auto, locale, detected, warning, suggestion in (
+            ("en", zh, "en-US", None, True, "zh-CN", "zh", "metadata_conflict", None),
+            ("en", zh, "en-US", None, False, "en-US", "zh", "metadata_conflict", "zh-CN"),
+            ("en", zh, "en-US", "en-US-GuyNeural", True, "en-US", "zh", "metadata_conflict", "zh-CN"),
+            ("en", zh, "zh-CN", None, False, "zh-CN", "zh", "metadata_conflict", None),
+            ("zh", hant, "en-US", None, True, "zh-TW", "zh-Hant", None, None),
+            ("zh", mixed, "en-US", None, True, "en-US", "zh", "mixed", None),
+            ("en", mixed, "zh-CN", None, False, "zh-CN", "en", "mixed", None),
+        ):
+            with self.subTest(tag=tag, locale=locale, warning=warning, voice=voice):
+                self.config.language, self.config.voice_name, self.config.auto_language = language, voice, auto
+                self.parser.get_book_language.return_value = tag
+                self.parser.get_chapters.reset_mock()
+                self.parser.get_chapters.return_value = [("First", body)]
+                *_, job, info = self.service.plan(self.config)
+                self.parser.get_chapters.assert_called_once()
+                self.assertEqual((job.config.language, job.data["synthesis"]["language"]), (locale, locale))
+                self.assertEqual((info.book_language, info.declared_language, info.book_language_warning,
+                                  info.suggested_language), (detected, tag, warning, suggestion))
+                self.assertEqual(info.language_source, "metadata" if warning == "mixed" else "text")
+                self.assertEqual((self.config.language, self.config.voice_name), (language, voice))
+
     def test_inspection_metadata_and_previews_are_read_only(self):
         self.config.output_text = True
         self.config.chapter_start = 3

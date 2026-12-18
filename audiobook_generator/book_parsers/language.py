@@ -1,6 +1,7 @@
 """Conservative book language hints. Never alter the text or synthesis settings."""
 
 import re
+from typing import NamedTuple
 
 from audiobook_generator.utils.pauses import BREAK_MARKER
 
@@ -16,41 +17,107 @@ ur uz ve vi vo wa wo wuu xh yi yo yue za zh zu
 _TAG = re.compile(r"([a-z]{2,3})(?:-(hans|hant|latn|cyrl|arab|cans))?(?:-([a-z]{2}|[0-9]{3}))?", re.ASCII)
 
 
-def book_language(metadata, chapters) -> tuple[str | None, str | None]:
+class LanguageHint(NamedTuple):
+    language: str | None
+    source: str | None
+    metadata: str | None
+    mixed: bool = False
+
+
+def _normalize(metadata) -> str | None:
     if isinstance(metadata, str) and len(metadata) <= 32:
         tag = _TAG.fullmatch(metadata.strip().lower().replace("_", "-"))
         if tag and tag[1] in _LANGUAGES:
             language, script, region = tag.groups()
             parts = [language, (script or "").title(), (region or "").upper()]
-            return "-".join(filter(None, parts)), "metadata"
+            return "-".join(filter(None, parts))
+    return None
 
-    # Bound work even for a long novel and look past title pages and credits.
-    count = min(5, len(chapters))
-    letters = kana = hangul = han = 0
-    samples = []
+
+_LICENSE = re.compile(r"end of (?:the |this )?project gutenberg ebook|(?:^|full )project gutenberg license", re.I)
+# Exclude generated inline note labels as well as links from the language sample.
+_NON_PROSE = re.compile(
+    r"(?:https?://|www\.)[!-~]+|\(Note: | End of note\.\)|（[注註]解：| 回到正文）", re.I,
+)
+_ENGLISH = frozenset("a an the this that these those is was are were have had as of in from for to and on with "
+                     "you he she his her they their we my it by at but not".split())
+
+
+def _sample(chapters):
+    # Up to 9 chapters × 5 disjoint windows; check only the tail for a license.
+    count = min(9, len(chapters))
     for i in range(count):
-        chapter = chapters[i * (len(chapters) - 1) // max(1, count - 1)]
-        sample = chapter.text[:1200].replace(BREAK_MARKER, "")
-        samples.append(sample)
-        for char in sample:
-            if char.isalpha():
-                letters += 1
-                kana += "\u3041" <= char <= "\u30ff"
-                hangul += "\uac00" <= char <= "\ud7a3"
-                han += "\u3400" <= char <= "\u9fff"
+        text = chapters[i * (len(chapters) - 1) // max(1, count - 1)].text
+        end = len(text)
+        if i == count - 1:
+            license_start = _LICENSE.search(text, max(0, end - 32000))
+            if license_start:
+                end = license_start.start()
+        if end <= 3000:
+            yield text[:end]
+        else:
+            for j in range(5):
+                start = j * (end - 600) // 4
+                yield text[start:start + 600]
 
-    # Han characters alone cannot distinguish Chinese from Japanese.
-    if kana >= 30 and kana >= letters * 0.2 and kana + han >= letters * 0.8:
-        return "ja", "text"
-    if hangul >= 30 and hangul >= letters * 0.8:
-        return "ko", "text"
-    if not kana and not hangul and han >= 80 and han >= letters * 0.9:
-        # Require distinct modern Chinese expressions. A kanji-only heading,
-        # a list of names or a classical passage is insufficient evidence.
-        text = "\n".join(samples)
-        simplified = ("这是", "这个", "一个", "我们", "他们", "什么", "没有", "这里", "的时候", "已经", "起来")
-        traditional = ("這是", "這個", "一個", "我們", "他們", "什麼", "沒有", "這裡", "的時候", "已經", "起來")
-        for phrases, language in ((simplified, "zh"), (traditional, "zh-Hant")):
-            if sum(phrase in text for phrase in phrases) >= 2:
-                return language, "text"
-    return None, None
+
+def _modern_chinese(text):
+    # Kanji and lists of names alone are insufficient evidence of Chinese.
+    simplified = ("这是", "这个", "一个", "我们", "他们", "什么", "没有", "这里", "的时候", "已经", "起来")
+    traditional = ("這是", "這個", "一個", "我們", "他們", "什麼", "沒有", "這裡", "的時候", "已經", "起來")
+    for phrases, language in ((simplified, "zh"), (traditional, "zh-Hant")):
+        if sum(phrase in text for phrase in phrases) >= 2:
+            return language
+    return None
+
+
+def detect_book_language(metadata, chapters) -> LanguageHint:
+    tag = _normalize(metadata)
+    original = LanguageHint(tag, "metadata" if tag else None, tag)
+    if tag and tag.split("-")[0] not in ("zh", "en"):
+        return original
+
+    text = _NON_PROSE.sub(" ", "\n".join(_sample(chapters)).replace(BREAK_MARKER, " "))
+    letters = kana = hangul = han = 0
+    for char in text:
+        if char.isalpha():
+            letters += 1
+            kana += "\u3041" <= char <= "\u30ff" or "\uff66" <= char <= "\uff9f"
+            hangul += "\uac00" <= char <= "\ud7a3" or "\u1100" <= char <= "\u11ff"
+            han += "\u3400" <= char <= "\u9fff"
+
+    if not tag and kana >= 30 and kana >= letters * 0.2 and kana + han >= letters * 0.8:
+        return LanguageHint("ja", "text", None)
+    if not tag and hangul >= 30 and hangul >= letters * 0.8:
+        return LanguageHint("ko", "text", None)
+    if han < 80 or han < letters * 0.15:
+        return original
+
+    chinese = _modern_chinese(text) if not kana and not hangul else None
+    if not (chinese or (tag and tag.startswith("zh"))):
+        return original
+
+    # Require substantial prose in both languages, not names or short quotations.
+    if han <= letters * 0.70:
+        words = re.findall("[a-z]+", text.lower())
+        common = [word for word in words if word in _ENGLISH]
+        if len(words) >= 40 and len(common) >= len(words) * 0.15 and len(set(common)) >= 4:
+            return LanguageHint(tag, original.source, tag, mixed=True)
+        if han < letters * 0.65:
+            return original
+
+    # Refine only a generic Chinese tag. Classical texts may have no modern phrases.
+    if tag == "zh":
+        chars = set(text)
+        traditional = chars.intersection("語體觀車過廣長當問說經頭書關開與國還個來東為時學見這讓從聲將無應論處兩現聽則對雲區數")
+        simplified = chars.intersection("语体观车过广长当问说经头书关开与国还个来东为时学见这让从声将无应论处两现听则对云区数")
+        if chinese == "zh-Hant" or (len(traditional) >= 5 and len(traditional) >= 3 * len(simplified)):
+            return LanguageHint("zh-Hant", "text", tag)
+    elif not tag or tag.startswith("en"):
+        return LanguageHint(chinese, "text", tag)
+    return original
+
+
+def book_language(metadata, chapters) -> tuple[str | None, str | None]:
+    hint = detect_book_language(metadata, chapters)
+    return hint.language, hint.source
