@@ -752,6 +752,7 @@ class JobManager:
                     else ""
                 )
                 + entry["message"]
+                + (f" stage={detail['stage']} code={detail['code']}" if (detail := entry["diagnostic"]) else "")
                 + (f" elapsed={entry['elapsed_seconds']:.3f}s" if entry["elapsed_seconds"] is not None else "")
                 + "\n"
                 for entry in db.job_logs(conn, jid)

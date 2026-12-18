@@ -331,27 +331,23 @@ _DETAIL = re.compile("|".join((
     r"\[synthesis logs truncated\]",
     r"Plan: selected=\d+ reuse=\d+ synthesize=\d+ total=\d+ billable_chars=\d+ workers=\d+",
     r"Reuse check: verified=\d+ legacy=\d+",
-    r"Audio validated bytes=\d+ elapsed=\d+\.\d+s(?:\. Chapter published)?",
-    r"M4B packaged chapters=\d+ elapsed=\d+\.\d+s(?:\. M4B published)?",
+    r"Audio validated bytes=\d+ elapsed=\d+\.\d+s",
+    r"M4B packaged chapters=\d+ elapsed=\d+\.\d+s",
     r"Chapter published bytes=\d+|M4B audio validated|FFmpeg packaging M4B chapters=\d+",
     r"FFmpeg stream copy failed, decoding separately",
     r"FFmpeg encode format=(?:mp3|wav|flac|opus|ogg|webm|aac|m4a) codec=(?:libmp3lame|pcm_s(?:16|24|32)le|flac|libopus|aac|copy)",
     r"Merged chunks=\d+ format=(?:mp3|wav|flac|opus|ogg|webm|aac|m4a|pcm|alaw|mulaw|g722|amr|silk) elapsed=\d+\.\d+s",
-    r"(?:Edge|Azure|Gemini|OpenAI|TTS request Edge) chunk=\d+/\d+ chars=\d+",
-    r"Gemini chunk=\d+/\d+ chars=\d+ sk-SK",
+    r"(?:Edge|Azure|Gemini|OpenAI) chunk=\d+/\d+ chars=\d+",
     r"(?:Edge|Gemini) split chunks=\d+ max_chars=\d+",
     r"(?:OpenAI|Azure) response bytes=\d+",
     r"Edge stream parts=\d+|Edge skipping \d+ characters without alphanumeric content",
-    r"(?:TTS request )?Piper mode=(?:local|wyoming) chars=\d+|Piper Wyoming received bytes=\d+",
+    r"Piper mode=(?:local|wyoming) chars=\d+|Piper Wyoming received bytes=\d+",
     r"Azure requesting access token|Azure SSML chars=\d+",
     r"Azure (?:token|speech) request failed attempt=\d+ " + _CODE,
-    r"(?:Edge(?: chunk=\d+/\d+)?|Azure (?:token|speech))" + _RETRY,
+    r"(?:Edge chunk=\d+/\d+|Azure (?:token|speech))" + _RETRY,
     r"Azure speech retry=\d+/\d+ wait=0s code=authentication_failed refreshing token",
     r"Gemini" + _RETRY + r"\. A repeated request may incur charges\.",
     r"Gemini MAX_TOKENS splitting chars=\d+ depth=\d+\. Additional requests may incur charges\.",
-    r"Gemini retry=\d+/\d+ wait=\d+s detail=\[redacted\]",
-    r"Gemini " + _CODE,
-    r"Chunk(?: \d+)?",
 )), re.ASCII)
 
 
@@ -359,7 +355,7 @@ def _number(value):
     return type(value) in (int, float) and 0 <= value <= sys.float_info.max
 
 
-def _valid_fields(fields):
+def _valid_fields(fields, message):
     if type(fields) is not dict or len(fields) != 1:
         return False
     kind, data = next(iter(fields.items()))
@@ -367,8 +363,11 @@ def _valid_fields(fields):
         return False
     if kind == "waiting":
         return (data.keys() == {"stage", "elapsed_seconds"}
-                and data["stage"] in STAGES and _number(data["elapsed_seconds"]))
-    return (kind == "progress" and data.keys() == {"chars_per_second", "eta_seconds"}
+                and data["stage"] in STAGES
+                and message.startswith(f"Waiting stage={data['stage']} ")
+                and _number(data["elapsed_seconds"]))
+    return (kind == "progress" and message.startswith("Progress ")
+            and data.keys() == {"chars_per_second", "eta_seconds"}
             and all(x is None or _number(x) for x in data.values()))
 
 
@@ -377,8 +376,6 @@ def safe_log(value):
     if not isinstance(value, (list, tuple)) or len(value) not in (3, 4):
         return None
     idx, level, message, *extra = value
-    if extra and not _valid_fields(extra[0]):
-        return None
     if idx is not None and (type(idx) is not int or not 1 <= idx <= MAX_CHAPTERS):
         return None
     if not isinstance(level, str) or level not in LOG_LEVELS or not isinstance(message, str):
@@ -386,7 +383,7 @@ def safe_log(value):
     if len(message) > 300:
         return None
     text = redact_credentials(message)
-    if _DETAIL.fullmatch(text):
+    if _DETAIL.fullmatch(text) and (not extra or _valid_fields(extra[0], text)):
         return idx, level, text, *extra
     return None
 
@@ -599,8 +596,12 @@ def run_conversion_worker(config, spec, cancel, pipe):
         outcome = "failed"
     finally:
         log.messages.put_nowait(("final", outcome))
+        # Count the last poll against the cancellation budget if IPC is stalled.
+        grace = min(0.9, config.shutdown_grace_seconds)
         while log.thread.is_alive():
-            log.thread.join(0.1)
+            deadline = time.monotonic() + grace
+            if not cancel.is_set():
+                log.thread.join(min(0.1, grace))
             if cancel.is_set():
-                # The parent reconciles the manifest even if IPC is stalled.
+                log.thread.join(max(0, deadline - time.monotonic()))
                 break

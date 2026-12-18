@@ -38,9 +38,9 @@ class CredentialProvider(Fake):
         logging.getLogger("eta.progress").error("provider failed %s", key)
         logging.getLogger("eta.progress").info("chapter_failed", extra={"idx": key})
         progress.debug("Gemini split chunks=3 max_chars=1000")
-        progress.info("Gemini chunk=1/3 chars=120 sk-SK")
+        progress.info("Gemini chunk=1/3 chars=120")
         progress.warning("Gemini retry=1/6 wait=1s detail=%s", key)
-        progress.error("Gemini code=no_audio")
+        progress.warning("Gemini retry=1/6 wait=1s code=no_audio. A repeated request may incur charges.")
         progress.logger.info("untrusted-CANARY %s", text)
         progress.logger.getChild("other").error("child-CANARY", extra={"synthesis_event": True})
         progress.info("destination /private/path-CANARY")
@@ -385,12 +385,18 @@ class CredentialsTests(Base):
         self.assertNotIn("CANARY", logs.text)
         expected = {
             "debug": "Gemini split chunks=3 max_chars=1000",
-            "info": "Gemini chunk=1/3 chars=120 sk-SK",
-            "warning": "Gemini retry=1/6 wait=1s",
-            "error": "Gemini code=no_audio",
+            "info": "Gemini chunk=1/3 chars=120",
+            "warning": "Gemini retry=1/6 wait=1s code=no_audio. A repeated request may incur charges.",
         }
         events = self.client.get(job["events_url"]).text
         job_log = (self.root / "jobs" / job["job_id"] / "job.log").read_text()
+        failure = next(line for line in detail["logs"] if line["message"] == "chapter_failed")
+        self.assertEqual(failure["diagnostic"]["code"], "synthesis_failed")
+        self.assertIn(f"ERROR:eta.webui:{job['job_id'][:10]} chapter_failed chapter=1", str(output.output))
+        for text in (logs.text, job_log, events, str(output.output)):
+            self.assertIn("chapter_failed", text)
+            self.assertIn("synthesis_failed", text)
+            self.assertNotIn("detail=", text)
         for level, msg in expected.items():
             self.assertTrue(any(
                 line.get("level") == level and line["chapter_idx"] == 1 and msg in line["message"]

@@ -96,8 +96,10 @@ class TerminalTests(Base):
         self.config.provider_factory_path = __name__ + ":WaitingFake"
         self.upload()
         with self.assertLogs("eta.webui", "INFO") as output:
-            job = self.submit(dict(book_id=self.bid, worker_count=2))
+            job = self.submit(dict(book_id=self.bid, worker_count=2,
+                                   tts=dict(id="edge", options={"language": "sk-SK"})))
             detail = self.wait(job["detail_url"])
+        self.assertIn("language=sk-SK", self.client.get(job["detail_url"] + "/logs").text)
         stored = [e for e in detail["logs"] if e["level"] != "debug"]
         replay = [json.loads(line[6:]) for line in self.client.get(job["events_url"]).text.splitlines()
                   if line.startswith("data: ") and '"message":' in line]
@@ -160,12 +162,18 @@ class LabelTests(unittest.TestCase):
 
         for msg in ("raw CANARY", "Edge chunk=1/3 chars=42 CANARY", "Waiting stage=CANARY elapsed=3.000s",
                     "TTS request OpenAI chunk=1/3 chars=120", "Edge chunk=1/3 chars=120 sk-SK",
+                    "TTS request Edge chunk=1/3 chars=120", "TTS request Piper mode=local chars=42",
+                    "Gemini chunk=1/3 chars=120 sk-SK", "Gemini code=no_audio", "Chunk 1",
+                    "Edge retry=1/9 wait=1s code=no_audio", "Gemini retry=1/6 wait=1s detail=[redacted]",
+                    "Audio validated bytes=64 elapsed=0.003s. Chapter published",
+                    "M4B packaged chapters=3 elapsed=1.000s. M4B published",
                     "Gemini retry=1/3 wait=1s code=no_audio refreshing token"):
             self.assertIsNone(safe_log([1, "info", msg]))
         for msg in ("FFmpeg encode format=wav codec=pcm_s24le", "FFmpeg encode format=wav codec=pcm_s32le",
-                    "Chapter published bytes=128", "M4B audio validated", "TTS request Edge chunk=1/3 chars=120", "TTS request Piper mode=local chars=42",
-                    "Audio validated bytes=64 elapsed=0.003s. Chapter published",
-                    "M4B packaged chapters=3 elapsed=1.000s. M4B published",
+                    "Chapter published bytes=128", "M4B audio validated",
+                    "Edge chunk=1/3 chars=120", "Piper mode=local chars=42",
+                    "Audio validated bytes=64 elapsed=0.003s",
+                    "M4B packaged chapters=3 elapsed=1.000s",
                     "Waiting stage=tts_request elapsed=30.000s",
                     "Progress percent=40.0% completed=2/5 generated_chars=1200/6000 "
                     "elapsed=12.000s chars_per_second=100.00 eta=48.000s"):
@@ -211,24 +219,31 @@ class LabelTests(unittest.TestCase):
         from audiobook_generator.core.synthesis_log import progress
         from audiobook_generator.server.worker import SynthesisLog, safe_log
 
-        message = "Waiting stage=encoding elapsed=3.000s"
-        entry = (1, "info", message)
+        wait = "Waiting stage=encoding elapsed=3.000s"
+        report = ("Progress percent=40.0% completed=2/5 generated_chars=1200/6000 "
+                  "elapsed=12.000s chars_per_second=100.00 eta=48.000s")
         waiting = {"stage": "encoding", "elapsed_seconds": 3.0001}
         metrics = {"chars_per_second": 100.0, "eta_seconds": 48.0}
         messages = Queue()
         with SynthesisLog(messages):
-            for fields in ({"waiting": waiting}, {"progress": metrics},
-                           {"progress": dict.fromkeys(metrics)}):
+            for message, fields in ((wait, {"waiting": waiting}), (report, {"progress": metrics}),
+                                    (report, {"progress": dict.fromkeys(metrics)})):
+                entry = (1, "info", message, fields)
                 progress.info(message, chapter_idx=1, extra=fields)
-                self.assertEqual(messages.get_nowait(), ("log", (*entry, fields)))
-                self.assertEqual(safe_log([*entry, fields]), (*entry, fields))
-            for fields in ({"waiting": dict(waiting, stage="CANARY")}, {"waiting": {}},
-                           {"progress": dict(metrics, secret="CANARY")},
-                           {"progress": metrics, "waiting": waiting},
-                           *({"progress": dict(metrics, eta_seconds=x)}
-                             for x in (-1, True, "3", float("inf"), float("nan"), 10**400))):
+                self.assertEqual(messages.get_nowait(), ("log", entry))
+                self.assertEqual(safe_log(list(entry)), entry)
+            for message, fields in (
+                (wait, {"progress": metrics}), (report, {"waiting": waiting}),
+                ("Edge stream parts=3", {"progress": metrics}),
+                (wait, {"waiting": dict(waiting, stage="planning")}),
+                (wait, {"waiting": dict(waiting, stage="CANARY")}), (wait, {"waiting": {}}),
+                (report, {"progress": dict(metrics, secret="CANARY")}),
+                (report, {"progress": metrics, "waiting": waiting}),
+                *((report, {"progress": dict(metrics, eta_seconds=x)})
+                  for x in (-1, True, "3", float("inf"), float("nan"), 10**400)),
+            ):
                 progress.info(message, chapter_idx=1, extra=fields)
-                self.assertIsNone(safe_log([*entry, fields]))
+                self.assertIsNone(safe_log([1, "info", message, fields]))
             progress.info("CANARY", extra={"waiting": waiting})
             self.assertTrue(messages.empty())
 

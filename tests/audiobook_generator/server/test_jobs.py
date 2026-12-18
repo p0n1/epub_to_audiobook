@@ -109,6 +109,55 @@ class InspectionBudgetTests(unittest.TestCase):
         self.assertNotIn("CANARY", repr(sent))
         self.assertEqual(sent[-1], ["job", 601, "final", "partial"])
 
+    def test_cancellation_drains_slow_pipe(self):
+        from audiobook_generator.core.conversion_service import ConversionEvent
+        from audiobook_generator.core.diagnostics import diagnostic
+
+        cancel, pipe, service = Event(), Mock(), Mock()
+        sent = []
+
+        def send(data):
+            time.sleep(0.25)
+            sent.append(json.loads(data))
+
+        def convert(*args, on_event, **kwargs):
+            on_event(ConversionEvent("started"))
+            on_event(ConversionEvent("chapter_failed", 1, diagnostic=diagnostic("timeout")))
+            cancel.set()
+            return SimpleNamespace(status="cancelled")
+
+        service.convert.side_effect = convert
+        pipe.send_bytes.side_effect = send
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(worker, "isolate"),
+            patch.object(worker, "prepare", return_value=(service, Mock(), Mock())),
+        ):
+            spec = dict(job_id="job", job_dir=folder, run_id="run")
+            worker.run_conversion_worker(self.config, spec, cancel, pipe)
+            self.assertEqual([m[2] for m in sent], ["started", "chapter_failed", "final"])
+            self.assertEqual(sent[1][3][1], diagnostic("timeout"))
+
+    def test_cancellation_drain_includes_current_poll_in_grace(self):
+        cancel = Event()
+        self.config.shutdown_grace_seconds = 0.15
+        with (
+            patch.object(worker, "isolate"),
+            patch.object(worker, "prepare", return_value=(Mock(), Mock(), Mock())),
+            patch.object(worker, "JobLog") as log,
+            patch.object(worker, "time") as clock,
+        ):
+            clock.monotonic.return_value = 0
+
+            def join(timeout):
+                cancel.set()
+                clock.monotonic.return_value += timeout
+
+            log.return_value.thread.join.side_effect = join
+            spec = dict(job_id="job", job_dir=".", run_id="run")
+            worker.run_conversion_worker(self.config, spec, cancel, Mock())
+            self.assertLessEqual(clock.monotonic.return_value, self.config.shutdown_grace_seconds)
+
     def test_cancellation_does_not_wait_for_a_stalled_pipe(self):
         cancel, sending, release, closed = Event(), Event(), Event(), Event()
         pipe, service = Mock(), Mock()
@@ -157,7 +206,7 @@ class InspectionBudgetTests(unittest.TestCase):
                 extra = {"chapter_idx": 1, "synthesis_event": True}
                 logger.info("Oversized %s", "🌸" * 4096, extra=extra)
                 for i in range(3000):
-                    logger.debug("Chunk %d", i, extra=extra)
+                    logger.debug("Edge stream parts=%d", i, extra=extra)
                 for idx in range(1, worker.MAX_CHAPTERS + 1):
                     on_event(ConversionEvent("chapter_started", idx))
                     on_event(ConversionEvent("chapter_completed", idx))
@@ -192,12 +241,13 @@ class InspectionBudgetTests(unittest.TestCase):
         messages = queue.Queue()
         with worker.SynthesisLog(messages):
             for _ in range(worker.LOG_BACKLOG * 3):
-                progress.debug("Chunk")
+                progress.debug("Edge stream parts=3")
             self.assertEqual(messages.qsize(), worker.LOG_BACKLOG + 1)
             while not messages.empty():
                 messages.get_nowait()
-            progress.warning("Edge retry=1/9 wait=1s code=no_audio")
-        self.assertEqual(messages.get_nowait(), ("log", (None, "warning", "Edge retry=1/9 wait=1s code=no_audio")))
+            retry = "Edge chunk=1/3 retry=1/9 wait=1s code=no_audio"
+            progress.warning(retry)
+        self.assertEqual(messages.get_nowait(), ("log", (None, "warning", retry)))
 
     @patch("audiobook_generator.server.job_manager.time")
     def test_detail_cannot_extend_parsing_deadline(self, clock):
@@ -527,8 +577,12 @@ class ApiEnrichmentTests(Base):
         manager = self.app.state.manager
         jid = job["job_id"]
         diagnostic = dict(stage="synthesis", code="timeout", retryable=True)
-        for idx in range(1, 53):
+        manager.progress(jid, "chapter_failed", 1, dict(diagnostic, code="connection_failed"))
+        for idx in range(2, 53):
             manager.progress(jid, "chapter_failed", idx, diagnostic)
+
+        text = self.client.get(job["detail_url"] + "/logs?download=true").text
+        self.assertIn("Chapter 1: chapter_failed stage=synthesis code=connection_failed", text)
 
         def prune(conn):
             for _ in range(4500):
