@@ -198,6 +198,32 @@ it("never includes secret dependencies in a choice URL", () => {
   expect(choices).not.toHaveBeenCalled();
 });
 
+it("keeps manual settings when retrying a failed voice catalog", async () => {
+  vi.spyOn(api, "choices")
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue({
+      items: [{ value: "Kore", label: "Kore" }],
+      default: "Kore",
+      source: "catalog",
+      warning_code: null,
+      revision: "1",
+    });
+  const fields = [
+    field("voice_name", {
+      allow_custom: true,
+      choices: { source: "voices", depends_on: [] },
+    }),
+    field("notes"),
+  ];
+  render(<TestForm p={{ ...provider, options_schema: { version: 1, fields } }} />);
+  const retry = await screen.findByRole("button", { name: "Retry loading voices" });
+  change("voice_name", "My voice");
+  change("notes", "Keep this");
+  fireEvent.click(retry);
+  await screen.findByText("catalog");
+  expect(options()).toEqual({ voice_name: "My voice", notes: "Keep this" });
+});
+
 it("shows the full voice catalog, filters edits and accepts custom voices", async () => {
   const voices = [
     "Kore",

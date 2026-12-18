@@ -100,7 +100,8 @@ remaining work after a failure.
 Changing the interface language only changes the controls. With default
 Edge or Azure settings, Studio selects a matching voice for recognized
 Chinese books and refreshes the quote. You can override the language or
-voice. Reusing a job keeps its settings.
+voice. If loading the list fails, choose **Retry loading voices** to try
+again without uploading the book a second time. Reusing a job keeps its settings.
 
 If the book is labeled English but the sampled text is clearly Chinese,
 Studio explains the conflict. For a generic Chinese label, traditional
@@ -114,8 +115,13 @@ The server also keeps a rotating
 `job.log` under `<data directory>/jobs/<job_id>/`. Keep this directory private.
 
 Open **Jobs** to see which chapters failed and what to check. Use
-**Retry** to keep the same settings and review reuse. To try a different
-voice, choose **Reuse settings**, select a short chapter and check the
+**Retry** to keep the same settings and review reuse. By default, the
+retry covers only the chapters listed in the current job. For example,
+if you retried just chapter 2, the next retry starts with chapter 2
+selected. **Restore original job scope** can add chapters from the
+first job. Check the new quote before accepting any charges.
+
+To try a different voice, choose **Reuse settings**, select a short chapter and check the
 new quote. Starting a separate job can incur additional charges.
 See [Troubleshooting](troubleshooting.md#a-chapter-failed-or-the-m4b-is-missing)
 for failure codes and advice.

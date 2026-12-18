@@ -251,6 +251,7 @@ function Editor({
   const inspect = { parse, tts: { id: provider.id, options } };
   const microsoft = provider.id === "edge" || provider.id === "azure";
   const automatic = typeof narration === "object";
+  const [voiceError, setVoiceError] = useState(false);
   const waitingForVoice = microsoft && narration !== "manual" && !options.voice_name;
   const inspection = useRequest(
     id && provider.available && !waitingForVoice ? JSON.stringify([id, inspect]) : "",
@@ -452,6 +453,7 @@ function Editor({
                 provider={provider}
                 values={values}
                 setValues={setValues}
+                onVoiceError={waitingForVoice ? setVoiceError : undefined}
                 onEdit={(key) => {
                   if (key === "language" || key === "voice_name")
                     setNarration("manual");
@@ -565,9 +567,11 @@ function Editor({
                 !info &&
                 provider.available && (
                   <p role="status">
-                    {waitingForVoice
-                      ? t("Waiting for a matching voice…", "正在等待匹配的声音…")
-                      : t("Updating inspection…", "正在重新解析…")}
+                    {waitingForVoice && voiceError
+                      ? t("Retry loading voices in the voice settings.", "请在声线设置中重试加载。")
+                      : waitingForVoice
+                        ? t("Waiting for a matching voice…", "正在等待匹配的声音…")
+                        : t("Updating inspection…", "正在重新解析…")}
                   </p>
                 )
               )}

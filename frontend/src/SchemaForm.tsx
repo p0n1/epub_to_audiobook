@@ -70,6 +70,7 @@ interface Props {
   provider: Provider;
   values: Options;
   setValues: Dispatch<SetStateAction<Options>>;
+  onVoiceError?: (failed: boolean) => void;
   onEdit?: (key: string) => void;
 }
 export function SchemaForm(props: Props) {
@@ -98,11 +99,13 @@ function Field({
   values,
   setValues,
   onEdit,
+  onVoiceError,
   field: f,
 }: Props & { field: OptionField }) {
   const { t, term, error, languageLabel } = useI18n();
   const label = f.key === "language" ? languageLabel(p.id) : term(f.key, f.label);
   const id = useId();
+  const [attempt, retry] = useState(0);
   const seq = useRef(0);
   const [response, setResponse] = useState<{
     query: string;
@@ -160,9 +163,17 @@ function Field({
       seq.current++;
       controller.abort();
     };
-  }, [p, source, waiting, query, f.key, setValues]);
+  }, [p, source, waiting, query, f.key, setValues, attempt]);
   const current = !waiting && response?.query === query ? response : undefined;
   const data = current?.data;
+  const voice = f.key === "voice_name";
+  const missingDefault = voice && onVoiceError && data && !data.default;
+  const failed = !!(current?.error || missingDefault);
+  useEffect(() => {
+    if (!voice || !onVoiceError || !failed) return;
+    onVoiceError(true);
+    return () => onVoiceError(false);
+  }, [voice, failed, onVoiceError]);
   const items =
     data?.items ?? (f.enum ?? []).map((value) => ({ value, label: value }));
   const v = values[f.key] ?? "";
@@ -262,10 +273,16 @@ function Field({
         </div>
       )}
       {f.description && <small>{term(f.description, f.description)}</small>}
-      {(current?.error || data?.warning_code) && (
+      {failed ? (
         <small role="alert">
-          {error(current?.error || data?.warning_code!)}
+          {voice && t("Could not load voices.", "声线加载失败。")}{" "}
+          {!voice && current?.error && error(current.error)}{" "}
+          <button type="button" onClick={() => retry((n) => n + 1)}>
+            {voice ? t("Retry loading voices", "重试加载声线") : t("Retry", "重试")}
+          </button>
         </small>
+      ) : data?.warning_code && (
+        <small role="alert">{error(data.warning_code)}</small>
       )}
     </div>
   );

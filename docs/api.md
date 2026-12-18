@@ -170,5 +170,9 @@ Use these fields for custom progress displays. The terminal prints
   failed chapter. Retry indices must be a subset of the original selection.
   Send the same selection plus the new `quote_fingerprint` and any required cost acknowledgement to
   `POST /api/jobs/{job_id}/retry` with a fresh `Idempotency-Key` (202).
-  Omit the selection to retry the original range with reuse. For retry
-  lookup send `{"parent_job_id":"<job_id>"}` and the retry key to the lookup route.
+  Omitting `chapter_indices` or sending `null` restores the original
+  selection, even when the parent retried just one chapter. This can
+  increase the number of billable chapters. To keep a retry limited to
+  chapter 2, send `{"chapter_indices":[2]}` to both endpoints.
+  For retry lookup send `{"parent_job_id":"<job_id>"}` and the retry key
+  to the lookup route.

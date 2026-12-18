@@ -225,6 +225,27 @@ it("rematches a different Chinese script after parsing changes, but keeps manual
     .toEqual(["en-US", "zh-CN", "en-US", "zh-TW", "en-US", "en-US"]);
 });
 
+it("retries a failed matching voice request without restarting automatic matching", async () => {
+  const { inspect } = narration();
+  const choices = vi.mocked(api.choices).getMockImplementation()!;
+  let attempts = 0;
+  vi.mocked(api.choices).mockImplementation(async (...args) => {
+    if (args[2].get("language") === "zh-CN" && ++attempts === 1)
+      throw failure(503, "discovery_failed");
+    return choices(...args);
+  });
+  render(<App />);
+  expect(await screen.findByText("Could not load voices.")).toBeVisible();
+  expect(screen.queryByText(/Waiting for a matching voice/)).toBeNull();
+  expect(inspect).toHaveBeenCalledTimes(1);
+  await click("Retry loading voices");
+  await screen.findByText("Create audiobook", {}, { timeout: 2000 });
+  expect(attempts).toBe(2);
+  expect(inspect.mock.calls.at(-1)?.[1].tts.options).toMatchObject({
+    language: "zh-CN", voice_name: "zh-CN-YunxiNeural",
+  });
+});
+
 it("waits for the matching voice, then restores defaults for the next book", async () => {
   const { inspect } = narration();
   let release!: () => void;

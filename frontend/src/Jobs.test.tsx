@@ -207,6 +207,34 @@ it("falls back to the job error when older jobs have no diagnostics", async () =
   expect(screen.getByText(/Retry keeps the same settings/)).toBeVisible();
 });
 
+it("quotes and submits only listed retry chapters unless the original scope is requested", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.detail).mockResolvedValue({
+    ...job, parent_job_id: "parent", chapters: [job.chapters[1]],
+    config: { ...job.config, chapter_indices: [2] },
+  });
+  const price = vi.spyOn(api, "retryQuote").mockResolvedValue(quote);
+  const retry = vi.spyOn(api, "retry").mockResolvedValue({ ...job, job_id: "child" });
+  render(<App />);
+  await click("retry");
+  const start = () => screen.findByRole("button", { name: "Start retry" });
+  await start();
+  expect(price.mock.calls.at(-1)?.[1]).toEqual({ chapter_indices: [2] });
+  fireEvent.click(screen.getByLabelText(/I accept/));
+  await click("Restore original job scope");
+  expect(await screen.findByText(/may include chapters not listed here/)).toBeVisible();
+  expect(await screen.findByRole("button", { name: "Retry original job scope" })).toBeDisabled();
+  expect(price.mock.calls.at(-1)?.[1]).toEqual({ chapter_indices: null });
+  await click("Select all listed chapters");
+  expect(await start()).toBeDisabled();
+  expect(price.mock.calls.at(-1)?.[1]).toEqual({ chapter_indices: [2] });
+  fireEvent.click(screen.getByLabelText(/I accept/));
+  await click("Start retry");
+  await waitFor(() => expect(retry).toHaveBeenCalled());
+  expect(retry.mock.calls[0][1]).toMatchObject({ chapter_indices: [2] });
+});
+
 it("binds same-origin audio, escapes chapter titles and confirms paid failed-only retry", async () => {
   history.replaceState(null, "", "/jobs/a");
   vi.spyOn(api, "status").mockResolvedValue(auth);
@@ -237,7 +265,7 @@ it("binds same-origin audio, escapes chapter titles and confirms paid failed-onl
   await screen.findByText(/estimated/);
   expect(price).toHaveBeenCalledWith(
     "a",
-    { chapter_indices: null },
+    { chapter_indices: [1, 2] },
     expect.any(AbortSignal),
   );
   expect(screen.getByText(/2 billable chapters/)).toBeInTheDocument();

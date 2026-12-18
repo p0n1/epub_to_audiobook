@@ -9,10 +9,10 @@ import { Confirm } from "./Submission";
 function Retry({ job, onBusy }: { job: Detail; onBusy: (v: boolean) => void }) {
   const { t, term } = useI18n();
   const all = job.chapters.map((c) => c.idx);
-  const [selection, set] = useState<number[] | null>(null);
+  const [selection, set] = useState<number[] | null>(all);
   const chosen = new Set(selection ?? all);
   const request = { chapter_indices: selection };
-  const key = JSON.stringify(request);
+  const key = JSON.stringify([job.job_id, request]);
   const { data, error, reload } = useRequest(
     chosen.size ? key : "",
     (signal) => api.retryQuote(job.job_id, request, signal),
@@ -22,9 +22,16 @@ function Retry({ job, onBusy }: { job: Detail; onBusy: (v: boolean) => void }) {
     <div className="panel stack">
       <h2>{t("Retry chapters", "重试章节")}</h2>
       <div className="row">
-        <button onClick={() => set(null)}>
-          {t("Resume all", "继续全部章节")}
+        <button onClick={() => set(all)}>
+          {job.parent_job_id
+            ? t("Select all listed chapters", "全选当前列表章节")
+            : t("Resume all", "继续全部章节")}
         </button>
+        {job.parent_job_id && (
+          <button aria-pressed={selection === null} onClick={() => set(null)}>
+            {t("Restore original job scope", "恢复原始任务的全部章节范围")}
+          </button>
+        )}
         <button
           onClick={() =>
             set(
@@ -38,6 +45,14 @@ function Retry({ job, onBusy }: { job: Detail; onBusy: (v: boolean) => void }) {
         </button>
         <button onClick={() => set([])}>{t("Clear", "清空")}</button>
       </div>
+      {selection === null && (
+        <p role="alert">
+          {t(
+            "Retrying the entire original selection may include chapters not listed here and incur additional charges.",
+            "将重试原始任务选中的全部章节，可能包含当前列表以外的章节并产生额外费用。",
+          )}
+        </p>
+      )}
       <div className="scroll">
         {job.chapters.map((c) => (
           <Check
@@ -62,7 +77,9 @@ function Retry({ job, onBusy }: { job: Detail; onBusy: (v: boolean) => void }) {
           parent={job.job_id}
           onBusy={onBusy}
           key={key}
-          label={t("Start retry", "开始重试")}
+          label={selection === null
+            ? t("Retry original job scope", "重试原始任务的全部选中章节")
+            : t("Start retry", "开始重试")}
           quote={data}
           reload={reload}
           send={(consent, key) =>
@@ -133,7 +150,7 @@ export function JobActions({ job }: { job: Detail }) {
       </div>
       {mode === "retry" && (
         <fieldset disabled={busy}>
-          <Retry onBusy={lock} job={job} />
+          <Retry key={job.job_id} onBusy={lock} job={job} />
         </fieldset>
       )}
       {mode === "delete" && (
