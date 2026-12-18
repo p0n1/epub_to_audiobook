@@ -10,6 +10,12 @@ Start the server using the [installation instructions](installation.md). The def
 Run `epub-to-audiobook-ui --version` to check the installed package version
 without starting the server. This also works without the optional UI dependencies.
 
+On desktop, the version next to the app name identifies the web interface
+loaded by your browser. Open **Settings** on any screen to compare it with
+the server version. If they differ, refresh the page. When running from
+source, rebuild the web interface with `npm --prefix frontend run build`
+after UI changes, even if the version number stayed the same.
+
 ## Create a job
 
 In **Studio**, choose an available provider such as Edge, upload your book and select chapters. Check the text preview after changing parsing options. Review the quote, acknowledge any cost and choose **Create audiobook**. In **Jobs**, open the job to play or download results. Use **Retry** to review the remaining work after a failure.
@@ -21,6 +27,11 @@ or switch and review the updated voice and quote. Check multilingual
 books by hand. A book's metadata can be wrong.
 
 ### Recover from a failed chapter
+
+The launcher prints startup and shutdown messages to stderr. HTTP access
+logging is disabled. For conversion details, open the job and look under
+**Logs** or use the log download. The server also keeps a rotating
+`job.log` under `<data directory>/jobs/<job_id>/`. Keep this directory private.
 
 Open **Jobs** to see which chapters failed and what to check. Use
 **Retry** to keep the same settings and review reuse. To try a different

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Copy, KeyRound, LockKeyhole, X } from "lucide-react";
+import { version as webVersion } from "../package.json";
 import { api, message } from "./api/client";
 import type {
   CredentialProviderId,
@@ -191,14 +192,22 @@ function Policy({ status }: { status: CredentialsStatusResponse }) {
 
 export function CredentialsModal({
   initialProvider,
+  serverVersion,
   onClose,
   onUpdated,
 }: {
   initialProvider?: SetupProvider;
+  serverVersion?: string;
   onClose: () => void;
   onUpdated: () => void;
 }) {
   const { t, error } = useI18n();
+  const server = serverVersion?.trim();
+  const serverLabel = !server
+    ? t("Unavailable", "不可用")
+    : server === "source"
+      ? t("Source checkout", "源码运行")
+      : "v" + server;
   const dialog = useRef<HTMLDialogElement>(null);
   const target = useRef<HTMLElement>(null);
   const request = useRequest("credentials", api.credentials);
@@ -280,10 +289,16 @@ export function CredentialsModal({
       }}
     >
       <div className="row justify-between credentials-heading">
-        <h2 id="credentials-title" className="row">
-          <KeyRound size={19} />
-          {t("Settings", "凭据设置")}
-        </h2>
+        <div className="flex-1">
+          <h2 id="credentials-title" className="row">
+            <KeyRound size={19} />
+            {t("Settings", "凭据设置")}
+          </h2>
+          <small className="row mt-1">
+            <span>{t("Web version", "网页版本")} v{webVersion}</span>
+            <span>{t("Server version", "服务端版本")} {serverLabel}</span>
+          </small>
+        </div>
         <button
           className="quiet"
           aria-label={t("Close", "关闭")}
@@ -293,6 +308,14 @@ export function CredentialsModal({
         </button>
       </div>
       <div className="credentials-body stack">
+        {server && server !== "source" && server !== webVersion && (
+          <p role="status" className="notice">
+            {t(
+              "The web and server versions differ. Refresh the page. If running from source, rebuild the WebUI.",
+              "网页版本与服务端版本不一致。请刷新页面。若从源码运行，请重新构建网页。",
+            )}
+          </p>
+        )}
         <p>
           {t(
             "API keys are write-only. The server stores them in a private file (0600) and never sends them back. Environment variables take precedence.",

@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { version } from "../package.json";
 import { App } from "./App";
 import { api } from "./api/client";
-import { quote } from "./fixtures";
+import { credentials, quote } from "./fixtures";
 import {
   auth,
   click,
@@ -15,6 +16,42 @@ import {
 } from "./appTestHelpers";
 
 beforeEach(setupAppTest);
+
+async function openSettings(server: string | undefined, lang = "en") {
+  localStorage.setItem("eta_lang", lang);
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.spyOn(api, "credentials").mockResolvedValue(credentials());
+  vi.mocked(api.health).mockResolvedValue({
+    status: "ok",
+    api_version: 1,
+    ui_built: true,
+    ready: true,
+    version: server,
+  });
+  render(<App />);
+  await click(lang === "zh" ? "凭据设置" : "Settings");
+  return within(screen.getByRole("dialog"));
+}
+
+it.each([
+  [version, "v" + version],
+  [undefined, "Unavailable"],
+  ["source", "Source checkout"],
+])("shows versions without a false mismatch for %s", async (server, label) => {
+  const dialog = await openSettings(server);
+  expect(dialog.getByText("Web version v" + version)).toBeVisible();
+  expect(await dialog.findByText("Server version " + label)).toBeVisible();
+  expect(dialog.queryByText(/versions differ/)).toBeNull();
+  expect(api.health).toHaveBeenCalledTimes(1);
+});
+
+it.each(["en", "zh"])("explains a version mismatch in %s", async (lang) => {
+  const dialog = await openSettings("0.0.1", lang);
+  const label = lang === "zh" ? "服务端版本" : "Server version";
+  const hint = lang === "zh" ? /刷新.*源码.*重新构建/ : /Refresh.*source.*rebuild/;
+  expect(await dialog.findByText(label + " v0.0.1")).toBeVisible();
+  expect(dialog.getByText(hint)).toBeVisible();
+});
 
 it("handles invalid and throttled login and rotates CSRF through logout", async () => {
   const loggedOut = { ...auth, authenticated: false, auth_required: true };
@@ -125,9 +162,7 @@ it("uses responsive branding and remembers language across remounts", async () =
   await screen.findByText("转换工作室");
   expect(screen.getByText("EPUB to Audiobook")).toBeInTheDocument();
   expect(screen.getByText("EtA")).toBeInTheDocument();
-  expect(document.querySelector(".brand")?.textContent).toBe(
-    "EPUB to AudiobookEtA",
-  );
+  expect(screen.getByTitle("网页版本")).toHaveTextContent("v" + version);
   expect(screen.getByTitle("主题：跟随系统")).toBeInTheDocument();
   await click("主题：跟随系统");
   checkMenu(["跟随系统", "浅色", "深色"], "跟随系统");

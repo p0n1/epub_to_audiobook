@@ -11,6 +11,7 @@ import {
   LogOut,
   Settings,
 } from "lucide-react";
+import { version as webVersion } from "../package.json";
 import { api, message } from "./api/client";
 import type { Auth } from "./api/types";
 import { AudioToolsGuide, Link, useRequest } from "./shared";
@@ -233,6 +234,12 @@ function Workspace() {
             <AudioLines size={24} />
             <span className="hidden sm:inline">EPUB to Audiobook</span>
             <span className="sm:hidden">EtA</span>
+            <span
+              className="hidden md:inline text-xs font-medium tracking-normal text-[var(--muted)]"
+              title={t("Web version", "网页版本")}
+            >
+              v{webVersion}
+            </span>
           </strong>
           {signed && (
             <nav className={page === "jobs" ? "jobs-tab" : "studio-tab"}>
@@ -377,6 +384,7 @@ function Workspace() {
       {signed && settings !== undefined && (
         <CredentialsModal
           initialProvider={settings ?? undefined}
+          serverVersion={h?.version}
           onClose={() => openSettings(undefined)}
           onUpdated={() => refreshProviders((n) => n + 1)}
         />
