@@ -1,5 +1,8 @@
 # EPUB to Audiobook
 
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-006BFF)](https://deepwiki.com/p0n1/epub_to_audiobook)
+[![Ask ChatGPT](https://img.shields.io/badge/Ask-ChatGPT-10A37F)](https://chatgpt.com/?q=Help%20me%20use%20https%3A%2F%2Fgithub.com%2Fp0n1%2Fepub_to_audiobook.%20Ask%20what%20I%20want%20to%20do%20or%20where%20I%27m%20stuck%2C%20then%20guide%20me%20using%20the%20project%27s%20README%20and%20documentation.)
+
 Turn an EPUB into one MP3 per chapter or a single M4B with chapter markers,
 book metadata and cover art. Use the **WebUI** to preview text, track progress
 and listen after the job ends, or the **CLI** to convert books from a terminal
@@ -191,18 +194,11 @@ one JSON object. Human-readable logs go to stderr.
 
 ## Get help
 
-Start with [Troubleshooting](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/troubleshooting.md)
-or ask about the project on [DeepWiki](https://deepwiki.com/p0n1/epub_to_audiobook)
-or [ChatGPT](https://chatgpt.com/). You can copy this question and fill in the blanks.
-
-> I use github.com/p0n1/epub_to_audiobook version ___ on ___ with the
-> ___ provider. My job failed at ___ with error code ___. How can I
-> check my settings offline? Which recovery steps could cost money?
-
-Check the answer against the documentation for your version. Keep API
-keys, book text, private paths and full logs out of shared messages.
-You can also join [Discord](https://discord.com/invite/pgp2G8zhS7) or
-report a reproducible problem on [GitHub](https://github.com/p0n1/epub_to_audiobook/issues).
+Check the [troubleshooting guide](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/troubleshooting.md),
+ask on [Discord](https://discord.com/invite/pgp2G8zhS7), or
+[report a bug on GitHub](https://github.com/p0n1/epub_to_audiobook/issues).
+If a conversion fails, include your version, operating system, voice provider
+and error code. Leave out API keys, book text, private paths and full logs.
 
 Thanks to [epub_to_audiobook_Chinese](https://github.com/Tspm1eca/epub_to_audiobook_Chinese)
 for inspiring the footnote, URL removal and Chinese conversion features.
