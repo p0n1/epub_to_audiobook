@@ -15,6 +15,16 @@ class UiCliTests(unittest.TestCase):
         self.assertIs(main_ui.handle_args, cli.handle_args)
         self.assertIs(main_ui.main, cli.main)
 
+    @patch.object(sys, "argv", ["ui", "--version"])
+    @patch.dict(sys.modules, {"uvicorn": None, "PIL": None, "audiobook_generator.server.app": None})
+    @patch("importlib.metadata.version", return_value="1.2.3")
+    def test_version_without_ui_dependencies(self, version):
+        with patch("sys.stdout", new_callable=io.StringIO) as out, self.assertRaises(SystemExit) as raised:
+            cli.main()
+        self.assertEqual(raised.exception.code, 0)
+        self.assertEqual(out.getvalue(), "epub-to-audiobook-ui 1.2.3\n")
+        version.assert_called_once_with("epub-to-audiobook")
+
     @patch.dict(os.environ, clear=True)
     def test_args(self):
         for args, expected in (

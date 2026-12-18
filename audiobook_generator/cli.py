@@ -2,10 +2,8 @@ import argparse
 import json
 import logging
 import sys
-import tomllib
 from contextlib import redirect_stdout
 from dataclasses import replace
-from importlib import metadata
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -28,14 +26,13 @@ from audiobook_generator.utils.log_handler import (
     generate_unique_log_path,
     setup_logging,
 )
+from audiobook_generator.version import package_version
 
 
-def _version():
-    try:
-        return metadata.version("epub-to-audiobook")
-    except metadata.PackageNotFoundError:
-        project = Path(__file__).resolve().parents[1] / "pyproject.toml"
-        return tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
+def _show_version(as_json: bool):
+    version = package_version()
+    print(json.dumps({"schema_version": 1, "version": version}) if as_json else f"epub-to-audiobook {version}")
+    raise SystemExit(0)
 
 
 def _doctor(as_json: bool) -> int:
@@ -62,7 +59,7 @@ def _doctor(as_json: bool) -> int:
 
 def handle_args():
     parser = argparse.ArgumentParser(description="Convert text book to audiobook")
-    parser.add_argument("--version", action="version", version=f"epub-to-audiobook {_version()}")
+    parser.add_argument("--version", action="store_true", help="Show the installed version and exit.")
     parser.add_argument("--doctor", action="store_true", help="Check Python and audio tools locally and exit.")
     parser.add_argument(
         "--json", action="store_true",
@@ -71,10 +68,18 @@ def handle_args():
     # Keep diagnostics independent of provider discovery and conversion defaults.
     argv = sys.argv[1:]
     options = argv[:argv.index("--")] if "--" in argv else argv
+
+    def parse_args():
+        # argparse prints help before returning the parsed --json flag.
+        with redirect_stdout(sys.stderr if "--json" in options else sys.stdout):
+            return parser.parse_args()
+
     if "--doctor" in options:
         if any(arg not in ("--doctor", "--json", "--help", "-h") for arg in argv):
             parser.error("--doctor only accepts --json")
-        return parser.parse_args()
+        return parse_args()
+    if "--version" in options and set(options) <= {"--version", "--json"}:
+        _show_version("--json" in options)
 
     parser.add_argument("input_file", nargs="?", help="Path to the EPUB file")
     parser.add_argument("output_folder", nargs="?", help="Path to the output folder (optional for preview without text export)")
@@ -313,9 +318,11 @@ def handle_args():
         help="Phoneme length, a.k.a. speaking rate",
     )
 
-    args = parser.parse_args()
+    args = parse_args()
     if args.doctor:
         parser.error("Use the full --doctor option")
+    if args.version:
+        _show_version(args.json)
     if args.list_providers:
         return args
     if args.json and args.preview and args.list_voices:

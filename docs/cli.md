@@ -70,11 +70,18 @@ selected chapter range, per-chapter counts, total characters and a cost estimate
 
 ```sh
 epub-to-audiobook --version
+epub-to-audiobook --version --json
 epub-to-audiobook --list_providers --json
 epub-to-audiobook --tts gemini --list_voices --json
 epub-to-audiobook book.epub out --tts edge --skip_existing --preview --json
 epub-to-audiobook book.epub out --tts edge --skip_existing --output_m4b --json
 ```
+
+`--version` prints the command name and package version. With `--json`, it
+writes one object containing `schema_version` (1) and `version` (a string).
+Both forms exit 0 without a book or provider credentials.
+Combining `--json` with `--help` or `-h` writes help to stderr and leaves
+stdout empty.
 
 Discovery works without a book. Omit `--json` for plain text. Provider entries
 include `name`, `label`, `supports_list_voices` and `output_formats`. Voice

@@ -2,10 +2,13 @@
 
 The FastAPI server ships with a React interface. Upload an EPUB, inspect the
 chapters, choose a voice and review the cost estimate before starting a job.
-You can follow progress, listen to completed chapters and download the audio
-or a ZIP archive.
+You can follow progress in **Jobs**. Once the job ends, you can play or
+download the available chapters or download a ZIP archive.
 
 Start the server using the [installation instructions](installation.md). The default address is [http://127.0.0.1:7860](http://127.0.0.1:7860). Use `--host` and `--port` to change it. Stop the server with Ctrl+C.
+
+Run `epub-to-audiobook-ui --version` to check the installed package version
+without starting the server. This also works without the optional UI dependencies.
 
 ## Create a job
 

@@ -1,8 +1,9 @@
 # EPUB to Audiobook
 
 Turn an EPUB into one MP3 per chapter or a single M4B with chapter markers,
-book metadata and cover art. Use the **WebUI** to preview text and listen as
-chapters finish, or the **CLI** to convert books from a terminal or script.
+book metadata and cover art. Use the **WebUI** to preview text, track progress
+and listen after the job ends, or the **CLI** to convert books from a terminal
+or script.
 
 ![EPUB to Audiobook WebUI with voice settings and chapter preview](https://raw.githubusercontent.com/p0n1/epub_to_audiobook/main/docs/images/webui.png)
 

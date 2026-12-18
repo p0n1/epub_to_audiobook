@@ -63,13 +63,65 @@ class TestHandleArgs(unittest.TestCase):
                 else:
                     self.assertIn("PATH", out.getvalue())
 
-    @patch("audiobook_generator.cli.metadata.version", side_effect=metadata.PackageNotFoundError)
+    @patch("importlib.metadata.version", side_effect=metadata.PackageNotFoundError)
     def test_version(self, version):
-        with patch("sys.argv", ["program", "--version"]), patch("sys.stdout", new_callable=io.StringIO) as out:
-            with self.assertRaises(SystemExit) as raised:
-                main()
-            self.assertEqual(raised.exception.code, 0)
-            self.assertRegex(out.getvalue(), r"^epub-to-audiobook \d+\.")
+        for flags in (["--version"], ["--tts", "edge", "--version"]):
+            with (
+                self.subTest(flags=flags),
+                patch("sys.argv", ["program", *flags]),
+                patch("sys.stdout", new_callable=io.StringIO) as out,
+            ):
+                with self.assertRaises(SystemExit) as raised:
+                    main()
+                self.assertEqual(raised.exception.code, 0)
+                self.assertRegex(out.getvalue(), r"^epub-to-audiobook \d+\.")
+
+    @patch("importlib.metadata.version", return_value="1.2.3")
+    def test_version_json(self, version):
+        for flags in (["--json", "--version"], ["--version", "--json"]):
+            with (
+                self.subTest(flags=flags),
+                patch("sys.argv", ["program", *flags]),
+                patch("sys.stdout", new_callable=io.StringIO) as out,
+                patch("audiobook_generator.cli.get_supported_tts_providers") as providers,
+            ):
+                with self.assertRaises(SystemExit) as raised:
+                    main()
+                self.assertEqual(raised.exception.code, 0)
+                self.assertEqual(json.loads(out.getvalue()), {"schema_version": 1, "version": "1.2.3"})
+                providers.assert_not_called()
+
+    def test_json_help_goes_to_stderr(self):
+        for flags in (["--json", "--version", "--help"], ["--json", "--help"], ["-h", "--doctor", "--json"]):
+            with (
+                self.subTest(flags=flags),
+                patch("sys.argv", ["program", *flags]),
+                patch("sys.stdout", new_callable=io.StringIO) as out,
+                patch("sys.stderr", new_callable=io.StringIO) as err,
+            ):
+                with self.assertRaises(SystemExit) as raised:
+                    main()
+                self.assertEqual(raised.exception.code, 0)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("--help", err.getvalue())
+
+    @patch("sys.argv", ["program", "--help", "--", "--json"])
+    def test_json_after_separator_does_not_redirect_help(self):
+        with patch("sys.stdout", new_callable=io.StringIO) as out, self.assertRaises(SystemExit) as raised:
+            main()
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn("--help", out.getvalue())
+
+    @patch("sys.argv", ["program", "--version", "--json", "--doc"])
+    def test_abbreviated_doctor_rejected_with_version(self):
+        with (
+            patch("sys.stdout", new_callable=io.StringIO) as out,
+            patch("sys.stderr"),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            main()
+        self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(out.getvalue(), "")
 
     def test_json_conversion_failure(self):
         with (
