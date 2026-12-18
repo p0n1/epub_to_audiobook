@@ -143,7 +143,7 @@ export function JobFiles({ job }: { job: Detail }) {
   );
 }
 function Snapshot({ job }: { job: Detail }) {
-  const { t, term } = useI18n();
+  const { t, term, languageLabel } = useI18n();
   const { parse: p, output: o, tts, worker_count } = job.config;
   const options = tts.options;
   const rules = p.search_and_replace_text
@@ -159,7 +159,7 @@ function Snapshot({ job }: { job: Detail }) {
       t("Model", "模型"),
       options.model_name ?? options.model_id ?? job.model_name,
     ],
-    ["language", t("Language", "语言"), options.language],
+    ["language", languageLabel(tts.id), options.language],
     ["format", t("Format", "格式"), options.output_format ?? job.output_format],
     ...Object.entries({
       voice_rate: "%",

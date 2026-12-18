@@ -24,6 +24,12 @@ function TestForm({ p }: { p: Provider }) {
 const options = () => JSON.parse(screen.getByTestId("options").textContent!);
 const change = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
+it.each(["openai", "gemini"])("labels %s language as text segmentation", (id) => {
+  const fields = [field("language", { default: "en-US" })];
+  render(<TestForm p={{ ...provider, id, options_schema: { version: 1, fields } }} />);
+  expect(screen.getByLabelText("Text segmentation language")).toHaveValue("en-US");
+  expect(screen.queryByText("Narration language")).toBeNull();
+});
 it("renders an unknown schema, keeps typed values and omits managed and hidden inputs", () => {
   const fields = [
     field("mode", { default: "on", enum: ["on", "off"] }),
@@ -92,8 +98,8 @@ it("aborts and rejects superseded cascades, clears descendants and retains numer
   await resolve("voiceslanguage=en", "Alice");
   await resolve("speakersvoice=Alice", 0);
   expect(options().speaker).toBe(0);
-  change("language", "fr");
-  change("language", "de");
+  change("Narration language", "fr");
+  change("Narration language", "de");
   expect(options()).toEqual({ language: "de" });
   expect(mock.mock.calls[2][3].aborted).toBe(true);
   await resolve("voiceslanguage=de", "Hans");
@@ -121,7 +127,7 @@ it("restores the numeric default after a reset while a dependency stays hidden",
     <TestForm p={{ ...provider, options_schema: { version: 1, fields } }} />,
   );
   change("speaker", "2");
-  change("language", "fr");
+  change("Narration language", "fr");
   expect(options()).toEqual({ language: "fr", mode: "local", speaker: 0 });
 });
 

@@ -14,6 +14,95 @@ import { auth, click, json, setupAppTest } from "./appTestHelpers";
 
 beforeEach(setupAppTest);
 
+it.each([
+  ["audio_tools_unavailable", "Check the FFmpeg installation"],
+  ["stale_plan", "Inspect the book again"],
+])("preserves the more specific %s guidance in the summary and copied logs", async (code, advice) => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  const diagnostic = { code: "planning_failed", stage: "planning", retryable: false, chapter_idx: null };
+  vi.mocked(api.detail).mockResolvedValue({
+    ...job,
+    status: "failed",
+    error_code: code,
+    diagnostics: [diagnostic],
+    logs: [...job.logs, { seq: 4, chapter_idx: null, message: "failed", diagnostic }],
+  });
+  const copy = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: copy },
+    configurable: true,
+  });
+  render(<App />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(advice);
+  expect(document.body).not.toHaveTextContent("Check the book preview and settings");
+  fireEvent.change(screen.getByLabelText("Search logs"), { target: { value: code } });
+  const log = screen.getByRole("log");
+  expect(log).toHaveTextContent(advice);
+  expect(log).toHaveTextContent("planning_failed");
+  expect(log).not.toHaveTextContent("Preparing audio");
+  await click("Copy logs");
+  expect(copy).toHaveBeenCalledWith(log.textContent);
+});
+
+it("explains failed chapters and separates paid retry from changing settings", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  const diagnostic = { code: "timeout", stage: "synthesis", retryable: true, chapter_idx: 2 };
+  vi.mocked(api.detail).mockResolvedValue({
+    ...job,
+    error_code: "conversion_partial",
+    diagnostics: [diagnostic, { ...diagnostic, chapter_idx: 4 }],
+    diagnostics_truncated: true,
+    logs_truncated: true,
+    logs: [{ seq: 7, chapter_idx: 2, message: "chapter_failed", diagnostic }],
+  });
+  render(<App />);
+  const report = await screen.findByRole("alert");
+  expect(report).toHaveTextContent("Speech synthesis · Chapters 2, 4");
+  expect(report).toHaveTextContent("The provider timed out");
+  expect(report).toHaveTextContent("Only recent failures are shown");
+  expect(screen.getByText(/Retry keeps the same settings/)).toHaveTextContent("may incur charges");
+  expect(screen.getByText(/Reuse settings to/)).toHaveTextContent("new quote");
+  expect(screen.getByText(/Only recent log entries/)).toBeVisible();
+  expect(screen.getByRole("log")).toHaveTextContent("timeout");
+  expect(screen.getByRole("log")).toHaveTextContent("The provider timed out");
+});
+
+it("localizes diagnostics without guessing language or exposing unknown fields", async () => {
+  localStorage.setItem("eta_lang", "zh");
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  const diagnostic = { code: "synthesis_failed", stage: "synthesis", retryable: false, chapter_idx: 2 };
+  const unsafe = { ...diagnostic, code: "sk-CANARY" };
+  vi.mocked(api.detail).mockResolvedValue({
+    ...job,
+    diagnostics: [
+      diagnostic,
+      { code: "packaging_failed", stage: "packaging", retryable: false, chapter_idx: null },
+      unsafe,
+      { ...diagnostic, stage: "sk-CANARY" },
+    ],
+    logs: [{ seq: 7, chapter_idx: 2, message: "chapter_failed", diagnostic: unsafe }],
+  });
+  render(<App />);
+  const report = await screen.findByRole("alert");
+  expect(report).toHaveTextContent("语音合成 · 第 2 章");
+  expect(report).toHaveTextContent("具体原因未知");
+  expect(report).toHaveTextContent("M4B");
+  expect(report).not.toHaveTextContent("语言");
+  expect(document.body).not.toHaveTextContent("sk-CANARY");
+});
+
+it("falls back to the job error when older jobs have no diagnostics", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.detail).mockResolvedValue({ ...job, error_code: "conversion_partial" });
+  render(<App />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Conversion incomplete");
+  expect(screen.getByText(/Retry keeps the same settings/)).toBeVisible();
+});
+
 it("binds same-origin audio, escapes chapter titles and confirms paid failed-only retry", async () => {
   history.replaceState(null, "", "/jobs/a");
   vi.spyOn(api, "status").mockResolvedValue(auth);
@@ -150,6 +239,18 @@ it("bounds live logs, renders messages as text and disconnects on route changes"
   expect(log.children).toHaveLength(500);
   expect(log.firstChild).toHaveTextContent("#5 · Chapter 1 · <img src=x>");
   expect(log.querySelector("img")).toBeNull();
+  expect(screen.getByText(/Only recent log entries/)).toBeVisible();
+  act(() => {
+    stream.dispatchEvent(new MessageEvent("log", {
+      data: JSON.stringify({
+        job_id: "a", seq: 505, message: "chapter_failed", chapter_idx: 2,
+        diagnostic: { code: "no_audio", stage: "synthesis", retryable: false, chapter_idx: 2 },
+      }),
+    }));
+  });
+  expect(log).toHaveTextContent("The provider returned no audio");
+  expect(screen.getByRole("alert")).toHaveTextContent("Speech synthesis · Chapter 2");
+  expect(screen.queryByText(/Retry keeps the same settings/)).toBeNull();
   fireEvent.click(screen.getByText("← All jobs"));
   expect(stream.close).toHaveBeenCalledOnce();
 });

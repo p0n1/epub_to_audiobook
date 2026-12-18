@@ -45,7 +45,7 @@ export function submitted(p: Provider, values: Options) {
   }
   return result;
 }
-function change(p: Provider, values: Options, key: string, value: Value) {
+export function change(p: Provider, values: Options, key: string, value: Value) {
   if (values[key] === value) return values;
   const next = { ...values, [key]: value };
   const changed = new Set([key]);
@@ -98,8 +98,8 @@ function Field({
   setValues,
   field: f,
 }: Props & { field: OptionField }) {
-  const { t, term, error } = useI18n();
-  const label = term(f.key, f.label);
+  const { t, term, error, languageLabel } = useI18n();
+  const label = f.key === "language" ? languageLabel(p.id) : term(f.key, f.label);
   const id = useId();
   const seq = useRef(0);
   const [response, setResponse] = useState<{

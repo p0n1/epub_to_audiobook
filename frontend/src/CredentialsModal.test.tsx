@@ -208,7 +208,7 @@ it.each([
       providers: [{ ...provider, id: "azure", available: false }],
     });
     render(<App />);
-    await click("Language");
+    await click("Interface language");
     selectOption("中文");
     expect(await screen.findByText("环境变量示例")).toBeInTheDocument();
     await click("配置密钥");

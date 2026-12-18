@@ -96,7 +96,7 @@ it("switches header menus and dismisses them with Escape or an outside press", a
   vi.spyOn(api, "status").mockResolvedValue(auth);
   render(<App />);
   await screen.findByText("Conversion studio");
-  const language = screen.getByRole("button", { name: "Language" });
+  const language = screen.getByRole("button", { name: "Interface language" });
   const theme = screen.getByRole("button", { name: "Theme: System" });
   fireEvent.click(language);
   expect(language).toHaveAttribute("aria-expanded", "true");
@@ -131,7 +131,7 @@ it("uses responsive branding and remembers language across remounts", async () =
   expect(screen.getByTitle("主题：跟随系统")).toBeInTheDocument();
   await click("主题：跟随系统");
   checkMenu(["跟随系统", "浅色", "深色"], "跟随系统");
-  await click("语言");
+  await click("界面语言");
   checkMenu(["English", "中文"], "中文");
   selectOption("English");
   expect(document.documentElement.lang).toBe("en");
@@ -139,7 +139,7 @@ it("uses responsive branding and remembers language across remounts", async () =
   first.unmount();
   const second = render(<App />);
   await screen.findByText("Conversion studio");
-  await click("Language");
+  await click("Interface language");
   checkMenu(["English", "中文"], "English");
   selectOption("中文");
   second.unmount();
@@ -222,7 +222,7 @@ it.each([
   expect(notice).toHaveTextContent("Server could not find " + names + ".");
   expect(notice).toHaveTextContent(/upload and preview/i);
   expect(notice).toHaveTextContent("PATH");
-  await click("Language");
+  await click("Interface language");
   selectOption("中文");
   expect(notice).toHaveTextContent("服务器未找到 " + names);
   expect(notice).toHaveTextContent("上传和预览");
@@ -250,7 +250,7 @@ it.each(["create", "retry"])("explains audio tool 409 on %s even after healthy c
   expect(alert).not.toHaveTextContent(/connection|audio_tools_unavailable/);
   expect(within(alert).getByRole("link")).toHaveAttribute("href", installGuide);
   expect(sessionStorage.getItem("eta_pending_job")).toBeNull();
-  await click("Language");
+  await click("Interface language");
   selectOption("中文");
   expect(alert).toHaveTextContent(/服务器.*音频工具/);
   expect(alert).toHaveTextContent("安装指南");

@@ -36,7 +36,10 @@ test("retry only failed synthesis and download the complete M4B", ({ page }) =>
 test("cancel during chapter 2 and resume with chapter 1 intact", ({ page }) =>
   smoke(page, "cancelled"));
 
-async function smoke(page: Page, scenario: "zip" | "reload" | "partial" | "cancelled") {
+test("review the narration language of a Chinese EPUB before accepting a new quote", ({ page }) =>
+  smoke(page, "language"));
+
+async function smoke(page: Page, scenario: "zip" | "reload" | "partial" | "cancelled" | "language") {
   const dropResponse = scenario === "reload";
   const recovery = scenario === "partial" || scenario === "cancelled";
   const python = interpreter();
@@ -68,9 +71,38 @@ async function smoke(page: Page, scenario: "zip" | "reload" | "partial" | "cance
       lines.once("close", () => reject(new Error("Server exited before startup")));
     });
     await page.goto(url);
+    if (scenario === "language") {
+      await page.getByRole("group", { name: "Voice provider" })
+        .getByRole("button", { name: /\bEdge$/ }).click();
+      const language = page.getByLabel("Narration language", { exact: true });
+      const voice = page.getByLabel("Voice name", { exact: true });
+      await expect(voice).toHaveValue("en-US-GuyNeural");
+      await page.locator('input[type="file"][accept*=".epub"]').setInputFiles(
+        resolve("../tests/quality/corpus/zh_daodejing_pg7337.epub"),
+      );
+      await expect(page.getByText("Book language · zh · EPUB metadata")).toBeVisible();
+      await expect(language).toHaveValue("en-US");
+      const consent = page.getByRole("checkbox", { name: "I accept the potential charges" });
+      await consent.check();
+      const create = page.getByRole("button", { name: "Create audiobook" });
+      await expect(create).toBeEnabled();
+      const [response] = await Promise.all([
+        page.waitForResponse(/\/inspect$/),
+        page.getByRole("button", { name: "Switch narration to zh-CN" }).click(),
+      ]);
+      expect(response.request().postDataJSON().tts.options.language).toBe("zh-CN");
+      await expect(language).toHaveValue("zh-CN");
+      await expect(voice).toHaveValue("zh-CN-YunxiNeural");
+      await expect(consent).not.toBeChecked();
+      await expect(create).toBeDisabled();
+      await expect(page.getByText("Switch narration to zh-CN")).toHaveCount(0);
+      expect(await (await page.request.get(new URL("/api/jobs", url).href)).json()).toEqual([]);
+      expect(errors).toEqual([]);
+      return;
+    }
     const [inspect] = await Promise.all([
       page.waitForResponse(/\/inspect$/),
-      page.locator('input[type="file"]').setInputFiles(join(root, "sample.epub")),
+      page.locator('input[type="file"][accept*=".epub"]').setInputFiles(join(root, "sample.epub")),
     ]);
     const { total_chars: totalChars } = await inspect.json();
     await expect(page.locator(".chapter summary")).toHaveText(
@@ -194,7 +226,16 @@ async function retryBook(page: Page, data: string, status: "partial" | "cancelle
   await expect(states).toHaveText(cancelled
     ? ["completed", "cancelled", "cancelled"]
     : ["completed", "failed", "completed"]);
-  if (!cancelled) await unlink(join(data, "fail2"));
+  if (!cancelled) {
+    const failure = page.getByRole("alert");
+    await expect(failure).toContainText("Speech synthesis · Chapter 2");
+    await expect(failure).toContainText("The cause is unknown");
+    await expect(page.getByText(/Retry keeps the same settings/)).toBeVisible();
+    await expect(page.getByText(/Reuse settings to/)).toBeVisible();
+    await expect(page.getByRole("log")).toContainText("synthesis_failed");
+    await expect(page.locator("body")).not.toContainText("sk-CANARY");
+    await unlink(join(data, "fail2"));
+  }
 
   const [response] = await Promise.all([
     page.waitForResponse(/\/retry\/quote$/),

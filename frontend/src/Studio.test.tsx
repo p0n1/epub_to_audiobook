@@ -9,7 +9,7 @@ import {
 import { beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { api } from "./api/client";
-import { job, provider, quote } from "./fixtures";
+import { field, job, provider, quote } from "./fixtures";
 import {
   auth,
   book,
@@ -18,10 +18,58 @@ import {
   failure,
   inspectBook,
   json,
+  selectOption,
   setupAppTest,
 } from "./appTestHelpers";
 
 beforeEach(setupAppTest);
+
+it("changes narration only on request, refreshes the voice and requotes the same chapters", async () => {
+  history.replaceState(null, "", "/books/b");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  const fields = [
+    field("language", { default: "en-US", enum: ["en-US", "zh-CN"] }),
+    field("voice_name", { choices: { source: "voices", depends_on: ["language"] } }),
+  ];
+  vi.mocked(api.providers).mockResolvedValue({
+    version: 1,
+    providers: [{ ...provider, id: "edge", options_schema: { version: 1, fields } }],
+  });
+  vi.spyOn(api, "choices").mockImplementation(async (_, _source, params) => {
+    const value = params.get("language") === "zh-CN" ? "zh-CN-YunxiNeural" : "en-US-GuyNeural";
+    return { items: [{ value, label: value }], default: value, source: "catalog", warning_code: null, revision: "1" };
+  });
+  const inspect = vi.spyOn(api, "inspect").mockImplementation(async (_, { tts }) => ({
+    ...book, ...quote, chapters, total_chapters: 3, inspection_id: String(tts.options.language),
+    book_language: "zh", language_source: "text" as const,
+    suggested_language: tts.options.language === "en-US" ? "zh-CN" : null,
+  }));
+  const price = vi.spyOn(api, "quote").mockResolvedValue(quote);
+  const create = vi.spyOn(api, "create").mockResolvedValue(job);
+  render(<App />);
+  fireEvent.click(await screen.findByLabelText("2"));
+  expect(screen.getByText(/Estimated from text/)).toHaveTextContent("zh");
+  expect(screen.getByLabelText("Narration language")).toHaveValue("en-US");
+  expect(screen.getByRole("button", { name: "Switch narration to zh-CN" })).toBeVisible();
+  fireEvent.click(await screen.findByLabelText(/I accept/));
+  expect(screen.getByText("Create audiobook")).toBeEnabled();
+  await click("Interface language");
+  selectOption("中文");
+  expect(screen.getByLabelText("朗读语言")).toHaveValue("en-US");
+  expect(screen.getByLabelText("声音")).toHaveValue("en-US-GuyNeural");
+  expect(inspect).toHaveBeenCalledTimes(1);
+  await click("切换朗读语言为 zh-CN");
+  expect(screen.queryByText("创建有声书")).toBeNull();
+  expect(create).not.toHaveBeenCalled();
+  expect(await screen.findByText("创建有声书")).toBeDisabled();
+  expect(screen.getByLabelText("声音")).toHaveValue("zh-CN-YunxiNeural");
+  expect(screen.getByLabelText("2")).not.toBeChecked();
+  expect(screen.queryByText("切换朗读语言为 zh-CN")).toBeNull();
+  expect(price.mock.calls.at(-1)?.[1]).toMatchObject({
+    chapter_indices: [1, 3], inspection_id: "zh-CN",
+    tts: { options: { language: "zh-CN", voice_name: "zh-CN-YunxiNeural" } },
+  });
+});
 
 it("uploads, re-inspects, quotes disjoint chapters and reuses a key only on transient retry", async () => {
   const creates: RequestInit[] = [];

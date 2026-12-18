@@ -267,7 +267,7 @@ function Workspace() {
               </button>
             )}
             <IconMenu<Lang>
-              label={t("Language", "语言")}
+              label={t("Interface language", "界面语言")}
               icon={Languages}
               options={languages}
               value={lang}

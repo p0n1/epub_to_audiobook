@@ -10,6 +10,7 @@ import {
 } from "./api/types";
 import { useI18n } from "./i18n";
 import { JobActions } from "./JobActions";
+import { diagnosticLog, JobDiagnostics } from "./JobDiagnostics";
 import { JobFiles } from "./JobFiles";
 import { Check, Cover, Link, providerName, useRequest } from "./shared";
 
@@ -285,7 +286,8 @@ export function Jobs() {
 }
 
 function Logs({ job }: { job: Detail }) {
-  const { t, term } = useI18n();
+  const locale = useI18n();
+  const { t, term } = locale;
   const [follow, set] = useState(true);
   const [query, search] = useState("");
   const box = useRef<HTMLDivElement>(null);
@@ -301,7 +303,8 @@ function Logs({ job }: { job: Detail }) {
         e.seq +
         " · " +
         (e.chapter_idx ? t("Chapter ", "章节 ") + e.chapter_idx + " · " : "") +
-        term("log_" + e.message, e.message),
+        ((e.diagnostic && diagnosticLog(e.diagnostic, job.error_code, locale)) ||
+          term("log_" + e.message, e.message)),
     }))
     .filter((line) =>
       (line.text + " " + line.code)
@@ -327,6 +330,14 @@ function Logs({ job }: { job: Detail }) {
           </a>
         </div>
       </div>
+      {job.logs_truncated && (
+        <small>
+          {t(
+            "Only recent log entries are shown. Download the log for all retained entries.",
+            "仅显示最近的日志。下载日志可查看所有仍保留的记录。",
+          )}
+        </small>
+      )}
       <input
         type="search"
         aria-label={t("Search logs", "搜索日志")}
@@ -346,7 +357,16 @@ function Logs({ job }: { job: Detail }) {
 }
 
 function progress(job: Detail, e: JobEvent): Detail {
-  if (e.type === "log") return { ...job, logs: [...job.logs, e].slice(-500) };
+  if (e.type === "log") {
+    const diagnostics = job.diagnostics ?? [];
+    return {
+      ...job,
+      logs: [...job.logs, e].slice(-500),
+      logs_truncated: job.logs_truncated || job.logs.length >= 500,
+      diagnostics: e.diagnostic ? [...diagnostics, e.diagnostic].slice(-50) : diagnostics,
+      diagnostics_truncated: job.diagnostics_truncated || (!!e.diagnostic && diagnostics.length >= 50),
+    };
+  }
   if (e.type === "job_status")
     return {
       ...job,
@@ -429,7 +449,6 @@ export function JobDetail({ id }: { id: string }) {
               {job.skipped_chapters} {term("skipped")} · {job.failed_chapters}{" "}
               {term("failed")}
             </div>
-            {job.error_code && <p role="alert">{describe(job.error_code)}</p>}
             {job.parent_job_id && (
               <small>
                 {t(
@@ -438,14 +457,7 @@ export function JobDetail({ id }: { id: string }) {
                 )}
               </small>
             )}
-            {(job.status === "partial" || job.status === "failed") && (
-              <p>
-                {t(
-                  "Review failed chapters below and click Retry.",
-                  "请查看下方失败的章节，然后点击“重试”。",
-                )}
-              </p>
-            )}
+            <JobDiagnostics job={job} />
             <JobActions job={job} />
           </section>
           <JobFiles job={job} />

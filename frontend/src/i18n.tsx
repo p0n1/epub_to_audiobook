@@ -114,7 +114,7 @@ const terms: Record<string, string> = {
   remove_endnotes: "删除尾注",
   remove_reference_numbers: "删除引用编号",
   remove_urls: "删除网址",
-  language: "语言",
+  language: "朗读语言",
   voice_name: "声音",
   voice_rate: "语速",
   voice_volume: "音量",
@@ -139,6 +139,7 @@ const terms: Record<string, string> = {
     "中文、日文或韩文最多 299 个字符",
 };
 const english: Record<string, string> = {
+  language: "Narration language",
   log_started: "Job started",
   log_chapter_started: "Synthesis started",
   log_chapter_completed: "Synthesis completed",
@@ -364,6 +365,11 @@ export function useI18n() {
     if (Object.hasOwn(dictionary, key)) return dictionary[key];
     return fallback ?? key.replaceAll("_", " ");
   }
+  function languageLabel(provider: string) {
+    return provider === "openai" || provider === "gemini"
+      ? t("Text segmentation language", "文本分段语言")
+      : term("language");
+  }
   function error(value: string) {
     const [code, field] = value.split(":");
     if (code.startsWith("invalid_rule_line_"))
@@ -378,5 +384,5 @@ export function useI18n() {
       (field ? " · " + term(field) : "")
     );
   }
-  return { lang, setLang, toggle, t, term, error };
+  return { lang, setLang, toggle, t, term, error, languageLabel };
 }

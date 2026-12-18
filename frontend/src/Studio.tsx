@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { BookOpen, UploadCloud, AudioLines } from "lucide-react";
 import { api, message } from "./api/client";
 import type { Provider, Upload, Book, BookSummary } from "./api/types";
-import { SchemaForm, defaults, submitted } from "./SchemaForm";
+import { SchemaForm, change, defaults, submitted } from "./SchemaForm";
 import { Parsing, Output, initialOutput } from "./Settings";
 import { Chapters } from "./Chapters";
 import { Cover, Link, navigate, size, useRequest } from "./shared";
@@ -248,6 +248,7 @@ function Editor({
     350,
   );
   const info = inspection.data;
+  const suggested = info?.suggested_language;
   const table = useMemo(
     () => info && JSON.stringify([info.total_chapters, info.chapters]),
     [info],
@@ -440,6 +441,35 @@ function Editor({
             <>
               {book && (
                 <BookCard key={id} book={book} bytes={upload?.size_bytes} />
+              )}
+              {info?.book_language && (
+                <div className={suggested ? "notice" : ""}>
+                  <small>
+                    {t("Book language", "书籍语言")} · {info.book_language} ·{" "}
+                    {info.language_source === "text"
+                      ? t("Estimated from text", "根据正文推测")
+                      : t("EPUB metadata", "EPUB 元数据")}
+                  </small>
+                  {suggested && (
+                    <>
+                      <p className="my-2">
+                        {t(
+                          "The selected voice may not match this book. Check the narration language and voice before starting.",
+                          "所选声音可能与书籍语言不符。开始前请核对朗读语言和声音。",
+                        )}
+                      </p>
+                      <div className="row justify-between">
+                        <strong>{[options.language, options.voice_name].filter(Boolean).join(" · ")}</strong>
+                        <button
+                          type="button"
+                          onClick={() => setValues((v) => change(provider, v, "language", suggested))}
+                        >
+                          {t(`Switch narration to ${suggested}`, `切换朗读语言为 ${suggested}`)}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
               )}
               {!provider.available && (
                 <p role="status">

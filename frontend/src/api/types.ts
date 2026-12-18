@@ -129,6 +129,9 @@ export interface Quote {
 }
 export interface Inspection extends Book, Quote {
   inspection_id: string;
+  book_language?: string | null;
+  language_source?: "metadata" | "text" | null;
+  suggested_language?: string | null;
   total_chapters: number;
   chapters: {
     idx: number;
@@ -192,10 +195,17 @@ export interface JobConfigSnapshot extends InspectRequest {
   worker_count: number;
   chapter_indices: number[];
 }
+export interface Diagnostic {
+  code: string;
+  stage: string;
+  retryable: boolean;
+  chapter_idx: number | null;
+}
 export interface LogEntry {
   seq: number;
   chapter_idx: number | null;
   message: string;
+  diagnostic?: Diagnostic | null;
 }
 export interface Detail extends Job {
   chapters: { idx: number; title: string; status: string }[];
@@ -205,6 +215,9 @@ export interface Detail extends Job {
   allowed_actions: string[];
   config: JobConfigSnapshot;
   logs: LogEntry[];
+  logs_truncated?: boolean;
+  diagnostics?: Diagnostic[];
+  diagnostics_truncated?: boolean;
   quote: Quote;
 }
 export type JobEvent = { job_id: string; seq: number } & (
@@ -224,7 +237,7 @@ export type JobEvent = { job_id: string; seq: number } & (
         | "chapter_failed";
       chapter_idx: number;
     }
-  | { type: "log"; message: string; chapter_idx: number | null }
+  | ({ type: "log" } & LogEntry)
 );
 export type Reset = { action: "refetch" };
 
