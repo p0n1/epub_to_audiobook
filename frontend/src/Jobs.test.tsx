@@ -291,14 +291,7 @@ it("cancels active jobs and handles a file deletion conflict", async () => {
   expect(fetcher.mock.calls[1][0]).toBe("/api/jobs/a?delete_files=false");
 });
 
-it("bounds live logs, renders messages as text and disconnects on route changes", async () => {
-  history.replaceState(null, "", "/jobs/a");
-  vi.spyOn(api, "status").mockResolvedValue(auth);
-  vi.mocked(api.detail).mockResolvedValue({
-    ...job,
-    status: "running",
-    allowed_actions: ["cancel"],
-  });
+function liveLogs() {
   const stream = Object.assign(new EventTarget(), { close: vi.fn() });
   vi.stubGlobal(
     "EventSource",
@@ -308,6 +301,148 @@ it("bounds live logs, renders messages as text and disconnects on route changes"
       }
     },
   );
+  return stream;
+}
+
+const running = {
+  ...job,
+  status: "running" as const,
+  phase: "synthesizing",
+  failed_chapters: 0,
+  chapters: [job.chapters[0], { idx: 2, title: "Two", status: "started" }],
+  logs: [
+    { seq: 2, chapter_idx: 1, message: "sample", progress: { chars_per_second: 12.5, eta_seconds: 5 } },
+    { seq: 3, chapter_idx: 2, message: "heartbeat", waiting: { stage: "tts_request", elapsed_seconds: 30 } },
+  ],
+};
+
+it("restores synthesis estimates and scoped waits from history and updates them over SSE", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.detail).mockResolvedValue(running);
+  const stream = liveLogs();
+  let seq = running.last_seq;
+  function send(type: string, fields: object) {
+    act(() => {
+      stream.dispatchEvent(new MessageEvent(type, {
+        data: JSON.stringify({ job_id: "a", seq: ++seq, ...fields }),
+      }));
+    });
+  }
+  render(<App />);
+  const log = await screen.findByRole("log");
+  const summary = screen.getByRole("progressbar").closest("section")!;
+  expect(summary).toHaveTextContent("50%");
+  expect(summary).toHaveTextContent("12.5 chars/s");
+  expect(summary).not.toHaveTextContent("Estimated synthesis remaining");
+  expect(summary).toHaveTextContent("Chapter 2 · TTS request · Waiting 30s");
+  send("log", { chapter_idx: 1, message: "unknown", progress: { chars_per_second: null, eta_seconds: null } });
+  expect(summary).not.toHaveTextContent(/chars\/s|Estimated/);
+  expect(summary).toHaveTextContent("Waiting 30s");
+  send("log", { chapter_idx: 2, level: "info", message: "next" });
+  expect(summary).not.toHaveTextContent("Waiting");
+  send("log", { chapter_idx: 2, message: "sample", progress: { chars_per_second: 20, eta_seconds: 9 } });
+  expect(summary).toHaveTextContent("20 chars/s");
+  expect(summary).toHaveTextContent("Estimated synthesis remaining 9s");
+  send("log", { chapter_idx: 2, message: "still", waiting: { stage: "encoding", elapsed_seconds: 60 } });
+  expect(summary).toHaveTextContent("Audio encoding · Waiting 1m");
+  expect(summary).toHaveTextContent("20 chars/s");
+  expect(summary).not.toHaveTextContent("Estimated synthesis remaining");
+  send("chapter_skipped", { chapter_idx: 2 });
+  expect(summary).toHaveTextContent("100%");
+  expect(summary).not.toHaveTextContent(/Estimated|Waiting/);
+  send("log", { chapter_idx: null, message: "packing", waiting: { stage: "packaging", elapsed_seconds: 45 } });
+  expect(summary).toHaveTextContent("M4B packaging · Waiting 45s");
+  send("log", { chapter_idx: null, message: "packed" });
+  expect(summary).not.toHaveTextContent("Waiting");
+  expect(log).toHaveTextContent("#3 · Chapter 2 · heartbeat");
+  expect(log).toHaveTextContent("#9 · packing");
+  expect(log.children).toHaveLength(8);
+});
+
+it("requires fresh progress after a parallel chapter stops waiting", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.detail).mockResolvedValue({
+    ...running,
+    completed_chapters: 0,
+    chapters: running.chapters.map(c => ({ ...c, status: "running" })),
+    logs: [...running.logs, {
+      seq: 4, chapter_idx: 1, message: "parallel sample",
+      progress: { chars_per_second: 18, eta_seconds: 4 },
+    }],
+    last_seq: 4,
+  });
+  const stream = liveLogs();
+  render(<App />);
+  await screen.findByRole("log");
+  const summary = screen.getByRole("progressbar").closest("section")!;
+  expect(summary).toHaveTextContent("18 chars/s");
+  expect(summary).toHaveTextContent("Waiting 30s");
+  expect(summary).not.toHaveTextContent("Estimated synthesis remaining");
+  act(() => {
+    stream.dispatchEvent(new MessageEvent("log", {
+      data: JSON.stringify({ job_id: "a", seq: 5, chapter_idx: 2, message: "next" }),
+    }));
+  });
+  expect(summary).not.toHaveTextContent(/Waiting|Estimated/);
+  expect(summary).toHaveTextContent("18 chars/s");
+});
+
+it("clears a book wait as soon as the first chapter starts, without interpreting legacy text", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.detail).mockResolvedValue({
+    ...running,
+    completed_chapters: 0,
+    phase: "parsing",
+    chapters: job.chapters.map((c) => ({ ...c, status: "pending" })),
+    logs: [
+      { seq: 2, chapter_idx: null, message: "Progress chars_per_second=10 eta=55s" },
+      { seq: 3, chapter_idx: null, message: "busy", waiting: { stage: "planning", elapsed_seconds: 30 } },
+    ],
+  });
+  const stream = liveLogs();
+  render(<App />);
+  await screen.findByRole("log");
+  expect(document.body).toHaveTextContent("Preparation · Waiting 30s");
+  act(() => {
+    stream.dispatchEvent(new MessageEvent("chapter_started", {
+      data: JSON.stringify({ job_id: "a", seq: 4, chapter_idx: 1 }),
+    }));
+  });
+  expect(document.body).not.toHaveTextContent(/Waiting|Estimated|chars\/s/);
+});
+
+it("localizes waits and suppresses stale estimates and waits on terminal refresh", async () => {
+  localStorage.setItem("eta_lang", "zh");
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.detail).mockResolvedValueOnce(running).mockResolvedValue({ ...running, status: "failed" });
+  const stream = liveLogs();
+  render(<App />);
+  await screen.findByRole("log");
+  expect(document.body).toHaveTextContent("12.5 字符/秒");
+  expect(document.body).not.toHaveTextContent("预计剩余合成时间");
+  expect(document.body).toHaveTextContent("第 2 章 · 语音合成请求 · 已等待 30 秒");
+  await act(async () => {
+    stream.dispatchEvent(new MessageEvent("job_status", {
+      data: JSON.stringify({ job_id: "a", seq: 4, status: "failed" }),
+    }));
+  });
+  expect(document.body).not.toHaveTextContent(/预计剩余|已等待/);
+  expect(screen.getByRole("log")).toHaveTextContent("#3");
+});
+
+it("bounds live logs, renders messages as text and disconnects on route changes", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.detail).mockResolvedValue({
+    ...job,
+    status: "running",
+    allowed_actions: ["cancel"],
+  });
+  const stream = liveLogs();
   render(<App />);
   const log = await screen.findByRole("log");
   expect(log).toHaveTextContent("Preparing audio");

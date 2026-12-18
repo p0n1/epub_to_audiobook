@@ -361,7 +361,19 @@ class Diagnostic(Model):
     chapter_idx: int | None
 
 
+class SynthesisProgress(Model):
+    chars_per_second: float | None
+    eta_seconds: float | None
+
+
+class SynthesisWait(Model):
+    stage: str
+    elapsed_seconds: float
+
+
 class LogEntry(Model):
+    progress: SynthesisProgress | None = None
+    waiting: SynthesisWait | None = None
     seq: int
     created_at: float | None = None
     elapsed_seconds: float | None = Field(None, ge=0)

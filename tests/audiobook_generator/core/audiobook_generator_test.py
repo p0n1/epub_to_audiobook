@@ -170,6 +170,24 @@ class TestAudiobookGenerator(unittest.TestCase):
         self.assertNotIn("private prose", str(logs.output))
         self.assertTrue(any("synthesis_failed" in line and "ERROR" in line for line in logs.output))
 
+    def test_failure_advice_in_cli_logs(self):
+        with self.assertLogs(generator.logger, level="ERROR") as logs:
+            for kind, detail in (
+                ("chapter_failed", generator.diagnostic("timeout")),
+                ("failed", generator.diagnostic("publication_failed")),
+                ("failed", {"code": "private prose"}),
+                ("failed", None),
+            ):
+                generator._log_chapter_event(generator.ConversionEvent(
+                    kind, 1, "private prose", diagnostic=detail,
+                ))
+        self.assertEqual([record.getMessage() for record in logs.records], [
+            "Chapter 1 failed during synthesis (timeout) Check provider latency and retry with fewer workers.",
+            "Conversion failed: publication_failed Check output permissions and available disk space.",
+            "Conversion failed: see chapter errors",
+            "Conversion failed: see chapter errors",
+        ])
+
     def test_json_diagnostics_for_bad_audio_and_timeout(self):
         provider = self.mock_conversion_dependencies().return_value
         self.config.json = True
@@ -529,6 +547,18 @@ class TestAudiobookGenerator(unittest.TestCase):
             self.assertEqual(self.generator.run(), 130)
         self.assertEqual([call.args[0].event_type for call in events.call_args_list], ["cancelled"])
         provider.text_to_speech.assert_not_called()
+
+    def test_cli_elapsed_excludes_prompt(self):
+        self.mock_conversion_dependencies(is_free=False)
+        with patch.object(generator, "monotonic", return_value=1) as clock:
+            def answer():
+                clock.return_value = 101
+                return "y"
+
+            with patch("builtins.input", answer), self.assertLogs("audiobook_generator", "INFO") as logs:
+                self.assertEqual(self.generator.run(), 0)
+            summary = next(r.getMessage() for r in logs.records if "Conversion completed:" in r.getMessage())
+            self.assertIn("elapsed=0.000s", summary)
 
     def test_declining_confirmation_returns_four(self):
         provider = self.mock_conversion_dependencies(is_free=False).return_value

@@ -6,15 +6,79 @@ import {
   type Job,
   type Detail,
   type JobEvent,
+  type LogEntry,
   type Status,
 } from "./api/types";
 import { useI18n } from "./i18n";
 import { JobActions } from "./JobActions";
-import { diagnosticLog, JobDiagnostics } from "./JobDiagnostics";
+import { diagnosticLog, JobDiagnostics, stages } from "./JobDiagnostics";
 import { JobFiles } from "./JobFiles";
 import { Check, Cover, Link, providerName, useRequest } from "./shared";
 
-function Summary({ job: j, detail = false }: { job: Job; detail?: boolean }) {
+function SynthesisProgress({ job }: { job: Detail }) {
+  const { t } = useI18n();
+  function duration(seconds: number) {
+    if (seconds > 0 && seconds < 1) return t("<1s", "不足 1 秒");
+    const total = Math.round(seconds);
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor(total / 60) % 60;
+    return [
+      hours && hours + t("h", " 小时"),
+      minutes && minutes + t("m", " 分"),
+      (total % 60 || !total) && (total % 60) + t("s", " 秒"),
+    ].filter(Boolean).join(" ");
+  }
+
+  // Replay the same bounded history for both snapshots and live updates.
+  let speed: number | null | undefined;
+  let eta: number | null | undefined;
+  const waits = new Map<number | null, NonNullable<LogEntry["waiting"]>>();
+  for (const { chapter_idx, progress, waiting } of job.logs) {
+    // Book stages run outside chapter workers. Parallel chapters wait independently.
+    if (chapter_idx == null && waiting) waits.clear();
+    if (chapter_idx != null) waits.delete(null);
+    if (waiting) waits.set(chapter_idx, waiting);
+    else waits.delete(chapter_idx);
+    if (progress) speed = progress.chars_per_second;
+    // A wait invalidates the estimate until a fresh sample arrives with no waits.
+    if (waits.size) eta = undefined;
+    else if (progress) eta = progress.eta_seconds;
+  }
+  const metrics = [];
+  if (speed != null && Number.isFinite(speed) && speed > 0)
+    metrics.push(speed + t(" chars/s", " 字符/秒"));
+  if (job.status === "running") {
+    const finished = job.completed_chapters + job.skipped_chapters + job.failed_chapters;
+    const synthesizing = job.phase === "synthesizing" && finished < job.total_chapters;
+    if (synthesizing && eta != null && Number.isFinite(eta) && eta > 0)
+      metrics.push(t("Estimated synthesis remaining ", "预计剩余合成时间 ") + duration(eta));
+    if (waits.size) {
+      for (const chapter of job.chapters)
+        if (["completed", "skipped", "failed"].includes(chapter.status))
+          waits.delete(chapter.idx);
+    }
+    for (const [idx, { stage, elapsed_seconds }] of waits) {
+      if (!Object.hasOwn(stages, stage) ||
+          !Number.isFinite(elapsed_seconds) || elapsed_seconds < 0) continue;
+      if (idx != null && !synthesizing) continue;
+      if (stage === "planning" && job.phase !== "parsing") continue;
+      const chapter = idx == null ? "" : t(`Chapter ${idx}`, `第 ${idx} 章`) + " · ";
+      metrics.push(
+        chapter + t(...stages[stage]) + t(" · Waiting ", " · 已等待 ") + duration(elapsed_seconds),
+      );
+    }
+  }
+  return metrics.length ? (
+    <div className="row" aria-live="polite">
+      {metrics.map((text) => <span key={text}>{text}</span>)}
+    </div>
+  ) : null;
+}
+
+function Summary({
+  job: j,
+  detail,
+}: { job: Job; detail?: false } | { job: Detail; detail: true }) {
   const { t, term, lang } = useI18n();
   const date = (time: number) =>
     new Date(time * 1000).toLocaleString(lang === "zh" ? "zh-CN" : "en", {
@@ -82,18 +146,22 @@ function Summary({ job: j, detail = false }: { job: Job; detail?: boolean }) {
           <progress
             className="flex-1"
             aria-label={t("Job progress", "任务进度")}
-            value={done}
+            value={j.total_chapters ? done : undefined}
             max={j.total_chapters || 1}
           />
           <strong>
             {done} / {j.total_chapters}
           </strong>
+          {detail && j.total_chapters > 0 && (
+            <strong>{Math.floor(1000 * done / j.total_chapters) / 10}%</strong>
+          )}
           {!!j.failed_chapters && (
             <span className="badge failed">
               {j.failed_chapters} {term("failed")}
             </span>
           )}
         </div>
+        {detail && <SynthesisProgress job={j} />}
         <div className="row">
           {detail ? (
             <Copy

@@ -1,4 +1,5 @@
 import json
+import logging
 import threading
 import unittest
 from pathlib import Path
@@ -26,6 +27,102 @@ from tests.test_utils import wav_tone
 
 
 class TestConversionService(unittest.TestCase):
+    @patch("audiobook_generator.core.conversion_service.monotonic")
+    def test_progress_excludes_confirmation_and_reuse(self, clock):
+        self.config.skip_existing = True
+        self.output.mkdir()
+        self.chapter_path(1).write_bytes(wav_tone(80, 220).getvalue())
+        self.metadata_provider.is_free.return_value = False
+        clock.return_value = 0
+
+        def confirm(_):
+            clock.return_value = 100
+            return True
+
+        def synthesize(text, path, tags):
+            clock.return_value += 5
+            Path(path).write_bytes(wav_tone(80, 440).getvalue())
+
+        self.worker_provider.text_to_speech.side_effect = synthesize
+        with self.assertLogs("audiobook_generator.synthesis", "INFO") as logs:
+            self.service.convert(self.config, chapter_indices=[1, 2, 3], confirm_callback=confirm)
+        self.assertEqual([(r.chapter_idx, r.getMessage()) for r in logs.records
+                          if r.getMessage().startswith("Progress ")], [
+            (1, "Progress percent=33.3% completed=1/3 generated_chars=0/29 elapsed=0.000s "
+                "chars_per_second=unknown eta=unknown"),
+            (2, "Progress percent=66.6% completed=2/3 generated_chars=15/29 elapsed=5.000s "
+                "chars_per_second=3.00 eta=4.667s"),
+            (3, "Progress percent=100.0% completed=3/3 generated_chars=29/29 elapsed=10.000s "
+                "chars_per_second=2.90 eta=0.000s"),
+        ])
+        self.assertEqual([r.progress for r in logs.records if hasattr(r, "progress")], [
+            {"chars_per_second": None, "eta_seconds": None},
+            {"chars_per_second": 3, "eta_seconds": 4.667},
+            {"chars_per_second": 2.9, "eta_seconds": 0},
+        ])
+        self.assertNotIn("Second", str(logs.output))
+        self.assertNotIn("Waiting", str(logs.output))
+
+    @patch("audiobook_generator.core.conversion_service.monotonic", return_value=0)
+    def test_waiting_is_scoped_to_slow_worker(self, clock):
+        self.config.worker_count = 2
+        ready = threading.Event()
+        waiting = threading.Event()
+        self.provider_factory.side_effect = lambda _: self.worker_provider
+
+        def synthesize(text, path, tags):
+            if tags.idx == 2:
+                ready.wait(2)
+                waiting.wait(2)
+                clock.return_value = 10
+            else:
+                clock.return_value = 5
+            Path(path).write_bytes(wav_tone(80, 440).getvalue())
+
+        def record(event):
+            if event.event_type == "chapter_completed" and event.chapter_idx == 1:
+                ready.set()
+
+        def observe(record):
+            if "Waiting stage=tts_request elapsed=" in record.getMessage():
+                waiting.set()
+            return True
+
+        self.worker_provider.text_to_speech.side_effect = synthesize
+        with (patch("audiobook_generator.core.synthesis_log.WAIT_SECONDS", 0.02),
+              self.assertLogs("audiobook_generator.synthesis", "INFO") as logs):
+            logging.getLogger("audiobook_generator.synthesis").handlers[0].addFilter(observe)
+            self.service.convert(self.config, chapter_indices=[1, 2], on_event=record)
+        waits = [r.chapter_idx for r in logs.records if "Waiting stage=tts_request elapsed=" in r.getMessage()]
+        self.assertEqual(set(waits), {2})
+        for record in logs.records:
+            if "Waiting stage=tts_request" in record.getMessage():
+                self.assertEqual(record.waiting["stage"], "tts_request")
+                self.assertGreaterEqual(record.waiting["elapsed_seconds"], 0.02)
+        summaries = [r.getMessage() for r in logs.records if r.getMessage().startswith("Progress ")]
+        self.assertIn("completed=1/2 generated_chars=210/225 elapsed=5.000s chars_per_second=42.00", summaries[0])
+        self.assertIn("completed=2/2 generated_chars=225/225 elapsed=10.000s chars_per_second=22.50", summaries[1])
+        self.assertFalse(any(t.name == "synthesis-progress" for t in threading.enumerate()))
+
+    def test_failure_does_not_inflate_speed_or_remaining_work(self):
+        def synthesize(text, path, tags):
+            if tags.idx == 1:
+                raise TimeoutError("private detail")
+            Path(path).write_bytes(wav_tone(80, 440).getvalue())
+
+        self.worker_provider.text_to_speech.side_effect = synthesize
+        with self.assertLogs("audiobook_generator.synthesis", "INFO") as logs:
+            result = self.service.convert(self.config, chapter_indices=[1, 2])
+        self.assertEqual(result.status, "partial")
+        summaries = [r.getMessage() for r in logs.records if r.getMessage().startswith("Progress ")]
+        self.assertIn("percent=0.0% completed=0/2", summaries[0])
+        self.assertIn("percent=50.0% completed=1/2", summaries[1])
+        self.assertIn("generated_chars=0/225", summaries[0])
+        self.assertIn("chars_per_second=unknown eta=unknown", summaries[0])
+        self.assertIn("generated_chars=15/225", summaries[1])
+        self.assertIn("eta=0.000s", summaries[1])
+        self.assertNotIn("private detail", str(logs.output))
+
     def test_safe_diagnostics_are_closed_to_arbitrary_text_and_invalid_values(self):
         from audiobook_generator.core.diagnostics import safe_diagnostic
 

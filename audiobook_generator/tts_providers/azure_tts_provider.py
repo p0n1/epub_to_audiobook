@@ -12,7 +12,7 @@ from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_io import RAW_FORMATS, merge_audio_segments
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.diagnostics import NoAudioError, synthesis_diagnostic
-from audiobook_generator.core.synthesis_log import progress, with_chapter
+from audiobook_generator.core.synthesis_log import progress, stage, with_chapter
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.tts_providers.microsoft import (
     DEFAULT_VOICES,
@@ -50,10 +50,11 @@ def _wait_before_retry(exc: requests.exceptions.RequestException, retry: int, ca
 
     progress.warning("Azure %s retry=%d/%d wait=%gs code=%s", "token" if token else "speech",
                      retry + 1, MAX_RETRIES - 1, delay, synthesis_diagnostic(exc)["code"])
-    if cancel_event is None:
-        sleep(delay)
-    elif cancel_event.wait(delay):
-        raise InterruptedError("Conversion cancelled") from exc
+    with stage("retry"):
+        if cancel_event is None:
+            sleep(delay)
+        elif cancel_event.wait(delay):
+            raise InterruptedError("Conversion cancelled") from exc
 
 
 def _split_at_break_limit(chunk: str, marker: str):

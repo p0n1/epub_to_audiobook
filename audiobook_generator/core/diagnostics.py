@@ -14,6 +14,24 @@ _CODES = {
 }
 
 
+_ADVICE = {
+    "timeout": "Check provider latency and retry with fewer workers.",
+    "connection_failed": "Check network access to the provider.",
+    "rate_limited": "Wait and retry with fewer workers.",
+    "authentication_failed": "Check provider credentials and permissions.",
+    "no_audio": "Preview the selected voice and language.",
+    "synthesis_failed": "Check the provider and test one failed chapter.",
+    "invalid_audio": "Check the output format and FFmpeg installation.",
+    "packaging_failed": "Check FFmpeg and available disk space.",
+    "planning_failed": "Check the book, settings and audio tools.",
+    "publication_failed": "Check output permissions and available disk space.",
+}
+
+
+def diagnostic_advice(code: str) -> str:
+    return _ADVICE.get(code, "")
+
+
 def diagnostic(code: str) -> dict:
     stage, retryable = _CODES[code]
     return dict(code=code, stage=stage, retryable=retryable)

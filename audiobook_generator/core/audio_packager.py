@@ -11,7 +11,7 @@ from time import monotonic
 from audiobook_generator.config.general_config import normalize_m4b_bitrate
 from audiobook_generator.core import audio_io
 from audiobook_generator.core.audio_io import build_concat_list as build_concat_list
-from audiobook_generator.core.synthesis_log import progress
+from audiobook_generator.core.synthesis_log import progress, stage
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +122,9 @@ def package_m4b(
         progress.info("FFmpeg packaging M4B chapters=%d", len(chapters))
         with audio_io.stage_atomic_output(output_path) as staged:
             _encode_book(chapters, staged, book_title, book_author, cover_path, cancel_event, bitrate)
-            audio_io.validate_playable_audio(staged, cancel_event)
+            with stage("validation"):
+                audio_io.validate_playable_audio(staged, cancel_event)
+            progress.info("M4B audio validated")
             _check_m4b_size(staged)
             audio_io.check_cancelled(cancel_event)
     except InterruptedError:

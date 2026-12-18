@@ -52,6 +52,11 @@ epub-to-audiobook-ui
 By default, the server saves books under `audiobook_output`. Keep the
 terminal open while jobs run. Press Ctrl+C to stop the server when finished.
 
+For a long book, open **Jobs** to check chapter progress, synthesis speed
+and estimated time remaining. To investigate a retry, match its number
+in **Logs** with `seq` for that job in the terminal. See the
+[WebUI log guide](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/webui.md#inspect-a-jobs-logs).
+
 ### In the terminal
 
 To convert an entire book, run one command. The default provider, **Edge**,

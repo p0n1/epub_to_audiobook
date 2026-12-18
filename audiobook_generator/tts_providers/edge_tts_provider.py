@@ -12,7 +12,7 @@ from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core import audio_io
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.diagnostics import NoAudioError, synthesis_diagnostic
-from audiobook_generator.core.synthesis_log import progress, with_chapter
+from audiobook_generator.core.synthesis_log import progress, stage, with_chapter
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.tts_providers.microsoft import (
     DEFAULT_VOICES,
@@ -124,7 +124,8 @@ class CommWithPauses:
             if not stream.tell():
                 raise NoAudioError("EdgeTTS received empty audio stream for text chunk")
         try:
-            size = await audio_io.async_decode_audio_to_pcm_file(source, decoded, cancel_event=cancel_event)
+            with stage("encoding"):
+                size = await audio_io.async_decode_audio_to_pcm_file(source, decoded, cancel_event=cancel_event)
         except (InterruptedError, FileNotFoundError, asyncio.CancelledError):
             raise
         except Exception as exc:
@@ -242,10 +243,11 @@ class EdgeTTSProvider(BaseTTSProvider):
                 delay = min(60, 2**retry)
                 progress.warning("Edge chunk=%d/%d retry=%d/%d wait=%ds code=%s",
                                  i, total, retry + 1, MAX_RETRIES - 1, delay, synthesis_diagnostic(exc)["code"])
-                if cancel_event is None:
-                    sleep(delay)
-                elif cancel_event.wait(delay):
-                    raise InterruptedError("Conversion cancelled") from exc
+                with stage("retry"):
+                    if cancel_event is None:
+                        sleep(delay)
+                    elif cancel_event.wait(delay):
+                        raise InterruptedError("Conversion cancelled") from exc
 
     def estimate_cost(self, total_chars):
         return math.ceil(total_chars / 1000) * self.price

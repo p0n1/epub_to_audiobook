@@ -23,7 +23,7 @@ import requests
 
 from audiobook_generator.core import audio_io
 from audiobook_generator.core.diagnostics import ProviderHTTPError, synthesis_diagnostic
-from audiobook_generator.core.synthesis_log import progress, with_chapter
+from audiobook_generator.core.synthesis_log import progress, stage, with_chapter
 from audiobook_generator.utils.pauses import punctuate_paragraphs
 from audiobook_generator.utils.utils import set_audio_tags, split_text
 
@@ -278,8 +278,9 @@ class GeminiTTSProvider(BaseTTSProvider):
                 raise TimeoutError("Gemini retry exceeds time budget")
             progress.warning("Gemini retry=%d/%d wait=%gs code=%s. A repeated request may incur charges.",
                              retry + 1, MAX_RETRIES, delay, code)
-            if self.cancel.wait(delay):
-                raise InterruptedError("Conversion cancelled")
+            with stage("retry"):
+                if self.cancel.wait(delay):
+                    raise InterruptedError("Conversion cancelled")
 
     def _synthesize(self, text, chapter, deadline, depth=0):
         try:

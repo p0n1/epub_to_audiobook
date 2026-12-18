@@ -204,6 +204,8 @@ export interface Diagnostic {
   chapter_idx: number | null;
 }
 export interface LogEntry {
+  progress?: { chars_per_second: number | null; eta_seconds: number | null } | null;
+  waiting?: { stage: string; elapsed_seconds: number } | null;
   seq: number;
   created_at?: number | null;
   elapsed_seconds?: number | null;

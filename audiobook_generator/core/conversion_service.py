@@ -36,7 +36,7 @@ from audiobook_generator.core.job_manifest import (
     input_hashes,
     subset_m4b_name,
 )
-from audiobook_generator.core.synthesis_log import progress
+from audiobook_generator.core.synthesis_log import WaitMonitor, progress, stage
 from audiobook_generator.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     CostEstimate,
@@ -190,7 +190,7 @@ def _process_chapter(
         return "chapter_skipped", paths.audio
 
     with stage_atomic_output(paths.audio, chapter=True) as staged:
-        with defer_merge_validation(staged):
+        with defer_merge_validation(staged), stage("tts_request"):
             try:
                 provider.text_to_speech(text, str(staged), tags)
             except Exception as exc:
@@ -201,12 +201,14 @@ def _process_chapter(
             raise _ChapterFailure(diagnostic("no_audio"))
         started = monotonic()
         try:
-            validate_playable_audio(staged, cancel_event)
+            with stage("validation"):
+                validate_playable_audio(staged, cancel_event)
         except Exception as exc:
             check_cancelled(cancel_event)
             raise _ChapterFailure(diagnostic("invalid_audio")) from exc
         progress.info("Audio validated bytes=%d elapsed=%.3fs", size, monotonic() - started, chapter_idx=tags.idx)
         check_cancelled(cancel_event)
+    progress.info("Chapter published bytes=%d", size, chapter_idx=tags.idx)
     return "chapter_completed", paths.audio
 
 
@@ -245,6 +247,24 @@ def _chapters(parser, break_string):
         return chapters
     # Older duck-typed parsers only implement the tuple interface.
     return BaseBookParser.get_parsed_chapters(parser, break_string)
+
+
+def _log_progress(idx, completed, total, generated, planned, remaining, elapsed):
+    """Count published and reused chapters. Only new audio contributes to throughput."""
+    speed = eta = None
+    if generated and elapsed > 0:
+        rate = generated / elapsed
+        speed = round(rate, 2)
+        eta = round(remaining / rate, 3)
+    percent = (1000 * completed // total) / 10
+    progress.info(
+        "Progress percent=%.1f%% completed=%d/%d generated_chars=%d/%d "
+        "elapsed=%.3fs chars_per_second=%s eta=%s",
+        percent, completed, total, generated, planned, elapsed,
+        "unknown" if speed is None else f"{speed:.2f}",
+        "unknown" if eta is None else f"{eta:.3f}s",
+        chapter_idx=idx, extra={"progress": {"chars_per_second": speed, "eta_seconds": eta}},
+    )
 
 
 def _run_workers(worker, count, cancel_event):
@@ -433,9 +453,10 @@ class ConversionService:
             cancel_event = threading.Event()
 
         try:
-            config, chapters, planned, m4b_filename, worker_template, job, inspection = self.plan(
-                config, chapter_indices, run_id=run_id, cancel_event=cancel_event,
-            )
+            with WaitMonitor(cancel_event) as planning, planning.track(None, "planning"):
+                config, chapters, planned, m4b_filename, worker_template, job, inspection = self.plan(
+                    config, chapter_indices, run_id=run_id, cancel_event=cancel_event,
+                )
         except InterruptedError:
             if on_event is not None:
                 on_event(ConversionEvent("cancelled"))
@@ -484,11 +505,11 @@ class ConversionService:
         except audio_tools.AudioToolsUnavailable:
             emit("failed", diagnostic=diagnostic("planning_failed"))
             raise
+        billable = sum(ch.char_count for ch in inspection.chapters if ch.idx not in job.skips)
         worker_count = min(len(indices), max(1, int(config.worker_count or 1)))
         if not cancel_event.is_set():
             if on_plan is not None:
                 on_plan(job, inspection)
-            billable = sum(ch.char_count for ch in inspection.chapters if ch.idx not in job.skips)
             progress.info("Plan: selected=%d reuse=%d synthesize=%d total=%d billable_chars=%d workers=%d",
                           len(indices), len(job.skips), len(indices) - len(job.skips), len(chapters), billable, worker_count)
             if config.skip_existing:
@@ -506,8 +527,12 @@ class ConversionService:
             emit("cancelled")
             return result
 
+        started = monotonic()
+        generated = 0
+        remaining_chars = billable
+
         def process(idx: int, get_worker_provider) -> None:
-            nonlocal completed_count
+            nonlocal completed_count, generated, remaining_chars
             chapter = chapters[idx - 1]
             title, text = chapter.display_title, chapter.text
             with event_lock:
@@ -520,10 +545,13 @@ class ConversionService:
                     job.record_file(path, "text", idx)
 
             tags = AudioTags(title, result.book_author, result.book_title, idx, inspection.cover)
+            skip = idx in job.skips
             output_file = error = detail = None
             try:
-                skip = idx in job.skips
-                chapter_provider = None if config.preview or skip else get_worker_provider()
+                chapter_provider = None
+                if not config.preview and not skip:
+                    with stage("synthesis"):
+                        chapter_provider = get_worker_provider()
                 event_type, output_file = _process_chapter(
                     config, chapter_provider, tags, text, cancel_event, paths=planned[idx], skip=skip,
                     on_text=published_text if run_id else None,
@@ -547,6 +575,13 @@ class ConversionService:
                 if output_file is not None:
                     result.output_files.append((idx, title, output_file))
                 completed_count += 1
+                if not config.preview:
+                    if not skip:
+                        remaining_chars -= len(text)
+                        if error is None:
+                            generated += len(text)
+                    _log_progress(idx, len(result.output_files), len(indices), generated, billable,
+                                  remaining_chars, monotonic() - started)
                 emit(event_type, chapter_idx=idx, chapter_title=title, output_file=output_file, error=error,
                      diagnostic=detail)
 
@@ -571,7 +606,8 @@ class ConversionService:
                         idx = next(remaining, None)
                     if idx is None:
                         break
-                    process(idx, get_worker_provider)
+                    with monitor.track(idx, "publishing"):
+                        process(idx, get_worker_provider)
             except BaseException:
                 cancel_event.set()
                 raise
@@ -582,7 +618,7 @@ class ConversionService:
         publication = nullcontext() if config.preview and not config.output_text else job.publication(result)
         failure_code = "publication_failed"
         try:
-            with publication:
+            with WaitMonitor(cancel_event) as monitor, monitor.track(None, "publishing"), publication:
                 if not config.preview and inspection.cover is not None:
                     ext = _ext_for_mime(inspection.cover.mime)
                     result.cover_path = os.path.join(result.output_folder, f"cover.{ext}")
@@ -593,9 +629,11 @@ class ConversionService:
 
                 emit("started")
                 if not cancel_event.is_set():
-                    _run_workers(run_worker, worker_count, cancel_event)
+                    with stage(None):
+                        _run_workers(run_worker, worker_count, cancel_event)
                 failure_code = "packaging_failed"
-                _finish_conversion(result, config, m4b_filename, cancel_event)
+                with stage("packaging"):
+                    _finish_conversion(result, config, m4b_filename, cancel_event)
                 failure_code = "publication_failed"
         except InterruptedError:
             result._cancel()

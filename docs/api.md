@@ -141,6 +141,21 @@ A warning about a retry can appear in a successful job. If the worker
 cannot keep up with the log volume, it marks gaps in synthesis details
 and continues reporting chapter status and failures.
 
+The job detail and SSE `log` events can also carry two optional objects.
+Both may be null or absent on earlier jobs and unrelated entries.
+
+- `progress` contains `chars_per_second` and `eta_seconds` for synthesis.
+  Either value can be null while there is insufficient data. Estimate
+  updates follow chapter processing. Use the job status to determine
+  completion, including packaging and publication.
+- `waiting` contains `stage` and `elapsed_seconds` for a long operation.
+  Use `chapter_idx` to distinguish concurrent workers. A null chapter
+  refers to a book-wide operation. Clear a wait on subsequent progress
+  for the same chapter or when the job finishes.
+
+Use these fields for custom progress displays. The terminal prints
+`seq` to help match stored messages within each job.
+
 - Poll `GET /api/jobs/{job_id}` while `status` is `queued`, `running` or
   `cancelling`. Terminal states are `succeeded`, `partial`, `failed`,
   `cancelled` and `interrupted`.

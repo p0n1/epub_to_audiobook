@@ -1,7 +1,11 @@
 import type { Detail, Diagnostic } from "./api/types";
 import { useI18n } from "./i18n";
 
-const stages: Record<string, [string, string]> = {
+export const stages: Record<string, [string, string]> = {
+  tts_request: ["TTS request", "语音合成请求"],
+  retry: ["Retry", "重试"],
+  encoding: ["Audio encoding", "音频编码"],
+  publishing: ["Saving files", "保存文件"],
   planning: ["Preparation", "准备任务"],
   synthesis: ["Speech synthesis", "语音合成"],
   validation: ["Audio validation", "音频校验"],

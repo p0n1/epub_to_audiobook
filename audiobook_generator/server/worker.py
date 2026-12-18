@@ -21,7 +21,7 @@ from audiobook_generator.core import audio_tools
 from audiobook_generator.core.conversion_service import ConversionService
 from audiobook_generator.core.diagnostics import safe_diagnostic
 from audiobook_generator.core.job_manifest import fingerprint
-from audiobook_generator.core.synthesis_log import progress
+from audiobook_generator.core.synthesis_log import STAGES, progress
 from audiobook_generator.tts_providers.registry import BUILTINS
 from audiobook_generator.utils.logging_utils import redact_credentials
 
@@ -33,7 +33,7 @@ from .storage import checked_file, preflight, safe_cover, validate_previous
 SPAWN = multiprocessing.get_context("spawn")
 MAX_CHAPTERS = 5000
 LOG_BACKLOG = 256
-LOG_LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING, "error": logging.ERROR}
+LOG_LEVELS = ("debug", "info", "warning", "error")
 PROGRESS = ("started", "chapter_started", "chapter_skipped", "chapter_completed", "chapter_failed", "failed")
 
 
@@ -321,21 +321,74 @@ def supervised_inspection(config, spec):
             stop_process(process)
 
 
+# Keep the worker file and the parent replay boundary on the same fixed vocabulary.
+_CODE = r"code=(?:timeout|connection_failed|rate_limited|authentication_failed|no_audio|synthesis_failed)"
+_RETRY = r" retry=\d+/\d+ wait=\d+(?:\.\d+)?(?:e-\d+)?s " + _CODE
+_DETAIL = re.compile("|".join((
+    rf"Waiting stage=(?:{'|'.join(STAGES)}) elapsed=\d+\.\d{{3}}s",
+    r"Progress percent=\d+\.\d% completed=\d+/\d+ generated_chars=\d+/\d+ elapsed=\d+\.\d{3}s "
+    r"chars_per_second=(?:\d+\.\d{2}|unknown) eta=(?:\d+\.\d{3}s|unknown)",
+    r"\[synthesis logs truncated\]",
+    r"Plan: selected=\d+ reuse=\d+ synthesize=\d+ total=\d+ billable_chars=\d+ workers=\d+",
+    r"Reuse check: verified=\d+ legacy=\d+",
+    r"Audio validated bytes=\d+ elapsed=\d+\.\d+s(?:\. Chapter published)?",
+    r"M4B packaged chapters=\d+ elapsed=\d+\.\d+s(?:\. M4B published)?",
+    r"Chapter published bytes=\d+|M4B audio validated|FFmpeg packaging M4B chapters=\d+",
+    r"FFmpeg stream copy failed, decoding separately",
+    r"FFmpeg encode format=(?:mp3|wav|flac|opus|ogg|webm|aac|m4a) codec=(?:libmp3lame|pcm_s(?:16|24|32)le|flac|libopus|aac|copy)",
+    r"Merged chunks=\d+ format=(?:mp3|wav|flac|opus|ogg|webm|aac|m4a|pcm|alaw|mulaw|g722|amr|silk) elapsed=\d+\.\d+s",
+    r"(?:Edge|Azure|Gemini|OpenAI|TTS request Edge) chunk=\d+/\d+ chars=\d+",
+    r"Gemini chunk=\d+/\d+ chars=\d+ sk-SK",
+    r"(?:Edge|Gemini) split chunks=\d+ max_chars=\d+",
+    r"(?:OpenAI|Azure) response bytes=\d+",
+    r"Edge stream parts=\d+|Edge skipping \d+ characters without alphanumeric content",
+    r"(?:TTS request )?Piper mode=(?:local|wyoming) chars=\d+|Piper Wyoming received bytes=\d+",
+    r"Azure requesting access token|Azure SSML chars=\d+",
+    r"Azure (?:token|speech) request failed attempt=\d+ " + _CODE,
+    r"(?:Edge(?: chunk=\d+/\d+)?|Azure (?:token|speech))" + _RETRY,
+    r"Azure speech retry=\d+/\d+ wait=0s code=authentication_failed refreshing token",
+    r"Gemini" + _RETRY + r"\. A repeated request may incur charges\.",
+    r"Gemini MAX_TOKENS splitting chars=\d+ depth=\d+\. Additional requests may incur charges\.",
+    r"Gemini retry=\d+/\d+ wait=\d+s detail=\[redacted\]",
+    r"Gemini " + _CODE,
+    r"Chunk(?: \d+)?",
+)), re.ASCII)
+
+
+def _number(value):
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
+
+
+def _valid_fields(fields):
+    if type(fields) is not dict or len(fields) != 1:
+        return False
+    kind, data = next(iter(fields.items()))
+    if type(data) is not dict:
+        return False
+    if kind == "waiting":
+        return (data.keys() == {"stage", "elapsed_seconds"}
+                and data["stage"] in STAGES and _number(data["elapsed_seconds"]))
+    return (kind == "progress" and data.keys() == {"chars_per_second", "eta_seconds"}
+            and all(x is None or _number(x) for x in data.values()))
+
+
 def safe_log(value):
     """Validate bounded, single-line synthesis details on both sides of IPC."""
-    if not isinstance(value, (list, tuple)) or len(value) != 3:
+    if not isinstance(value, (list, tuple)) or len(value) not in (3, 4):
         return None
-    idx, level, message = value
+    idx, level, message, *extra = value
+    if extra and not _valid_fields(extra[0]):
+        return None
     if idx is not None and (type(idx) is not int or not 1 <= idx <= MAX_CHAPTERS):
         return None
     if not isinstance(level, str) or level not in LOG_LEVELS or not isinstance(message, str):
         return None
-    text = redact_credentials(message)
-    # The fixed templates use slashes only in counts such as chunk=1/3.
-    if not text or not text.isprintable() or re.search(r"\\|(?<!\d)/|/(?!\d)", text):
+    if len(message) > 300:
         return None
-    # JSON may escape a Unicode character as two six-byte surrogates.
-    return idx, level, text if len(text) <= 300 else text[:280] + " [truncated]"
+    text = redact_credentials(message)
+    if _DETAIL.fullmatch(text):
+        return idx, level, text, *extra
+    return None
 
 
 class SynthesisLog(logging.Handler):
@@ -379,7 +432,9 @@ class SynthesisLog(logging.Handler):
             self.messages.put_nowait(("log", (None, "warning", "[synthesis logs truncated]")))
             return
         try:
-            value = safe_log((getattr(record, "chapter_idx", None), record.levelname.lower(), record.getMessage()))
+            entry = (getattr(record, "chapter_idx", None), record.levelname.lower(), record.getMessage())
+            fields = {k: vars(record)[k] for k in ("progress", "waiting") if k in vars(record)}
+            value = safe_log((*entry, fields) if fields else entry)
         except Exception:
             return  # Formatting a broken log record must not fail a chapter.
         if value:
@@ -393,6 +448,7 @@ class JobLog:
         self.jid = jid
         self.pipe = pipe
         self.narration = None
+        self.titled = set()
         self.started = {}
         self.file = RotatingFileHandler(
             path, maxBytes=1 << 20, backupCount=2, encoding="utf8"
@@ -415,6 +471,7 @@ class JobLog:
         if name == "started":
             extra = self.narration
         elif name == "chapter_started":
+            extra = idx in self.titled
             self.started[idx] = time.monotonic()
         elif idx in self.started:
             extra = time.monotonic() - self.started.pop(idx)
@@ -432,7 +489,7 @@ class JobLog:
             if event != "final":
                 prefix = f"{self.jid} {terminal.log_time(time.time())}"
                 if event == "log":
-                    idx, level, message = value
+                    idx, level, message = value[:3]
                     label = f"chapter={idx} " if idx is not None else ""
                     line = f"{prefix} [{level.upper()}] {label}{message}"
                 else:
@@ -511,11 +568,21 @@ def run_conversion_worker(config, spec, cancel, pipe):
         if snapshot(job, inspection)["digest"] != spec["plan"]["digest"]:
             raise Problem(409, "stale_plan")
         settings = job.config
+        # Auto titles can be a 60-character excerpt. Only signal eligibility
+        # over IPC, never transport a title or preview in a log record.
+        if settings.title_mode != "first_few":
+            log.titled = {
+                c.idx for c in inspection.chapters
+                if len(c.title) != 60 and c.title != " ".join(c.text_preview.split())[:60].strip()
+                and terminal.title_label(c.title)
+            }
         log.narration = terminal.narration(
             settings.tts, settings.language,
             settings.model_name if settings.tts == "piper" else settings.voice_name,
             inspection.book_language, inspection.suggested_language,
         )
+        if log.narration:
+            log.narration += (inspection.declared_language, inspection.book_language_warning)
 
     try:
         service, general, req = prepare(config, spec)

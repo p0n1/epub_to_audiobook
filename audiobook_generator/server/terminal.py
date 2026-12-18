@@ -1,12 +1,14 @@
-"""Best-effort WebUI terminal feedback, independent of public job events."""
+"""Best-effort WebUI terminal feedback, from committed public job events."""
 
 import logging
+import re
 import sys
 import time
 from pathlib import Path
 
 from audiobook_generator.book_parsers.language import book_language
-from audiobook_generator.core.diagnostics import safe_diagnostic
+from audiobook_generator.core.diagnostics import diagnostic_advice
+from audiobook_generator.utils.logging_utils import redact_credentials
 
 from .providers import locales, voices
 
@@ -77,40 +79,78 @@ def narration(provider, language, voice, book, suggested):
         return None
 
 
-def progress(spec, event, idx, diagnostic, extra=None):
-    jid = spec["job_id"]
-    if event == "started":
-        parent = spec.get("parent_job_id")
-        retry = f" retry_of={parent[:10]}" if parent else ""
-        labels = narration(*extra) if isinstance(extra, list) and len(extra) == 5 else None
-        if not labels:
-            log(jid, logging.INFO, "started%s", retry)
-            return
-        provider, language, voice, book, suggested = labels
-        log(jid, logging.INFO, "started provider=%s language=%s %s=%s chapters=%d%s",
-            provider, language, "model" if provider == "piper" else "voice", voice,
-            len(spec["request"]["chapter_indices"]), retry)
-        if book and suggested:
-            log(jid, logging.WARNING, "language mismatch book=%s selected=%s suggested=%s",
-                book, language, suggested)
-    elif event == "chapter_started":
-        log(jid, logging.INFO, "chapter_started chapter=%s", idx)
-    else:
-        detail = safe_diagnostic(diagnostic)
-        reason = f" stage={detail['stage']} code={detail['code']}" if detail else ""
-        chapter = f" chapter={idx}" if idx is not None else ""
-        duration = chapter_elapsed(event, extra)
-        elapsed = f" elapsed={duration:.3f}s" if duration is not None else ""
-        level = logging.ERROR if event in ("failed", "chapter_failed") else logging.INFO
-        log(jid, level, "%s%s%s%s", event, chapter, reason, elapsed)
+def startup(extra, count, parent):
+    labels = narration(*extra[:5]) if isinstance(extra, list) and len(extra) in (5, 7) else None
+    retry = f" retry_of={parent[:10]}" if parent else ""
+    if not labels:
+        yield "info", f"started chapters={count}{retry}"
+        return
+    provider, language, voice, book, suggested = labels
+    field = "model" if provider == "piper" else "voice"
+    yield "info", (f"started provider={provider} language={language} {field}={voice} chapters={count}"
+                   f" book_language={book or 'unknown'}{retry}")
+    if len(extra) == 7:
+        declared, warning = extra[5:]
+        if warning == "mixed":
+            yield "warning", "book_language_warning=mixed Check the voice for both Chinese and English."
+        elif warning == "metadata_conflict":
+            declared = book_language(declared, ())[0]
+            yield "warning", (f"book_language_warning=metadata_conflict declared={declared or 'unknown'}"
+                              f" detected={book or 'unknown'}")
+    if book and suggested:
+        yield "warning", f"language mismatch book={book} selected={language} suggested={suggested}"
 
 
-def finished(jid, status, counts, created, error=None):
-    level = logging.INFO
+def finished(status, counts, created, error=None):
+    level = "info"
     if status in ("failed", "interrupted"):
-        level = logging.ERROR
+        level = "error"
     elif status == "partial":
-        level = logging.WARNING
-    log(jid, level, "%s completed=%d failed=%d skipped=%d elapsed=%.3fs%s",
-        status, counts.get("completed", 0), counts.get("failed", 0), counts.get("skipped", 0),
-        max(0, time.time() - created), f" code={error}" if error else "")
+        level = "warning"
+    message = (f"{status} completed={counts.get('completed', 0)} failed={counts.get('failed', 0)}"
+               f" skipped={counts.get('skipped', 0)} elapsed={max(0, time.time() - created):.3f}s"
+               f" total={sum(counts.values())}")
+    for state in ("cancelled", "interrupted", "unattempted"):
+        if counts.get(state):
+            message += f" {state}={counts[state]}"
+    if error:
+        message += f" code={error}"
+        if error == "audio_tools_unavailable":
+            message += " Check FFmpeg and ffprobe on PATH."
+        elif error == "stale_plan":
+            message += " Inspect the book again before submitting."
+        elif status == "interrupted":
+            message += " Check worker resources and retry unfinished chapters."
+        elif status == "failed" and not counts.get("failed"):
+            message += " Check job diagnostics and output permissions before retrying."
+    return dict(level=level, message=message)
+
+
+def title_label(title):
+    if not isinstance(title, str) or not title or not title.isprintable() or redact_credentials(title) != title:
+        return ""
+    if re.search(r'[/\\@"=]|sk-|AIza|bearer|password|secret|token|api[ _-]?key|authorization|credential|[a-z0-9_-]{16}', title, re.I):
+        return ""
+    return ' title="' + (title if len(title) <= 48 else title[:47] + "…") + '"'
+
+
+def deliver(data, title=None):
+    """Render only after commit. Jobs also expands diagnostics locally."""
+    message = data["message"]
+    idx = data.get("chapter_idx")
+    chapter = f"chapter={idx}" if idx is not None else ""
+    level = data.get("level")
+    if level:
+        line = f"{chapter} {message}" if chapter else message
+    else:
+        level = "error" if message in ("chapter_failed", "failed") else "info"
+        line = f"{message} {chapter}" if chapter else message
+    detail = data.get("diagnostic")
+    if detail:
+        line += f" stage={detail['stage']} code={detail['code']}"
+    if "elapsed_seconds" in data:
+        line += f" elapsed={data['elapsed_seconds']:.3f}s"
+    if detail:
+        line += " " + diagnostic_advice(detail["code"])
+    log(data["job_id"], logging.getLevelName(level.upper()), "%s seq=%d%s",
+        line, data["seq"], title_label(title))

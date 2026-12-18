@@ -29,7 +29,11 @@ from audiobook_generator.core.conversion_service import (
 from audiobook_generator.core.conversion_service import (
     _ext_for_mime as _ext_for_mime,
 )
-from audiobook_generator.core.diagnostics import diagnostic, safe_diagnostic
+from audiobook_generator.core.diagnostics import (
+    diagnostic,
+    diagnostic_advice,
+    safe_diagnostic,
+)
 from audiobook_generator.core.job_manifest import JobManifest, input_hashes
 from audiobook_generator.tts_providers.base_tts_provider import get_tts_provider
 from audiobook_generator.utils.logging_utils import redact_credentials, redact_message
@@ -97,10 +101,14 @@ def _log_chapter_event(event: ConversionEvent, elapsed=None) -> None:
         logger.info("Reused chapter %s%s, output file: %s", idx, progress, output_file)
     elif event.event_type == "chapter_failed":
         detail = safe_diagnostic(event.diagnostic) or diagnostic("synthesis_failed")
-        logger.error("Chapter %s failed during %s (%s)%s", idx, detail["stage"], detail["code"], progress)
+        logger.error("Chapter %s failed during %s (%s)%s %s", idx, detail["stage"], detail["code"],
+                     progress, diagnostic_advice(detail["code"]))
     elif event.event_type == "failed":
         detail = safe_diagnostic(event.diagnostic)
-        logger.error("Conversion failed: %s", detail["code"] if detail else "see chapter errors")
+        if detail:
+            logger.error("Conversion failed: %s %s", detail["code"], diagnostic_advice(detail["code"]))
+        else:
+            logger.error("Conversion failed: see chapter errors")
     elif event.event_type == "partial":
         logger.warning("Some chapters failed to convert.")
 
@@ -256,12 +264,15 @@ class AudiobookGenerator:
                     logger.info("Chapter %s: %s (%s characters)", chapter.idx, chapter.title, chapter.char_count)
 
         def confirm(_inspection: BookInspection) -> bool:
-            nonlocal declined
+            nonlocal declined, started
+            prompt_started = monotonic()
             try:
                 declined = sys.stdin is None or (self.config.json and not sys.stdin.isatty()) or not confirm_conversion()
             except (OSError, ValueError):
                 # A closed stream can fail even during isatty().
                 declined = True
+            finally:
+                started += monotonic() - prompt_started
             return not declined
 
         try:

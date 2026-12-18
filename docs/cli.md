@@ -90,9 +90,21 @@ the working directory. Plain previews and `--json` runs keep logs on stderr
 only. Look for the selected voice, chapter progress, chunk counts, retry
 warnings and elapsed time. Retries inside a provider SDK may be invisible.
 
+Each `Progress` line counts chapters with usable audio, including reused
+chapters. Failed chapters leave the percentage below 100%. Speed uses characters
+from successfully generated chapters. Reused audio adds no characters.
+The estimate covers remaining synthesis and excludes final M4B packaging.
+Expect `unknown` until a chapter has produced new audio. A short first
+chapter or a retry can make the first estimate noisy.
+
+After 30 seconds without progress in a step, a `Waiting` line identifies
+the stage and elapsed time. For example, `stage=tts_request` means the converter
+is waiting on the speech provider. Check for a later retry or failure
+before restarting a job that may incur charges.
+
 Both commands accept `--log-level` or `--log`. Levels are case-insensitive.
 Choose `debug`, `info` (default), `warning`, `error` or `critical`.
-For details such as audio encoding, try
+For details such as chunk splitting and merge times, try
 
 ```sh
 epub-to-audiobook book.epub --chapter_end 1 --log-level debug

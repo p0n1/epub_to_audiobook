@@ -515,7 +515,6 @@ class JobManager:
                         final = value
                     else:
                         self.progress(jid, event, *value)
-                        terminal.progress(spec, event, *value)
                 # The worker closes the pipe before interpreter shutdown completes.
                 wait = 0.2
                 if final is not None:
@@ -532,13 +531,12 @@ class JobManager:
         entry = worker.safe_log(value)
         if not entry:
             return
-        idx, level, message = entry
-        self.db.write(lambda conn: db.append(
-            conn, jid, "log", chapter_idx=idx, level=level, message=message,
+        idx, level, message, *extra = entry
+        _, data = self.db.write(lambda conn: db.append(
+            conn, jid, "log", chapter_idx=idx, level=level, message=message, **(extra[0] if extra else {}),
         ))
+        terminal.deliver(data)
         self.hub.notify(jid)
-        label = f"chapter={idx} " if idx is not None else ""
-        terminal.log(jid, worker.LOG_LEVELS[level], "%s%s", label, message)
 
     def progress(self, jid, event, idx, diagnostic, extra=None):
         if event not in worker.PROGRESS or (idx is not None and type(idx) is not int):
@@ -546,13 +544,23 @@ class JobManager:
         detail = safe_diagnostic(diagnostic)
 
         def update(conn):
+            title = None
             if event.startswith("chapter_"):
-                conn.execute(
-                    "UPDATE job_chapters SET status=? WHERE job_id=? AND idx=?",
+                row = conn.execute(
+                    "UPDATE job_chapters SET status=? WHERE job_id=? AND idx=? RETURNING title",
                     (event[8:], jid, idx),
-                )
+                ).fetchone()
+                if row and event == "chapter_started" and extra is True:
+                    title = row["title"]
             if event != "failed":
                 db.append(conn, jid, event, chapter_idx=idx)
+            if event == "started":
+                job = db.job(conn, jid)
+                labels = terminal.startup(extra, len(json.loads(job["selection"])), job["parent_job_id"])
+                return [
+                    db.append(conn, jid, "log", level=level, message=message)
+                    for level, message in labels
+                ], json.loads(job["metadata"])["book_title"]
             log = dict(message=event, chapter_idx=idx)
             duration = terminal.chapter_elapsed(event, extra)
             if duration is not None:
@@ -560,9 +568,11 @@ class JobManager:
             if detail:
                 log["diagnostic"] = dict(detail, chapter_idx=idx)
                 db.record_diagnostic(conn, jid, log["diagnostic"])
-            db.append(conn, jid, "log", **log)
+            return [db.append(conn, jid, "log", **log)], title
 
-        self.db.write(update)
+        records, title = self.db.write(update)
+        for _, data in records:
+            terminal.deliver(data, title)
         self.hub.notify(jid)
 
     def finalize(self, jid, outcome):
@@ -636,36 +646,41 @@ class JobManager:
                         (jid,),
                     ).fetchall()
                 )
+                summary = terminal.finished(status, counts, row["created_at"], error)
+                _, data = db.append(conn, jid, "log", **summary)
                 db.transition(conn, jid, status, book_ready=ready, error_code=error, counts=counts)
-                return counts
+                return data
 
-            counts = self.db.write(commit)
+            data = self.db.write(commit)
+        terminal.deliver(data, json.loads(row["metadata"])["book_title"])
         self.hub.notify(jid)
-        terminal.finished(jid, status, counts, row["created_at"], error)
 
     def cancel_job(self, jid):
         with self.lock:
 
             def cancel(conn):
-                status = db.job(conn, jid)["status"]
+                row = db.job(conn, jid)
+                status = row["status"]
+                data = None
                 if status == "queued":
                     conn.execute(
                         "UPDATE job_chapters SET status='cancelled' WHERE job_id=?",
                         (jid,),
                     )
+                    counts = {"cancelled": len(json.loads(row["selection"]))}
+                    summary = terminal.finished("cancelled", counts, row["created_at"])
+                    _, data = db.append(conn, jid, "log", **summary)
                     db.transition(conn, jid, "cancelled")
                 elif status == "running":
                     db.transition(conn, jid, "cancelling")
-                return status, job_summary(conn, jid)
+                return data, job_summary(conn, jid)
 
-            previous, response = self.db.write(cancel)
+            data, response = self.db.write(cancel)
             if jid in self.running and response["status"] == "cancelling":
                 self.running[jid][1].set()
         self.hub.notify(jid)
-        if previous == "queued":
-            terminal.finished(jid, "cancelled", {}, response["created_at"])
-        elif previous == "running":
-            terminal.log(jid, logging.INFO, "cancelling")
+        if data:
+            terminal.deliver(data, response["book_title"])
         return response
 
     def recent_books(self, limit, offset):

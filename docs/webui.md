@@ -21,7 +21,25 @@ after UI changes, even if the version number stayed the same.
 By default the launcher writes the server version, job and chapter
 progress, language warnings, failure codes and elapsed time to stderr.
 Use the short job ID to follow one conversion when several are running.
-The job's total time includes time spent waiting in the queue.
+For that job, `seq=17` in the terminal and `#17` in **Jobs → Logs**
+identify the same stored event. Gaps are normal because status events
+and hidden debug lines also take sequence numbers. The terminal only
+shows new activity. Open the job to see earlier messages. The terminal
+can also show shortened book and chapter titles. Review them before
+sharing terminal output.
+
+The job's total time includes time spent waiting in the queue. A separate
+estimate in the job details covers the remaining synthesis time. It uses
+the average number of characters generated per second since conversion
+began. Reusing a chapter advances progress without increasing the character
+count. The estimate needs at least one newly generated chapter and excludes
+final M4B packaging. Large differences in chapter length and retries can
+change it considerably.
+
+After 30 seconds without progress in a step, Jobs shows the waiting
+stage and elapsed time and hides the previous time estimate. For example,
+one chapter may be waiting for a speech request while another worker
+encodes audio. A wait message alone does not mean failure.
 
 If a chapter fails, look for its `stage` and `code`. For example,
 `stage=synthesis code=no_audio` means the speech service returned no
@@ -53,8 +71,8 @@ four chunks and scheduled its first retry after one second.
 WARNING · Chapter 1 · Edge chunk=1/4 retry=1/5 wait=1s code=no_audio
 ```
 
-Select **Show debug logs** to see details such as chunk sizes and FFmpeg
-encoding settings. You can do this after conversion, even if the terminal
+Select **Show debug logs** to see details such as chunk splitting and
+merge times. You can do this after conversion, even if the terminal
 used the default log level. Search for a chapter, level or code such as
 `no_audio`. **Copy logs** copies the filtered lines without chapter titles,
 which can contain book text. **Download .log** includes all retained entries
@@ -64,7 +82,8 @@ before sharing it. Older jobs only contain the details recorded at the time.
 If a script starts the server with stderr connected to a pipe, read it
 continuously or redirect it to a file. When the terminal falls behind and
 the log queue fills, the launcher can drop terminal messages to keep jobs
-running. For automation, use the [job API](api.md#monitor-download-and-retry)
+running. If you see `Terminal dropped`, check the retained job logs.
+For automation, use the [job API](api.md#monitor-download-and-retry)
 to check the outcome.
 
 ## Create a job

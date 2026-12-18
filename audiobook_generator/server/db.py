@@ -149,6 +149,7 @@ def job_logs(conn, jid, limit=None):
         data = json.loads(payload)
         yield dict(
             seq=seq, chapter_idx=data.get("chapter_idx"), message=data["message"],
+            progress=data.get("progress"), waiting=data.get("waiting"),
             diagnostic=data.get("diagnostic"), level=data.get("level"),
             created_at=data.get("created_at"), elapsed_seconds=data.get("elapsed_seconds"),
         )

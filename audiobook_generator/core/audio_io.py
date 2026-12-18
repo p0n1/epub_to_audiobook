@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Event
 from time import monotonic
 
-from audiobook_generator.core.synthesis_log import progress
+from audiobook_generator.core.synthesis_log import progress, stage
 
 logger = logging.getLogger(__name__)
 
@@ -197,7 +197,8 @@ def stage_atomic_output(output_path: str, *, chapter: bool = False):
     with TemporaryDirectory(dir=destination.parent) as directory:
         staged = Path(directory) / (("chapter" if chapter else "output") + destination.suffix)
         yield staged
-        os.replace(staged, destination)
+        with stage("publishing"):
+            os.replace(staged, destination)
 
 
 def _pcm_size(path, channels, width=2):
@@ -261,11 +262,12 @@ async def async_decode_audio_to_pcm_file(src_path: str, dst_pcm_path: str, sampl
                     await process.wait()
 
 
+@stage("encoding")
 def _encode(inputs, output_path, output_format, bitrate, cancel_event, codec=None):
     if output_format not in FORMATS:
         raise ValueError(f"Unsupported audio format: {output_format}")
     muxer, encoder = FORMATS[output_format]
-    progress.debug("FFmpeg encode format=%s codec=%s", output_format, codec or encoder)
+    progress.info("FFmpeg encode format=%s codec=%s", output_format, codec or encoder)
     options = ["-b:a", bitrate] if bitrate else []
     with stage_atomic_output(output_path) as staged:
         run_ffmpeg(FFMPEG + inputs + ["-map", "0:a:0", "-abort_on", "empty_output",
@@ -368,6 +370,7 @@ def _merge_containers(files, staged, output_format, force_decode_merge, cancel_e
     _encode(inputs, staged, output_format, None, cancel_event, codec)
 
 
+@stage("encoding")
 def merge_audio_segments(audio_segments, output_file, output_format, chunk_ids=None,
                          force_decode_merge=False, cancel_event=None):
     """Preserve single responses and raw streams verbatim, including in forced decode mode."""
