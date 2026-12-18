@@ -32,6 +32,37 @@ class TestHandleArgs(unittest.TestCase):
                 self.assertEqual((config.tts, config.log), ("edge", "INFO"))
                 self.assertEqual((config.language, config.voice_name, config.auto_language), (language, voice, auto))
 
+    def test_intermixed_paths_and_option_values(self):
+        argv = ["program", "book.epub", "--language", "zh-TW", "--json", "out", "--filename_template", "Notes"]
+        with patch("sys.argv", argv):
+            config = handle_args()
+        self.assertEqual((config.input_file, config.output_folder), ("book.epub", "out"))
+        self.assertEqual((config.language, config.filename_template), ("zh-TW", "Notes"))
+        self.assertTrue(config.json)
+
+    def test_literal_paths_after_separator(self):
+        for literal in ("--json", "--version"):
+            for prefix in ([], ["book.epub"]):
+                argv = ["program", *prefix, "--preview", "--", literal]
+                with self.subTest(argv=argv), patch("sys.argv", argv):
+                    config = handle_args()
+                    self.assertFalse(config.json)
+                    self.assertEqual(config.input_file, "book.epub" if prefix else literal)
+                    self.assertEqual(config.output_folder, literal if prefix else None)
+
+    def test_intermixed_usage_errors(self):
+        for flags in (["--filename_template", "--", "out"], ["out", "--", "--version"]):
+            with (
+                self.subTest(flags=flags),
+                patch("sys.argv", ["program", "book.epub", "--json", *flags]),
+                patch("sys.stdout", new_callable=io.StringIO) as out,
+                patch("sys.stderr"),
+                self.assertRaises(SystemExit) as raised,
+            ):
+                handle_args()
+            self.assertEqual(raised.exception.code, 2)
+            self.assertEqual(out.getvalue(), "")
+
     def test_log_level_spellings_ignore_case(self):
         for flag in ("--log-level", "--log"):
             with self.subTest(flag=flag), patch("sys.argv", ["program", "book.epub", "out", flag, "dEbUg"]):

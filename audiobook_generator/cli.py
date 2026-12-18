@@ -99,7 +99,16 @@ def handle_args():
     def parse_args():
         # argparse prints help before returning the parsed --json flag.
         with redirect_stdout(sys.stderr if "--json" in options else sys.stdout):
-            return parser.parse_args()
+            args = parser.parse_intermixed_args(options)
+        # Python 3.11 can reparse tokens after "--" as options on the second pass.
+        for path in argv[len(options) + 1:]:
+            if args.input_file is None:
+                args.input_file = path
+            elif args.output_folder is None:
+                args.output_folder = path
+            else:
+                parser.error(f"unrecognized arguments: {path}")
+        return args
 
     if "--doctor" in options:
         if any(arg not in ("--doctor", "--json", "--help", "-h") for arg in argv):

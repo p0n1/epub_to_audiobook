@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "epub-to-audiobook"
-version = "0.16.0"
+version = "0.16.1"
 description = "Convert EPUB books to chapter audio or M4B audiobooks with a CLI and optional WebUI"
 readme = "README.md"
 license = "MIT"

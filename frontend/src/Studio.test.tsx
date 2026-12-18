@@ -236,7 +236,7 @@ it("retries a failed matching voice request without restarting automatic matchin
   });
   render(<App />);
   expect(await screen.findByText("Could not load voices.")).toBeVisible();
-  expect(screen.queryByText(/Waiting for a matching voice/)).toBeNull();
+  await waitFor(() => expect(screen.queryByText(/Waiting for a matching voice/)).toBeNull());
   expect(inspect).toHaveBeenCalledTimes(1);
   await click("Retry loading voices");
   await screen.findByText("Create audiobook", {}, { timeout: 2000 });
