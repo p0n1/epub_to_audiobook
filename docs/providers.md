@@ -81,7 +81,15 @@ epub-to-audiobook --tts gemini --list_voices
 epub-to-audiobook book.epub output --tts gemini --voice_name Kore --instructions "Read slowly and calmly."
 ```
 
-Use `--model_name` to select a different compatible model and `--language` to guide text splitting. Style instructions are sent separately from the text. FFmpeg encodes each chapter once to MP3 by default. Other formats are WAV, FLAC, Opus, Ogg, AAC and M4A. Audio token usage determines cost. Retrying a timed-out request may incur another charge.
+Use `--model_name` to select a compatible model and `--language` to guide
+text splitting. Style instructions are sent separately and reduce the
+space available for book text in each request. Keep instructions below
+300 characters for Chinese, Japanese and Korean or below 1,000 for
+other languages. Preview checks this limit without calling Gemini.
+
+FFmpeg encodes each chapter once to MP3 by default. Other formats are WAV,
+FLAC, Opus, Ogg, AAC and M4A. Audio token usage determines cost. Retrying
+a timed-out request may incur another charge.
 
 ## Trusted CLI plugins
 

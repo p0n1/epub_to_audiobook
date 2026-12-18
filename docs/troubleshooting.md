@@ -57,6 +57,26 @@ converter’s own host or container. See [Piper setup](providers.md#piper).
 
 ## A chapter failed or the M4B is missing
 
+Open the job in **Jobs** and check the failed chapter, stage and reason.
+Older jobs may only show a general error. An unknown cause does not establish
+that the book language was wrong.
+
+| Diagnostic | What to try |
+| --- | --- |
+| `timeout`, `connection_failed` | Check the connection from the machine running the conversion. Retry one chapter once the service is available. |
+| `rate_limited` | Check quota and wait before resubmitting. Reduce the worker count for a new job. |
+| `authentication_failed` | Check the provider credentials, access permissions and region. Keep secrets out of logs and support requests. |
+| `no_audio` | Check that the preview contains readable text and that the chosen voice supports the book language. |
+| `synthesis_failed` | The provider failed without a more specific diagnosis. Check the service and test one short chapter. |
+| `invalid_audio` | Check the provider's output format and run `epub-to-audiobook --doctor`. |
+| `planning_failed` | Preview the selected chapters and check provider settings, the output folder and audio tools. |
+| `packaging_failed`, `publication_failed` | Check free space, folder permissions and FFmpeg. Keep completed chapters for reuse. |
+
+**Retry** keeps the previous settings. To change the language or voice,
+choose **Reuse settings** and check the new job's chapter selection and
+quote. A provider may bill an earlier request even when it timed out.
+Review the number of billable characters before approving another request.
+
 Keep the original output directory and manifest. Check free space for
 decoded audio and verify that the destination allows file replacement.
 Preview with the same options, output directory and `--skip_existing` to

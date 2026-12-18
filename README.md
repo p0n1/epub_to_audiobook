@@ -78,6 +78,18 @@ epub-to-audiobook book.epub my-book --tts edge --skip_existing --output_m4b
 The chapter files remain alongside the M4B. Keep `.eta_manifest.json`
 with them for future runs. Use a separate folder for each book or voice.
 
+### Preview a book in another language
+
+For a Mandarin book, try a local preview with a matching voice.
+
+```sh
+epub-to-audiobook book.epub --tts edge --language zh-CN --preview
+```
+
+Check the voice and chapter titles before sending text to a speech service.
+To keep this voice, include `--language zh-CN` in the conversion and resume
+commands above. Keep any explicit `--voice_name` setting too.
+
 ## Choose a text-to-speech provider
 
 The CLI defaults to Azure. Use `--tts` to choose a provider explicitly.
@@ -138,13 +150,17 @@ epub-to-audiobook book.epub --tts azure --chapter_start 2 --chapter_end 4 --prev
 ```
 
 Check the exit code before parsing stdout. A successful preview writes
-one JSON object. Diagnostics go to stderr.
+one JSON object. Human-readable logs go to stderr.
 
 - Read `chapters` for each chapter’s `idx`, `title` and `char_count`.
+- Compare `book_language` with `language` and `voice_name`. If there is a
+  `suggested_language`, ask before switching and preview the new settings.
 - Check `selected_chapters`, `total_chars` and `cost_estimate.kind`
   (`free`, `estimated` or `unknown`). An unknown amount is `null`.
 - Confirm the destination and any spending with the user before synthesis.
   Use `--no_prompt` only for an approved unattended run.
+- On a failed conversion, check `diagnostics` for the stage and chapter.
+  A retry can incur charges even when the service timed out.
 
 ## Documentation
 
@@ -159,8 +175,20 @@ one JSON object. Diagnostics go to stderr.
 | [Troubleshooting](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/troubleshooting.md) | Installation, audio and conversion failures |
 | [Development](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/development.md) | Project layout, tests and frontend builds |
 
-Join the [Discord community](https://discord.com/invite/pgp2G8zhS7) for help
-or report a reproducible problem on [GitHub](https://github.com/p0n1/epub_to_audiobook/issues).
+## Get help
+
+Start with [Troubleshooting](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/troubleshooting.md)
+or ask about the project on [DeepWiki](https://deepwiki.com/p0n1/epub_to_audiobook)
+or [ChatGPT](https://chatgpt.com/). You can copy this question and fill in the blanks.
+
+> I use github.com/p0n1/epub_to_audiobook version ___ on ___ with the
+> ___ provider. My job failed at ___ with error code ___. How can I
+> check my settings offline? Which recovery steps could cost money?
+
+Check the answer against the documentation for your version. Keep API
+keys, book text, private paths and full logs out of shared messages.
+You can also join [Discord](https://discord.com/invite/pgp2G8zhS7) or
+report a reproducible problem on [GitHub](https://github.com/p0n1/epub_to_audiobook/issues).
 
 Thanks to [epub_to_audiobook_Chinese](https://github.com/Tspm1eca/epub_to_audiobook_Chinese)
 for inspiring the footnote, URL removal and Chinese conversion features.

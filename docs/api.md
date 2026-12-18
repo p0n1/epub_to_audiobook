@@ -28,6 +28,15 @@ Omit `--output` to leave chapter audio on the server.
 python examples/submit_book.py book.epub --tts edge --output /library/book.m4b
 ```
 
+For a Chinese book, pass the language and a matching Edge voice together.
+This example sends the selected text to the online service.
+
+```sh
+python examples/submit_book.py book.epub --tts edge --language zh-CN --voice zh-CN-YunxiNeural
+```
+
+You can also call `submit_book` from Python.
+
 ```python
 import httpx
 from examples.submit_book import auth_headers, submit_book
@@ -59,10 +68,18 @@ quote=$(api --json "$plan" "$base/books/$book/quote")
 jq '{billable_count,billable_chars,skipped_count,cost_estimate}' <<<"$quote"
 ```
 
-Use the provider catalog to choose `tts.options` such as `voice_name` and
-`output_format`. Send the same `parse` and `tts` settings through inspection,
+Use the provider catalog to choose `tts.options` such as `language`,
+`voice_name` and `output_format`. For example, use
+`{"language":"zh-CN","voice_name":"zh-CN-YunxiNeural"}` for Mandarin with Edge.
+Send the same `parse` and `tts` settings through inspection,
 quote and creation. Include the inspection ID for a selection of one-based
 indices. Omit `chapter_indices` for the whole book.
+
+Inspection also returns `book_language`, `language_source` (`metadata` or
+`text`) and `suggested_language`. These fields can be null. An Edge or Azure
+language suggestion is advisory. To accept one, change the language, clear
+any incompatible voice or choose a matching one, then inspect and quote
+again before submitting.
 
 Review the quote before submitting. Estimated and unknown costs require
 explicit `acknowledge_cost:true` on submission (Python flag `--acknowledge-cost`).
@@ -84,6 +101,26 @@ with the same key. Changing the body under an accepted key gives 409 `idempotenc
 fingerprint with a fresh key. Reinspect if the inspection expired.
 
 ## Monitor, download and retry
+
+Job detail includes `diagnostics`. Each entry gives a stable `code`, a
+`stage`, a one-based `chapter_idx` (null for a job-wide failure), and a
+`retryable` hint. For example, a request that timed out during chapter 2
+can produce the following entry.
+
+```json
+{"code":"timeout","stage":"synthesis","chapter_idx":2,"retryable":true}
+```
+
+Use the [diagnostic guide](troubleshooting.md#a-chapter-failed-or-the-m4b-is-missing)
+to choose a recovery step. A retry hint never authorizes spending. Keep
+handling the existing `status` and `error_code` fields for historical jobs
+and failures without detailed diagnostics.
+
+The job detail retains up to 50 recent diagnostics separately from its
+500-entry log view. Check `diagnostics_truncated` and `logs_truncated`
+before treating either list as complete. A log entry or SSE `log` event may
+carry a `diagnostic` object. Download `GET /api/jobs/{job_id}/logs` for
+the retained history. The download marks any pruned history explicitly.
 
 - Poll `GET /api/jobs/{job_id}` while `status` is `queued`, `running` or
   `cancelling`. Terminal states are `succeeded`, `partial`, `failed`,

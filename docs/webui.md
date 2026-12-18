@@ -14,6 +14,23 @@ without starting the server. This also works without the optional UI dependencie
 
 In **Studio**, choose an available provider such as Edge, upload your book and select chapters. Check the text preview after changing parsing options. Review the quote, acknowledge any cost and choose **Create audiobook**. In **Jobs**, open the job to play or download results. Use **Retry** to review the remaining work after a failure.
 
+Changing the interface language only changes the controls. Check the
+book language and the selected voice separately. If Studio suggests a
+different narration language for Edge or Azure, you can keep your choice
+or switch and review the updated voice and quote. Check multilingual
+books by hand. A book's metadata can be wrong.
+
+### Recover from a failed chapter
+
+Open **Jobs** to see which chapters failed and what to check. Use
+**Retry** to keep the same settings and review reuse. To try a different
+voice, choose **Reuse settings**, select a short chapter and check the
+new quote. Starting a separate job can incur additional charges.
+See [Troubleshooting](troubleshooting.md#a-chapter-failed-or-the-m4b-is-missing)
+for failure codes and advice.
+
+### Select chapters
+
 To select nonconsecutive chapters, enter a range such as `1-5, 8` in
 **Chapter range**. Clearing the field immediately selects all chapters.
 Other edits stay in draft until you choose **Apply range**,

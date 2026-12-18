@@ -51,10 +51,22 @@ checks. It builds temporary English, Chinese, Japanese and Spanish EPUBs,
 simulates Azure disconnects and uses real audio to check MP3 duration,
 chapter recovery and M4B timestamps.
 
+The [offline corpus](../tests/quality/corpus) includes Gutenberg editions
+of the Tao Te Ching and Rashomon, Spanish and French excerpts from Don
+Quixote and Candide, and an English excerpt from Standard Ebooks' Frankenstein.
+Use the [Robinson Crusoe example](../examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub)
+for a longer preview. Tests should run against fixed files without fetching
+books or contacting a speech service.
+
 For a parsing regression, add a minimal original sample to
 [`books.py`](../tests/quality/books.py) and write the expected titles and
 spoken text in [`test_epub.py`](../tests/quality/test_epub.py). Review the
 chapter diff against the source text before changing an expectation.
+
+Run `python -m unittest tests.split_test` to check 5,000 reproducible
+combinations of scripts, punctuation, whitespace and pause markers.
+If a generated input fails, keep the seed and case number in the bug
+report and add the smallest failing example as a regression test.
 
 ### Full checks
 
@@ -62,7 +74,7 @@ For Python checks in a sandbox without localhost sockets, run
 
 ```sh
 python -m pytest -q --ignore=tests/audiobook_generator/server/test_live.py
-ruff check audiobook_generator tests main.py main_ui.py
+ruff check audiobook_generator tests examples/submit_book.py main.py main_ui.py
 ```
 
 Test and build the frontend before running integration tests.

@@ -84,7 +84,10 @@ Combining `--json` with `--help` or `-h` writes help to stderr and leaves
 stdout empty.
 
 Discovery works without a book. Omit `--json` for plain text. Provider entries
-include `name`, `label`, `supports_list_voices` and `output_formats`. Voice
+include `name`, `label`, `supports_list_voices` and `output_formats`. Use
+`output_format_choices` for the values accepted by `--output_format`.
+For example, Azure uses an encoding name such as
+`audio-24khz-48kbitrate-mono-mp3` for an MP3 file. Voice
 discovery with `--json` returns `tts` and `voices`. Each voice includes only string fields
 `id` and `name`. Missing or blank names default to the ID. Malformed entries
 are skipped. Runtime voice discovery failures exit 1 and write
@@ -98,10 +101,24 @@ includes `language`, `voice_name`, `model_name`, `skipped_count`,
 folder and `--skip_existing` to check reuse. Each chapter's `action` is
 `reuse` or `synthesize`. Only billable characters contribute to the estimate.
 
+Check `book_language` and `language_source` to see what the book declares
+or what the converter could infer from the text. A non-null
+`suggested_language` is a suggestion for Edge or Azure. Preview the change
+with `--language` before converting. When you specify a voice, make sure
+it matches the language. For example, try a Mandarin preview with
+
+```sh
+epub-to-audiobook book.epub --tts edge --language zh-CN --voice_name zh-CN-YunxiNeural --preview --json
+```
+
 Conversion writes one final object to stdout. Read `ok`, `status`, `exit_code`,
 `book_title`, `book_author`, `tts`, `output_folder`, `completed_chapters`,
 `skipped_chapters`, `failed_chapters` (index arrays), `book_ready`, nullable
 paths `manifest` and `m4b`, and `errors`. The manifest path refers only to the current run.
+For automated recovery, read `diagnostics` for the failure stage, reason
+code, chapter index and retry hint. A job-wide diagnostic has a null
+`chapter_idx`. See the [API example](api.md#monitor-download-and-retry)
+and [diagnostic guide](troubleshooting.md#a-chapter-failed-or-the-m4b-is-missing).
 Progress and confirmation go to stderr.
 JSON runs requiring confirmation decline on noninteractive stdin. Use
 `--no_prompt` only after approving the cost. Usage errors can leave stdout empty.
