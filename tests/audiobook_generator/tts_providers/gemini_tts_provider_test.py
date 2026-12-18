@@ -162,7 +162,11 @@ class TestGemini(unittest.TestCase):
     def test_truncated_candidate_is_discarded_and_bisection_bounded(self):
         truncated = candidate(part(b"junk"), reason="MAX_TOKENS")
         self.post.side_effect = [response(truncated), response(candidate(part(b"12"))), response(candidate(part(b"34")))]
-        self.speak("abcd")
+        with self.assertLogs("audiobook_generator.synthesis", "DEBUG") as logs:
+            self.speak("abcd")
+        self.assertIn("Gemini chunk=1/1 chars=4", str(logs.output))
+        self.assertIn("MAX_TOKENS", str(logs.output))
+        self.assertNotIn("abcd", str(logs.output))
         texts = [c.kwargs["json"]["contents"][0]["parts"][0]["text"] for c in self.post.call_args_list]
         self.assertEqual(texts, ["abcd", "ab", "cd"])
         self.assertEqual(self.path.read_bytes(), b"1234")
@@ -208,7 +212,11 @@ class TestGemini(unittest.TestCase):
             response(status=429, retry_after="3"), response(status=503, retry_after=formatdate(100007, usegmt=True)),
             response(status=408), requests.ConnectionError(), response(),
         ]
-        self.speak()
+        with self.assertLogs("audiobook_generator.synthesis", "WARNING") as logs:
+            self.speak()
+        self.assertIn("Gemini retry=1/5 wait=3s code=rate_limited", logs.output[0])
+        self.assertIn("may incur charges", logs.output[0])
+        self.assertIn("code=connection_failed", logs.output[3])
         self.assertEqual(self.cancel.wait.call_args_list[:2], [call(3), call(7)])
         self.assertEqual(self.path.read_bytes(), b"ab")
         self.export.assert_called_once()

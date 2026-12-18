@@ -278,8 +278,12 @@ class TestEdgeTtsProvider(unittest.TestCase):
                 patch.object(edge_tts_provider.edge_tts, "Communicate", communicate),
                 patch.object(edge_tts_provider, "sleep") as delay,
                 patch.object(audio_io, "export_pcm_file_to_audio", wraps=audio_io.export_pcm_file_to_audio) as encode,
+                self.assertLogs("audiobook_generator.synthesis", "DEBUG") as logs,
             ):
                 EdgeTTSProvider(config).text_to_speech("First @BRK# Second", str(output), AudioTags("t", "a", "b", 1))
+            self.assertIn("Edge chunk=1/1 chars=11", str(logs.output))
+            self.assertIn("FFmpeg encode format=mp3 codec=libmp3lame", str(logs.output))
+            self.assertTrue(all(r.chapter_idx == 1 for r in logs.records))
             self.assertEqual(calls, ["First", "Second"] * 2)
             delay.assert_called_once_with(1)
             encode.assert_called_once()
@@ -319,17 +323,50 @@ class TestEdgeTtsProvider(unittest.TestCase):
 
 
 class TestEdgeTtsChunkTimeout(unittest.TestCase):
+    def test_no_audio_retries_are_scoped_to_each_chapter(self):
+        from edge_tts.exceptions import NoAudioReceived
+
+        barrier = threading.Barrier(2)
+
+        async def fail(*args):
+            barrier.wait(timeout=3)
+            raise NoAudioReceived("sk-CANARY private response")
+
+        def chapter(idx):
+            provider = EdgeTTSProvider(get_edge_config())
+            with self.assertRaises(NoAudioReceived):
+                provider.text_to_speech("Hello world.", "CANARY.mp3", AudioTags("CANARY", "a", "b", idx))
+            CommWithPauses("Hello", "en-US-GuyNeural", "@BRK#", 1250)
+
+        with (
+            self.assertLogs("audiobook_generator.synthesis", "DEBUG") as logs,
+            patch.object(edge_tts_provider, "MAX_RETRIES", 2),
+            patch.object(edge_tts_provider, "sleep") as delay,
+            patch.object(CommWithPauses, "write_pcm", fail),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            list(pool.map(chapter, [2, 3]))
+        self.assertEqual(delay.call_count, 2)
+        self.assertTrue(all(r.synthesis_event is True and not r.exc_info for r in logs.records))
+        self.assertNotIn("CANARY", str(logs.output))
+        self.assertNotIn("Hello world.", str(logs.output))
+        for idx in (2, 3):
+            messages = [r.message for r in logs.records if r.chapter_idx == idx]
+            self.assertIn("Edge chunk=1/1 chars=12", messages)
+            self.assertIn("Edge chunk=1/1 retry=1/1 wait=1s code=no_audio", messages)
+        self.assertEqual(sum(r.chapter_idx is None for r in logs.records), 2)
+
     def test_retry_log_never_includes_provider_error_or_text(self):
         async def fail(*args):
             raise TimeoutError("private payload and credentials")
 
-        with self.assertLogs(edge_tts_provider.logger, "DEBUG") as logs, self.assertRaises(TimeoutError):
+        with self.assertLogs("audiobook_generator.synthesis", "DEBUG") as logs, self.assertRaises(TimeoutError):
             self._run(fail)
         output = " ".join(logs.output)
         self.assertNotIn("private payload", output)
         self.assertNotIn("Hello world.", output)
         self.assertIn("timeout", output)
-        self.assertIn("retrying in 1 seconds", output)
+        self.assertIn("retry=1/1 wait=1s", output)
 
     def _run(self, write_pcm):
         provider = EdgeTTSProvider(get_edge_config())

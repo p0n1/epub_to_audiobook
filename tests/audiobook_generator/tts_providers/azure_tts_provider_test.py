@@ -85,7 +85,7 @@ class TestAzureSpeechRequest(unittest.TestCase):
         for responses in ([azure.requests.HTTPError("secret")], [Mock(text="token"), azure.requests.HTTPError("secret")]):
             with (
                 patch.object(azure.requests, "post", side_effect=responses),
-                self.assertLogs(azure.logger, "DEBUG") as logs,
+                self.assertLogs("audiobook_generator.synthesis", "DEBUG") as logs,
                 self.assertRaises(azure.requests.HTTPError),
             ):
                 AzureTTSProvider(get_azure_config()).text_to_speech(
@@ -93,6 +93,9 @@ class TestAzureSpeechRequest(unittest.TestCase):
                 )
             self.assertNotIn("secret", str(logs.output))
             self.assertNotIn("Private prose", str(logs.output))
+            self.assertNotIn("Title", str(logs.output))
+            self.assertIn("Azure chunk=1/1 chars=14", str(logs.output))
+            self.assertTrue(all(r.chapter_idx == 1 for r in logs.records))
 
     def test_token_and_speech_requests_use_timeout(self):
         provider = AzureTTSProvider(get_azure_config())
@@ -223,6 +226,7 @@ class TestAzureSpeechRequest(unittest.TestCase):
                 ]
                 provider = AzureTTSProvider(get_azure_config())
                 with (
+                    self.assertLogs("audiobook_generator.synthesis", "WARNING") as logs,
                     patch.object(provider, "auto_renew_access_token"),
                     patch.object(azure.requests, "post", side_effect=responses) as post,
                     patch.object(azure, "sleep") as sleep,
@@ -234,6 +238,9 @@ class TestAzureSpeechRequest(unittest.TestCase):
                     else:
                         provider.text_to_speech("Hello.", "chapter.mp3", self.tags)
                 self.assertEqual(post.call_count, 5)
+                self.assertEqual(len(logs.records), 4)
+                self.assertIn(f"Azure {endpoint} retry=1/5 wait=60s code=rate_limited", logs.output[0])
+                self.assertIn("retry=3/5 wait=4s code=timeout", logs.output[2])
                 self.assertEqual([call.args[0] for call in sleep.call_args_list], [60, 2, 4, 8])
 
     def test_exponential_backoff_is_capped_and_stops_at_attempt_limit(self):

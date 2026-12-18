@@ -1,6 +1,5 @@
 import asyncio
 import errno
-import logging
 import math
 import shutil
 from pathlib import Path
@@ -13,6 +12,7 @@ from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core import audio_io
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.diagnostics import NoAudioError, synthesis_diagnostic
+from audiobook_generator.core.synthesis_log import progress, with_chapter
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.tts_providers.microsoft import (
     DEFAULT_VOICES,
@@ -24,8 +24,6 @@ from audiobook_generator.utils.utils import (
     set_audio_tags,
     split_text,
 )
-
-logger = logging.getLogger(__name__)
 
 MAX_RETRIES = 6  # Total attempts per chunk
 # edge-tts' receive_timeout does not cover a stalled websocket, so a dropped
@@ -66,7 +64,7 @@ class CommWithPauses:
             if self._is_meaningful_text(part):
                 meaningful_parts.append(part.strip())
         
-        logger.debug("Split into %s meaningful parts", len(meaningful_parts))
+        progress.debug("Edge stream parts=%d", len(meaningful_parts))
         return meaningful_parts
 
     def _is_meaningful_text(self, text: str) -> bool:
@@ -91,7 +89,7 @@ class CommWithPauses:
             char.isalnum() for char in stripped_text
         ):  # means every character in the text is not alphanumeric
             if len(stripped_text) >= 50:
-                logger.warning("Skipping %s characters without alphanumeric content", len(stripped_text))
+                progress.warning("Edge skipping %d characters without alphanumeric content", len(stripped_text))
             return False
         return True
 
@@ -161,12 +159,12 @@ class EdgeTTSProvider(BaseTTSProvider):
         self.config.break_duration = validate_break_duration(self.config.break_duration)
         # no need to send request to edge-tts to get supported voices, just use the hardcoded list.
         supported_voices = get_edge_tts_supported_voices()
-        # logger.debug(f"Supported voices: {supported_voices}")
         if self.config.voice_name not in supported_voices:
             raise ValueError(
                 f"EdgeTTS: Unsupported voice name: {self.config.voice_name}"
             )
 
+    @with_chapter
     def text_to_speech(
         self,
         text: str,
@@ -183,6 +181,7 @@ class EdgeTTSProvider(BaseTTSProvider):
         chunks = list(self._split_chunks(text, marker, max_chars))
         if not chunks:
             raise ValueError("EdgeTTS found no meaningful text to synthesize")
+        progress.debug("Edge split chunks=%d max_chars=%d", len(chunks), max_chars)
 
         with TemporaryDirectory() as directory:
             chapter = Path(directory) / "chapter.pcm"
@@ -194,7 +193,8 @@ class EdgeTTSProvider(BaseTTSProvider):
                         rate=self.config.voice_rate, volume=self.config.voice_volume,
                         pitch=self.config.voice_pitch, proxy=self.config.proxy,
                     )
-                    self._write_chunk(comm, attempt, cancel_event, f"chapter-{audio_tags.idx}_{i}_of_{len(chunks)}")
+                    progress.info("Edge chunk=%d/%d chars=%d", i, len(chunks), sum(map(len, comm.parsed)))
+                    self._write_chunk(comm, attempt, cancel_event, i, len(chunks))
                     # Commit only a complete attempt. write_pcm truncates partial attempts on retry.
                     if pause_before:
                         comm.write_pause(output)
@@ -227,8 +227,7 @@ class EdgeTTSProvider(BaseTTSProvider):
         if pending:
             yield pending, pause_before
 
-    def _write_chunk(self, comm, attempt, cancel_event, chunk_id):
-        logger.info("Processing %s", chunk_id)
+    def _write_chunk(self, comm, attempt, cancel_event, i, total):
         for retry in range(MAX_RETRIES):
             audio_io.check_cancelled(cancel_event)
             try:
@@ -240,7 +239,8 @@ class EdgeTTSProvider(BaseTTSProvider):
                 if getattr(exc, "errno", None) == errno.ENOSPC or retry == MAX_RETRIES - 1:
                     raise
                 delay = min(60, 2**retry)
-                logger.warning("Failed %s (%s), retrying in %s seconds", chunk_id, synthesis_diagnostic(exc)["code"], delay)
+                progress.warning("Edge chunk=%d/%d retry=%d/%d wait=%ds code=%s",
+                                 i, total, retry + 1, MAX_RETRIES - 1, delay, synthesis_diagnostic(exc)["code"])
                 if cancel_event is None:
                     sleep(delay)
                 elif cancel_event.wait(delay):

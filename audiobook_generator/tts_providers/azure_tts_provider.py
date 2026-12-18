@@ -1,6 +1,5 @@
 import html
 import io
-import logging
 import math
 import os
 import re
@@ -13,6 +12,7 @@ from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_io import RAW_FORMATS, merge_audio_segments
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.diagnostics import NoAudioError, synthesis_diagnostic
+from audiobook_generator.core.synthesis_log import progress, with_chapter
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.tts_providers.microsoft import (
     DEFAULT_VOICES,
@@ -21,8 +21,6 @@ from audiobook_generator.tts_providers.microsoft import (
 )
 from audiobook_generator.utils.pauses import BREAK_MARKER, synthesis_text
 from audiobook_generator.utils.utils import set_audio_tags, split_text
-
-logger = logging.getLogger(__name__)
 
 MAX_RETRIES = 6  # Total attempts per request
 REQUEST_TIMEOUT_SECONDS = 60
@@ -41,7 +39,7 @@ def _is_retryable_request_error(exc: requests.exceptions.RequestException) -> bo
     ))
 
 
-def _wait_before_retry(exc: requests.exceptions.RequestException, retry: int, cancel_event):
+def _wait_before_retry(exc: requests.exceptions.RequestException, retry: int, cancel_event, *, token=False):
     delay = min(60, 2 ** retry)
     response = exc.response
     if response is not None and response.status_code in (429, 503):
@@ -49,7 +47,8 @@ def _wait_before_retry(exc: requests.exceptions.RequestException, retry: int, ca
         if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", retry_after):
             delay = min(60, float(retry_after))
 
-    logger.warning("Waiting %s seconds before retrying Azure TTS", delay)
+    progress.warning("Azure %s retry=%d/%d wait=%gs code=%s", "token" if token else "speech",
+                     retry + 1, MAX_RETRIES - 1, delay, synthesis_diagnostic(exc)["code"])
     if cancel_event is None:
         sleep(delay)
     elif cancel_event.wait(delay):
@@ -119,9 +118,6 @@ class AzureTTSProvider(BaseTTSProvider):
 
     def auto_renew_access_token(self) -> str:
         if self.access_token is None or self.is_access_token_expired():
-            logger.info(
-                "azure tts access_token doesn't exist or is expired, getting new one"
-            )
             self.access_token = self.get_access_token()
             self.token_expiry_time = datetime.now(UTC) + timedelta(minutes=9, seconds=1)
         return self.access_token
@@ -132,22 +128,18 @@ class AzureTTSProvider(BaseTTSProvider):
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Conversion cancelled")
             try:
-                logger.info("Getting new access token")
+                progress.debug("Azure requesting access token")
                 response = requests.post(
                     self.TOKEN_URL, headers=self.TOKEN_HEADERS, timeout=REQUEST_TIMEOUT_SECONDS
                 )
                 response.raise_for_status()  # Will raise HTTPError for 4XX or 5XX status
-                access_token = str(response.text)
-                logger.info("Got new access token")
-                return access_token
+                return str(response.text)
             except requests.exceptions.RequestException as e:
-                logger.warning(
-                    "Azure token request failed (attempt %s/%s): %s",
-                    retry + 1, MAX_RETRIES, synthesis_diagnostic(e)["code"],
-                )
                 if not _is_retryable_request_error(e) or retry == MAX_RETRIES - 1:
+                    progress.warning("Azure token request failed attempt=%d code=%s",
+                                     retry + 1, synthesis_diagnostic(e)["code"])
                     raise
-                _wait_before_retry(e, retry, cancel_event)
+                _wait_before_retry(e, retry, cancel_event, token=True)
         raise RuntimeError("Failed to get Azure TTS access token")
 
     def _build_ssml(self, escaped_text: str) -> str:
@@ -169,6 +161,7 @@ class AzureTTSProvider(BaseTTSProvider):
             f"xml:lang='{language}'><voice name='{voice}'>{escaped_text}</voice></speak>"
         )
 
+    @with_chapter
     def text_to_speech(
             self,
             text: str,
@@ -179,14 +172,10 @@ class AzureTTSProvider(BaseTTSProvider):
         cancel_event = getattr(self.config, "_cancel_event", None)
 
         audio_segments = []
-        chunk_ids = []
         for i, chunk in enumerate(text_chunks, 1):
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Conversion cancelled")
-            chunk_id = f"chapter-{audio_tags.idx}_{audio_tags.title}_chunk_{i}_of_{len(text_chunks)}"
-            logger.info(
-                f"Processing {chunk_id}, length={len(chunk)}"
-            )
+            progress.info("Azure chunk=%d/%d chars=%d", i, len(text_chunks), len(chunk.replace(break_marker, "")))
             escaped_text = html.escape(chunk)
             # replace MAGIC_BREAK_STRING with a break tag for section/paragraph break
             escaped_text = escaped_text.replace(
@@ -209,9 +198,7 @@ class AzureTTSProvider(BaseTTSProvider):
                     "User-Agent": "Python",
                 }
                 try:
-                    logger.info(
-                        "Sending request to Azure TTS, data length: " + str(len(ssml))
-                    )
+                    progress.debug("Azure SSML chars=%d", len(ssml))
                     response = requests.post(
                         self.TTS_URL,
                         headers=headers,
@@ -219,28 +206,24 @@ class AzureTTSProvider(BaseTTSProvider):
                         timeout=REQUEST_TIMEOUT_SECONDS,
                     )
                     response.raise_for_status()  # Will raise HTTPError for 4XX or 5XX status
-                    logger.info(
-                        "Got response from Azure TTS, response length: "
-                        + str(len(response.content))
-                    )
+                    progress.debug("Azure response bytes=%d", len(response.content))
                     if not response.content:
                         raise NoAudioError("Empty audio response")
                     audio_segments.append(io.BytesIO(response.content))
-                    chunk_ids.append(chunk_id)
                     break
                 except requests.exceptions.RequestException as e:
-                    logger.warning(
-                        "Azure speech request failed (attempt %s/%s): %s",
-                        retry + 1, MAX_RETRIES, synthesis_diagnostic(e)["code"],
-                    )
                     if (e.response is not None and e.response.status_code == 401
                             and cached_token is not None and token == cached_token):
                         if self.access_token == token:
                             self.token_expiry_time = datetime.now(UTC)
                         cached_token = None
                         if retry < MAX_RETRIES - 1:
+                            progress.warning("Azure speech retry=%d/%d wait=0s code=authentication_failed refreshing token",
+                                             retry + 1, MAX_RETRIES - 1)
                             continue
                     if not _is_retryable_request_error(e) or retry == MAX_RETRIES - 1:
+                        progress.warning("Azure speech request failed attempt=%d code=%s",
+                                         retry + 1, synthesis_diagnostic(e)["code"])
                         raise
                     _wait_before_retry(e, retry, cancel_event)
 
@@ -250,7 +233,7 @@ class AzureTTSProvider(BaseTTSProvider):
             raise ValueError("Azure TTS found no text to synthesize")
         # Use utility function to merge audio segments
         extension = self.get_output_file_extension()
-        merge_audio_segments(audio_segments, output_file, extension, chunk_ids,
+        merge_audio_segments(audio_segments, output_file, extension,
                              force_decode_merge=self.config.use_pydub_merge, cancel_event=cancel_event)
         if extension not in RAW_FORMATS:
             set_audio_tags(output_file, audio_tags)

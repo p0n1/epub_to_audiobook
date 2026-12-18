@@ -22,7 +22,8 @@ from threading import Event
 import requests
 
 from audiobook_generator.core import audio_io
-from audiobook_generator.core.diagnostics import ProviderHTTPError
+from audiobook_generator.core.diagnostics import ProviderHTTPError, synthesis_diagnostic
+from audiobook_generator.core.synthesis_log import progress, with_chapter
 from audiobook_generator.utils.pauses import punctuate_paragraphs
 from audiobook_generator.utils.utils import set_audio_tags, split_text
 
@@ -266,14 +267,17 @@ class GeminiTTSProvider(BaseTTSProvider):
                     if status not in (408, 429, 500, 502, 503, 504) or retry == MAX_RETRIES:
                         raise ProviderHTTPError(status)
                     header = response.headers.get("Retry-After")
-            except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError):
+                    code = synthesis_diagnostic(ProviderHTTPError(status))["code"]
+            except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
                 audio_io.check_cancelled(self.cancel)
                 if retry == MAX_RETRIES:
                     raise
+                code = synthesis_diagnostic(exc)["code"]
             delay = _retry_delay(retry, header)
             if delay > 60 or delay >= deadline - time.monotonic():
                 raise TimeoutError("Gemini retry exceeds time budget")
-            logger.warning("Retrying Gemini TTS in %.1fs. A repeated request may incur charges.", delay)
+            progress.warning("Gemini retry=%d/%d wait=%gs code=%s. A repeated request may incur charges.",
+                             retry + 1, MAX_RETRIES, delay, code)
             if self.cancel.wait(delay):
                 raise InterruptedError("Conversion cancelled")
 
@@ -289,20 +293,25 @@ class GeminiTTSProvider(BaseTTSProvider):
             if depth >= MAX_DEPTH or len(text) < 2:
                 raise ValueError("Gemini MAX_TOKENS after splitting text") from None
             middle = len(text) // 2
+            progress.warning("Gemini MAX_TOKENS splitting chars=%d depth=%d. Additional requests may incur charges.",
+                             len(text), depth + 1)
             for half in (text[:middle], text[middle:]):
                 if half.strip():
                     self._synthesize(half, chapter, deadline, depth + 1)
 
+    @with_chapter
     def text_to_speech(self, text, output_file, audio_tags):
         audio_io.check_cancelled(self.cancel)
         language = self.config.language or "en-US"
         chunks = split_text(punctuate_paragraphs(text, language), self._budget, language)
         if not chunks:
             raise ValueError("Empty Gemini input")
+        progress.debug("Gemini split chunks=%d max_chars=%d", len(chunks), self._budget)
         with tempfile.TemporaryDirectory() as directory:
             pcm = Path(directory) / "chapter.pcm"
             with pcm.open("wb") as chapter:
-                for chunk in chunks:
+                for i, chunk in enumerate(chunks, 1):
+                    progress.info("Gemini chunk=%d/%d chars=%d", i, len(chunks), len(chunk))
                     self._synthesize(chunk, chapter, time.monotonic() + CHUNK_TIMEOUT)
             audio_io.check_cancelled(self.cancel)
             with audio_io.stage_atomic_output(output_file) as staged:

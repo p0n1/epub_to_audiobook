@@ -217,7 +217,12 @@ class TestAudioIO(unittest.TestCase):
         subprocess.run(["ffmpeg", "-v", "error", "-f", "s24le", "-ar", "24000", "-ac", "1",
                         "-i", "-", str(chunk)], input=samples, check=True, timeout=30)
         output = self.root / "book.flac"
-        audio_io.merge_audio_segments([io.BytesIO(chunk.read_bytes())] * 2, output, "flac", ["a", "b"], True)
+        with self.assertLogs("audiobook_generator.synthesis", "DEBUG") as logs:
+            audio_io.merge_audio_segments([io.BytesIO(chunk.read_bytes())] * 2, output, "flac", ["CANARY", "b"], True)
+        self.assertIn("FFmpeg encode format=flac codec=flac", str(logs.output))
+        self.assertIn("Merged chunks=2 format=flac elapsed=", str(logs.output))
+        self.assertNotIn("CANARY", str(logs.output))
+        self.assertNotIn(str(output), str(logs.output))
         decoded = subprocess.run(["ffmpeg", "-v", "error", "-i", str(output), "-f", "s24le", "-"],
                                  capture_output=True, check=True, timeout=30)
         self.assertEqual(decoded.stdout, samples * 2)

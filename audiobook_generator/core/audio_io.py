@@ -15,6 +15,8 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Event
 from time import monotonic
 
+from audiobook_generator.core.synthesis_log import progress
+
 logger = logging.getLogger(__name__)
 
 FFMPEG = ["ffmpeg", "-nostdin", "-y", "-xerror", "-v", "error"]
@@ -263,6 +265,7 @@ def _encode(inputs, output_path, output_format, bitrate, cancel_event, codec=Non
     if output_format not in FORMATS:
         raise ValueError(f"Unsupported audio format: {output_format}")
     muxer, encoder = FORMATS[output_format]
+    progress.debug("FFmpeg encode format=%s codec=%s", output_format, codec or encoder)
     options = ["-b:a", bitrate] if bitrate else []
     with stage_atomic_output(output_path) as staged:
         run_ffmpeg(FFMPEG + inputs + ["-map", "0:a:0", "-abort_on", "empty_output",
@@ -344,7 +347,7 @@ def _merge_containers(files, staged, output_format, force_decode_merge, cancel_e
             check_cancelled(cancel_event)
             if "No space left" in (exc.stderr or "") or "Disk quota" in (exc.stderr or ""):
                 raise
-            logger.debug("Stream copy failed, decoding separately: %s", exc.stderr)
+            progress.debug("FFmpeg stream copy failed, decoding separately")
 
     rate = max(int(stream["sample_rate"]) for stream in streams)
     channels = max(stream["channels"] for stream in streams)
@@ -365,7 +368,7 @@ def _merge_containers(files, staged, output_format, force_decode_merge, cancel_e
     _encode(inputs, staged, output_format, None, cancel_event, codec)
 
 
-def merge_audio_segments(audio_segments, output_file, output_format, chunk_ids,
+def merge_audio_segments(audio_segments, output_file, output_format, chunk_ids=None,
                          force_decode_merge=False, cancel_event=None):
     """Preserve single responses and raw streams verbatim, including in forced decode mode."""
     check_cancelled(cancel_event)
@@ -374,7 +377,7 @@ def merge_audio_segments(audio_segments, output_file, output_format, chunk_ids,
         return
     if output_format not in FORMATS and output_format not in RAW_FORMATS:
         raise ValueError(f"Unsupported audio format: {output_format}")
-    logger.debug("Merging audio chunks %s", chunk_ids)
+    start_time = monotonic()
     with stage_atomic_output(output_file) as staged:
         direct = len(audio_segments) == 1 or output_format in RAW_FORMATS
         files = []
@@ -398,3 +401,5 @@ def merge_audio_segments(audio_segments, output_file, output_format, chunk_ids,
         if Path(output_file).absolute() != _staged_chapter.get():
             validate_playable_audio(staged, cancel_event, output_format=output_format)
             check_cancelled(cancel_event)
+    progress.debug("Merged chunks=%d format=%s elapsed=%.3fs", len(audio_segments), output_format,
+                   monotonic() - start_time)

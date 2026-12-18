@@ -19,6 +19,7 @@ from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core import audio_io
 from audiobook_generator.core.audio_io import check_cancelled
 from audiobook_generator.core.audio_tags import AudioTags
+from audiobook_generator.core.synthesis_log import progress, with_chapter
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.utils.docker_helper import (
     get_container,
@@ -83,17 +84,16 @@ class PiperTTSProvider(BaseTTSProvider):
         if self.config.output_format not in audio_io.FORMATS:
             raise ValueError(f"Unsupported Piper output format: {self.config.output_format}")
 
+    @with_chapter
     def text_to_speech(self, text: str, output_file: str, audio_tags: AudioTags):
         text = punctuate_paragraphs(text, self.config.language)
         # Piper-specific text processing
         text = re.sub(r"[^\S\r\n]?[—–―…()][^\S\r\n]?", "; ", text)  # Add speech pause after: em dash, en dash, horizontal bar, ellipsis, (, )
-        logger.debug(f"After Piper-specific text processing: <{text[:100]}>")
-
         if self.config.piper_path and not os.environ.get("PIPER_HOST"):
-            logger.info("Local Piper installation selected")
+            progress.info("Piper mode=local chars=%d", len(text))
             self._text_to_speech_local(text, output_file, audio_tags)
         else:
-            logger.info("Wyoming Piper selected")
+            progress.info("Piper mode=wyoming chars=%d", len(text))
             self._text_to_speech_docker(text, output_file, audio_tags)
 
     def check_docker_values_match(self, cancel_event):
@@ -178,8 +178,10 @@ class PiperTTSProvider(BaseTTSProvider):
                 elif response_event.type == "audio-chunk":
                     audio_data.write(response_event.payload or b"")
                 elif response_event.type == "audio-stop":
-                    if not audio_data.tell():
+                    size = audio_data.tell()
+                    if not size:
                         raise RuntimeError("Piper Wyoming returned empty audio")
+                    progress.debug("Piper Wyoming received bytes=%d", size)
                     return sample_rate, sample_width, channels
                 else:
                     logger.debug("Ignoring Wyoming event type: %s", response_event.type)

@@ -201,7 +201,12 @@ class TestAudioPackagerRoundTrip(unittest.TestCase):
         title = "A #Book; Café\\"
         author = "An=Author\\Name\nJr.\\"
 
-        result = package_m4b(self.chapters[::-1], str(self.output), title, author, str(cover))
+        with self.assertLogs("audiobook_generator.synthesis", "DEBUG") as logs:
+            result = package_m4b(self.chapters[::-1], str(self.output), title, author, str(cover))
+        self.assertIn("M4B packaged chapters=2 elapsed=", str(logs.output))
+        self.assertNotIn("Café", str(logs.output))
+        self.assertNotIn(str(self.directory), str(logs.output))
+        self.assertTrue(all(r.chapter_idx is None for r in logs.records))
 
         self.assertEqual(result, str(self.output))
         probe = subprocess.run(

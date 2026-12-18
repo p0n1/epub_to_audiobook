@@ -13,6 +13,7 @@ from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_io import merge_audio_segments
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.diagnostics import NoAudioError
+from audiobook_generator.core.synthesis_log import progress, with_chapter
 from audiobook_generator.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     CostEstimate,
@@ -204,19 +205,13 @@ class OpenAITTSProvider(BaseTTSProvider):
             self._client.close()
             self._client = None
 
+    @with_chapter
     def text_to_speech(self, text: str, output_file: str, audio_tags: AudioTags):
         text_chunks = synthesis_chunks(text, self.config.language)
         cancel_event = getattr(self.config, "_cancel_event", None)
 
         audio_segments = []
-        chunk_ids = []
-
         for i, chunk in enumerate(text_chunks, 1):
-            chunk_id = f"chapter-{audio_tags.idx}_{audio_tags.title}_chunk_{i}_of_{len(text_chunks)}"
-            logger.info(
-                f"Processing {chunk_id}, length={len(chunk)}"
-            )
-
             # NO retry for OpenAI TTS because SDK has built-in retry logic
             speech_kwargs = dict(
                 model=self.config.model_name,
@@ -229,17 +224,18 @@ class OpenAITTSProvider(BaseTTSProvider):
                 speech_kwargs["instructions"] = self.config.instructions
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Conversion cancelled")
+            progress.info("OpenAI chunk=%d/%d chars=%d", i, len(text_chunks), len(chunk))
             response = self.client.audio.speech.create(**speech_kwargs)
 
             if not response.content:
                 raise NoAudioError("Empty audio response")
+            progress.debug("OpenAI response bytes=%d", len(response.content))
             audio_segments.append(io.BytesIO(response.content))
-            chunk_ids.append(chunk_id)
 
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("Conversion cancelled")
         extension = self.get_output_file_extension()
-        merge_audio_segments(audio_segments, output_file, extension, chunk_ids,
+        merge_audio_segments(audio_segments, output_file, extension,
                              force_decode_merge=self.config.use_pydub_merge, cancel_event=cancel_event)
         set_audio_tags(output_file, audio_tags)
 

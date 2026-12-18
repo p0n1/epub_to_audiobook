@@ -6,10 +6,12 @@ from collections.abc import Sequence
 from fractions import Fraction
 from pathlib import Path
 from threading import Event
+from time import monotonic
 
 from audiobook_generator.config.general_config import normalize_m4b_bitrate
 from audiobook_generator.core import audio_io
 from audiobook_generator.core.audio_io import build_concat_list as build_concat_list
+from audiobook_generator.core.synthesis_log import progress
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +118,8 @@ def package_m4b(
         if not chapters:
             raise ValueError("At least one chapter is required to package an M4B.")
         bitrate = normalize_m4b_bitrate(bitrate)
+        started = monotonic()
+        progress.debug("FFmpeg packaging M4B chapters=%d", len(chapters))
         with audio_io.stage_atomic_output(output_path) as staged:
             _encode_book(chapters, staged, book_title, book_author, cover_path, cancel_event, bitrate)
             audio_io.validate_playable_audio(staged, cancel_event)
@@ -128,6 +132,7 @@ def package_m4b(
     except subprocess.CalledProcessError as error:
         logger.error("FFmpeg failed: %s", error.stderr)
         raise
+    progress.debug("M4B packaged chapters=%d elapsed=%.3fs", len(chapters), monotonic() - started)
     return str(output_path)
 
 

@@ -78,6 +78,7 @@ class TestPiperTtsProvider(unittest.TestCase):
         text = "One — two\nthree–four―five…six (seven)\r\neight"
         expected = "One; two\nthree; four; five; six; seven; \r\neight"
         with (
+            self.assertLogs("audiobook_generator.synthesis", "DEBUG") as logs,
             patch.object(self.provider, "_text_to_speech_local") as local,
             patch.object(self.provider, "_text_to_speech_docker") as docker,
         ):
@@ -87,6 +88,9 @@ class TestPiperTtsProvider(unittest.TestCase):
 
         local.assert_called_once_with(expected, "chapter.mp3", None)
         docker.assert_called_once_with(expected, "chapter.mp3", None)
+        self.assertIn(f"Piper mode=local chars={len(expected)}", str(logs.output))
+        self.assertIn(f"Piper mode=wyoming chars={len(expected)}", str(logs.output))
+        self.assertNotIn("One", str(logs.output))
         self.assertEqual(self.provider.get_break_string(), ". ")
 
     def test_local_subprocess_failure_stops_conversion(self):
@@ -349,6 +353,7 @@ class TestPiperTtsProvider(unittest.TestCase):
         for port, expected_port in (("12345", 12345), ("", 10200)):
             with (
                 self.subTest(port=port),
+                self.assertLogs("audiobook_generator.synthesis", "DEBUG") as logs,
                 patch.dict("os.environ", {"PIPER_HOST": "piper.invalid", "PIPER_PORT": port}),
                 patch.object(piper, "get_container") as docker,
                 patch.object(piper, "get_docker_client") as docker_client,
@@ -361,6 +366,8 @@ class TestPiperTtsProvider(unittest.TestCase):
                     SimpleNamespace(type="audio-stop"),
                 ]
                 self.provider.text_to_speech("Hello.", str(self.wav_path), None)
+            self.assertIn("Piper Wyoming received bytes=4", str(logs.output))
+            self.assertNotIn("piper.invalid", str(logs.output))
             tcp_client.assert_called_once_with("piper.invalid", expected_port)
             docker.assert_not_called()
             docker_client.assert_not_called()
