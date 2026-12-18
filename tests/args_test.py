@@ -37,6 +37,20 @@ class TestHandleArgs(unittest.TestCase):
             with self.subTest(flag=flag), patch("sys.argv", ["program", "book.epub", "out", flag, "dEbUg"]):
                 self.assertEqual(handle_args().log, "DEBUG")
 
+    @patch.dict(os.environ, {"OPENAI_API_KEY": "opaque-MixedCase-CANARY"})
+    def test_invalid_log_level_never_echoes_the_argument(self):
+        for flag in ("--log", "--log-level"):
+            with (
+                self.subTest(flag=flag),
+                patch("sys.argv", ["program", "book.epub", flag, os.environ["OPENAI_API_KEY"]]),
+                patch("sys.stderr", new_callable=io.StringIO) as err,
+            ):
+                with self.assertRaises(SystemExit) as raised:
+                    main()
+                self.assertEqual(raised.exception.code, 2)
+                self.assertNotIn("canary", err.getvalue().lower())
+                self.assertIn("critical", err.getvalue().lower())
+
     @patch.dict(os.environ, {"GEMINI_API_KEY": "opaque-CANARY"}, clear=True)
     def test_stderr_filters_usage_errors_and_discovery_prints(self):
         with (
@@ -348,7 +362,50 @@ raise SystemExit(main())
                 config = handle_args()
                 self.assertTrue(config.preview)
                 self.assertEqual(config.json, bool(flags))
-                self.assertEqual(config.output_folder, "book_audiobook")
+                self.assertIsNone(config.output_folder)
+
+    def test_plain_preview_ignores_stale_implicit_manifest_but_resume_reads_it(self):
+        from tests.quality.books import write_book
+
+        with tempfile.TemporaryDirectory() as folder:
+            book = Path(folder, "Book.epub")
+            write_book(book)
+            output = Path(folder, "Book_audiobook")
+            output.mkdir()
+            manifest = output / ".eta_manifest.json"
+            manifest.write_text("invalid", encoding="utf-8")
+            for flags, expected in (([], 0), (["--skip_existing"], 1)):
+                with (
+                    self.subTest(flags=flags),
+                    patch("sys.argv", ["program", str(book), "--preview", "--json", *flags]),
+                    patch("sys.stdout", new_callable=io.StringIO) as out,
+                    patch("sys.stderr", new_callable=io.StringIO) as err,
+                ):
+                    self.assertEqual(main(), expected, err.getvalue())
+                    self.assertEqual("chapters" in json.loads(out.getvalue()), expected == 0)
+            self.assertEqual(manifest.read_text(encoding="utf-8"), "invalid")
+
+    def test_implicit_text_export_cannot_replace_notes_after_an_earlier_export(self):
+        from tests.quality.books import write_book
+
+        with tempfile.TemporaryDirectory() as folder, patch("sys.stderr", io.StringIO()), patch("sys.stdout", io.StringIO()):
+            book = Path(folder, "Book.epub")
+            write_book(book, "ja")
+            output = Path(folder, "Book_audiobook")
+            args = ["program", str(book), "--preview", "--output_text", "--json"]
+            with patch("sys.argv", args):
+                self.assertEqual(main(), 0)
+            notes = output / "Notes.txt"
+            notes.write_text("my notes", encoding="utf-8")
+            with patch("sys.argv", [*args, "--filename_template", "Notes"]):
+                with self.assertRaises(SystemExit) as raised:
+                    main()
+                self.assertEqual(raised.exception.code, 2)
+            self.assertEqual(notes.read_text(encoding="utf-8"), "my notes")
+            with patch("sys.argv", ["program", str(book), "--skip_existing"]):
+                self.assertEqual(handle_args().output_folder, str(output))
+            with patch("sys.argv", ["program", str(book), str(output), "--output_text"]):
+                self.assertEqual(handle_args().output_folder, str(output))
 
     def test_default_output_preview_export_and_resume(self):
         from audiobook_generator.tts_providers.edge_tts_provider import EdgeTTSProvider
@@ -411,6 +468,17 @@ raise SystemExit(main())
             with patch("sys.argv", ["program", str(book), str(output)]):
                 self.assertEqual(handle_args().output_folder, str(output))
             self.assertEqual(saved.read_text(encoding="utf-8"), "original")
+            saved.rename(output / "001.mp3")
+            for flags in ([], ["--preview"]):
+                with (
+                    self.subTest(flags=flags),
+                    patch("sys.argv", ["program", str(book), "--skip_existing", *flags]),
+                    patch("sys.stderr", io.StringIO()) as err,
+                ):
+                    with self.assertRaises(SystemExit) as raised:
+                        handle_args()
+                    self.assertEqual(raised.exception.code, 2)
+                    self.assertIn("explicit", err.getvalue())
             target = output.rename(Path(folder, "other"))
             try:
                 output.symlink_to(target, target_is_directory=True)

@@ -130,6 +130,20 @@ with patch("uvicorn.Server.run", serve), patch("audiobook_generator.server.app.c
     def test_legacy_log_option(self):
         self.assertEqual(cli.handle_args().log_level, "debug")
 
+    @patch.dict(os.environ, {"OPENAI_API_KEY": "opaque-MixedCase-CANARY"})
+    def test_invalid_log_level_never_echoes_the_argument(self):
+        for flag in ("--log", "--log-level"):
+            with (
+                self.subTest(flag=flag),
+                patch.object(sys, "argv", ["ui", flag, os.environ["OPENAI_API_KEY"]]),
+                patch.object(sys, "stderr", new_callable=io.StringIO) as err,
+            ):
+                with self.assertRaises(SystemExit) as raised:
+                    cli.main()
+                self.assertEqual(raised.exception.code, 2)
+                self.assertNotIn("canary", err.getvalue().lower())
+                self.assertIn("critical", err.getvalue().lower())
+
     @patch.dict(os.environ, clear=True)
     @patch("audiobook_generator.server.app.create_app")
     @patch("uvicorn.run", side_effect=configure_terminal)

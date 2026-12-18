@@ -14,6 +14,34 @@ import { auth, click, json, setupAppTest } from "./appTestHelpers";
 
 beforeEach(setupAppTest);
 
+it("groups consecutive chapter titles after filtering but keeps failures identifiable", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.detail).mockResolvedValue({
+    ...job,
+    logs: [
+      { seq: 1, chapter_idx: 2, message: "chapter_started" },
+      { seq: 2, chapter_idx: 2, level: "debug", message: "Splitting" },
+      { seq: 3, chapter_idx: 2, level: "info", message: "Edge chunk=1/2" },
+      { seq: 4, chapter_idx: 2, level: "warning", message: "Retrying" },
+      { seq: 5, chapter_idx: 2, level: "error", message: "No audio" },
+      { seq: 6, chapter_idx: 2, message: "chapter_failed" },
+      { seq: 7, chapter_idx: 1, message: "chapter_started" },
+      { seq: 8, chapter_idx: 2, level: "info", message: "Edge chunk=2/2" },
+    ],
+  });
+  render(<App />);
+  const log = await screen.findByRole("log");
+  const titles = () => Array.from(log.children, (row) => row.textContent?.includes("Two"));
+  fireEvent.click(screen.getByLabelText("Show debug logs"));
+  expect(titles()).toEqual([true, false, false, true, true, true, false, true]);
+  const search = screen.getByLabelText("Search logs");
+  fireEvent.change(search, { target: { value: "Edge" } });
+  expect(titles()).toEqual([true, false]);
+  fireEvent.change(search, { target: { value: "Two" } });
+  expect(log.children).toHaveLength(7);
+});
+
 it("shows the local log time and chapter title without copying book metadata", async () => {
   history.replaceState(null, "", "/jobs/a");
   vi.spyOn(api, "status").mockResolvedValue(auth);

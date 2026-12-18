@@ -8,6 +8,7 @@ import threading
 from contextlib import ExitStack, suppress
 
 from audiobook_generator.config.ui_config import UiConfig
+from audiobook_generator.utils.log_handler import parse_log_level
 from audiobook_generator.version import package_version
 
 
@@ -77,8 +78,7 @@ def handle_args():
     parser.add_argument("--host", default=os.getenv("ETA_HOST", "127.0.0.1"), help="Host address")
     parser.add_argument("--port", default=os.getenv("ETA_PORT", "7860"), type=int, help="Port number")
     parser.add_argument(
-        "--log-level", "--log", type=str.lower, metavar="LEVEL",
-        choices=("debug", "info", "warning", "error", "critical"), default="info",
+        "--log-level", "--log", type=parse_log_level, metavar="LEVEL", default="info",
         help="Debug, info (default), warning, error or critical. Debug adds application events only.",
     )
 

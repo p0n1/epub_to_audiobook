@@ -49,6 +49,9 @@ Without a second path, `books/story.epub` writes to
 If the default path is a symlink or contains unrelated files, choose
 a different folder explicitly. Do the same for books on read-only storage. Use
 `--skip_existing` to reuse matching chapters on a later run.
+To export chapter text again when the default folder already contains
+`.txt` files, pass a new directory or explicitly name the existing one
+if you intend to replace matching text files.
 
 The default is one MP3 per chapter. Add `--output_m4b` to create a single `.m4b` audiobook with chapter markers and book metadata. JPEG and PNG covers are embedded unchanged. For WebP and GIF covers, the first frame is converted to JPEG. Use `--m4b_bitrate 96k` to change the default AAC bitrate of 64 kbps (range 32k to 320k). Packaging requires `ffmpeg` and `ffprobe` on your `PATH` and temporary disk space for the decoded audio.
 

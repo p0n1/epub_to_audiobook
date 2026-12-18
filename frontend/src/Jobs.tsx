@@ -312,6 +312,9 @@ function Logs({ job }: { job: Detail }) {
       seq: e.seq,
       code: e.message,
       level: e.level,
+      chapter: e.chapter_idx,
+      important: e.level === "warning" || e.level === "error" ||
+        e.message === "chapter_failed" || !!e.diagnostic,
       title: e.chapter_idx ? titles.get(e.chapter_idx) : undefined,
       text: [
         logTime(e.created_at),
@@ -378,7 +381,7 @@ function Logs({ job }: { job: Detail }) {
       />
       <div className="scroll font-mono" role="log" ref={box}>
         {lines.length
-          ? lines.map((line) => (
+          ? lines.map((line, i) => (
               <p
                 key={line.seq}
                 className={
@@ -390,7 +393,7 @@ function Logs({ job }: { job: Detail }) {
                 }
               >
                 {line.text}
-                {line.title && (
+                {line.title && (line.important || line.chapter !== lines[i - 1]?.chapter) && (
                   <span className="text-[var(--muted)]"> · {line.title}</span>
                 )}
               </p>

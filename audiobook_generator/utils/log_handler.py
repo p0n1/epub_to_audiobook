@@ -1,3 +1,4 @@
+import argparse
 import datetime
 import logging
 import sys
@@ -7,6 +8,13 @@ from pathlib import Path
 from uuid import uuid4
 
 from audiobook_generator.utils.logging_utils import redact_credentials
+
+
+def parse_log_level(value):
+    level = value.lower()
+    if level not in ("debug", "info", "warning", "error", "critical"):
+        raise argparse.ArgumentTypeError("expected debug, info, warning, error or critical")
+    return level
 
 
 class DiagnosticStream:

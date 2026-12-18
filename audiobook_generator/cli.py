@@ -26,6 +26,7 @@ from audiobook_generator.utils.log_handler import (
     DiagnosticStream,
     generate_unique_log_path,
     json_logging,
+    parse_log_level,
     setup_logging,
 )
 from audiobook_generator.version import package_version
@@ -59,13 +60,16 @@ def _doctor(as_json: bool) -> int:
     return EXIT_OK if ok else EXIT_FAILURE
 
 
-def _safe_default_output(folder):
+def _safe_default_output(folder, output_text):
     """Leave unrelated files alone unless the user explicitly chose the directory."""
     if folder.is_symlink():
         return False
     if not folder.exists():
         return True
     if not folder.is_dir():
+        return False
+    # Neither a lock nor the audio manifest establishes ownership of existing text.
+    if output_text and any(item.suffix.lower() == ".txt" for item in folder.iterdir()):
         return False
     # The conversion core validates the existing manifest against the input book.
     if (folder / ".eta_manifest.json").is_file():
@@ -119,9 +123,7 @@ def handle_args():
     parser.add_argument("--openai_base_url", help="OpenAI-compatible API root including the path prefix.")
     parser.add_argument("--openai_preset", choices=("kokoro", "localai", "chatterbox"))
     parser.add_argument(
-        "--log-level", "--log", dest="log", type=str.upper, metavar="LEVEL",
-        choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
-        default="INFO",
+        "--log-level", "--log", dest="log", type=parse_log_level, metavar="LEVEL", default="info",
         help="Debug, info (default), warning, error or critical.",
     )
     parser.add_argument(
@@ -356,18 +358,18 @@ def handle_args():
             parser.error("input_file is required")
         if args.output_folder == "":
             parser.error("output_folder cannot be empty. Omit it to use the default directory.")
-        if args.output_folder is None:
+        if args.output_folder is None and (not args.preview or args.output_text or args.skip_existing):
             source = Path(args.input_file)
             folder = source.parent / f"{source.stem}_audiobook"
-            if not args.preview or args.output_text:
-                try:
-                    safe = _safe_default_output(folder)
-                except OSError:
-                    safe = False
-                if not safe:
-                    parser.error(f"Cannot safely use the default directory {str(folder)!r}. "
-                                 f"Specify an explicit output folder, e.g. {parser.prog} book.epub my_audio")
+            try:
+                safe = _safe_default_output(folder, args.output_text)
+            except OSError:
+                safe = False
+            if not safe:
+                parser.error(f"Cannot safely use the default directory {str(folder)!r}. "
+                             f"Specify an explicit output folder, e.g. {parser.prog} book.epub my_audio")
             args.output_folder = str(folder)
+    args.log = args.log.upper()
     args.auto_language = args.language is None and args.voice_name is None
     if args.language is None:
         args.language = "en-US"
