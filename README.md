@@ -1,7 +1,7 @@
 # EPUB to Audiobook
 
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-006BFF)](https://deepwiki.com/p0n1/epub_to_audiobook)
-[![Ask ChatGPT](https://img.shields.io/badge/Ask-ChatGPT-10A37F)](https://chatgpt.com/?prompt=I%27m%20using%20https%3A%2F%2Fgithub.com%2Fp0n1%2Fepub_to_audiobook.%20Please%20use%20the%20project%20docs%20to%20answer%20my%20question.)
+[![Ask ChatGPT](https://img.shields.io/badge/Ask-ChatGPT-10A37F)](https://chatgpt.com/?q=Help%20me%20use%20https%3A%2F%2Fgithub.com%2Fp0n1%2Fepub_to_audiobook.%20Ask%20what%20I%20want%20to%20do%20or%20where%20I%27m%20stuck%2C%20then%20guide%20me%20using%20the%20project%27s%20README%20and%20documentation.)
 [![Join Discord](https://img.shields.io/badge/Join-Discord-5865F2)](https://discord.com/invite/pgp2G8zhS7)
 
 Turn an EPUB into one MP3 per chapter or a single M4B with chapter markers,
@@ -194,9 +194,6 @@ one JSON object. Human-readable logs go to stderr.
 | [Development](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/development.md) | Project layout, tests and frontend builds |
 
 ## Get help
-
-Click **Ask ChatGPT** above and add your question. If the message box is empty,
-include `https://github.com/p0n1/epub_to_audiobook` in your question.
 
 Check the [troubleshooting guide](https://github.com/p0n1/epub_to_audiobook/blob/main/docs/troubleshooting.md),
 ask on [Discord](https://discord.com/invite/pgp2G8zhS7), or
