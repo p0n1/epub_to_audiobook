@@ -19,6 +19,18 @@ class BookLanguageTest(unittest.TestCase):
         hint = language.detect_book_language(" EN_us ", book)
         self.assertEqual((hint.language, hint.source, hint.metadata, hint.mixed), ("zh", "text", "en-US", False))
 
+    def test_sparse_kana_or_hangul_preserves_chinese_and_bilingual_hints(self):
+        for quote in ("の", "한", "かな한"):
+            with self.subTest(quote=quote):
+                body = ZH * 3 + quote
+                self.assertEqual(language.book_language("en-US", chapters(body)), ("zh", "text"))
+                hint = language.detect_book_language("en", chapters(body, EN))
+                self.assertEqual((hint.language, hint.source, hint.mixed), ("en", "metadata", True))
+
+    def test_kana_and_hangul_must_be_rare_in_count_and_proportion(self):
+        for body in (ZH[:120] + "の한", ZH * 6 + "かなかな한국"):
+            self.assertEqual(language.book_language("en", chapters(body)), ("en", "metadata"))
+
     def test_generic_chinese_can_be_refined_even_without_modern_phrases(self):
         self.assertEqual(language.book_language("zh", chapters(HANT)), ("zh-Hant", "text"))
         book = chapters("這是一個安靜的小村莊，我們在這裡生活了很多年。" * 12)

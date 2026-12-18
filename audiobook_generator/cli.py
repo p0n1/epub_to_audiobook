@@ -68,12 +68,11 @@ def _safe_default_output(folder, output_text):
         return True
     if not folder.is_dir():
         return False
-    # Neither a lock nor the audio manifest establishes ownership of existing text.
-    if output_text and any(item.suffix.lower() == ".txt" for item in folder.iterdir()):
-        return False
-    # The conversion core validates the existing manifest against the input book.
+    # With a manifest, the core checks only the planned targets, again under lock.
     if (folder / ".eta_manifest.json").is_file():
         return True
+    if output_text and any(item.suffix.lower() == ".txt" for item in folder.iterdir()):
+        return False
     # Text-only preview creates a lock and text exports, but no manifest.
     lock = folder / ".eta.lock"
     if not lock.is_file():
@@ -369,6 +368,7 @@ def handle_args():
                 parser.error(f"Cannot safely use the default directory {str(folder)!r}. "
                              f"Specify an explicit output folder, e.g. {parser.prog} book.epub my_audio")
             args.output_folder = str(folder)
+            args.implicit_output = True
     args.log = args.log.upper()
     args.auto_language = args.language is None and args.voice_name is None
     if args.language is None:

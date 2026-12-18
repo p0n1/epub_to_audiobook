@@ -420,7 +420,7 @@ class ConversionService:
         hashes = input_hashes(config)
         with self._read_book(config) as (metadata, provider, chapters):
             indices = _select_indices(config, chapter_indices, len(chapters))
-            title, author, _, _ = metadata
+            title, author, cover, _ = metadata
             planned, m4b_filename = _plan_outputs(
                 config, provider, chapters, title, author,
             )
@@ -430,7 +430,9 @@ class ConversionService:
             prepare = getattr(provider, "prepare_worker_config", None)
             if prepare is not None:
                 prepare(worker_template)
+            cover_name = f"cover.{_ext_for_mime(cover.mime)}" if cover is not None and not config.preview else None
             job = JobManifest(worker_template, hashes, chapters, planned, indices,
+                              m4b_filename=m4b_filename, cover_name=cover_name, cover=cover,
                               run_id=run_id, cancel_event=cancel_event)
             inspection = self._inspect(*metadata, provider, chapters,
                                        indices, job.skips, config=config)
@@ -554,7 +556,7 @@ class ConversionService:
                         chapter_provider = get_worker_provider()
                 event_type, output_file = _process_chapter(
                     config, chapter_provider, tags, text, cancel_event, paths=planned[idx], skip=skip,
-                    on_text=published_text if run_id else None,
+                    on_text=published_text if run_id or (config.implicit_output and not config.preview) else None,
                 )
             except Exception as exc:
                 if cancel_event.is_set():
@@ -619,12 +621,11 @@ class ConversionService:
         failure_code = "publication_failed"
         try:
             with WaitMonitor(cancel_event) as monitor, monitor.track(None, "publishing"), publication:
-                if not config.preview and inspection.cover is not None:
-                    ext = _ext_for_mime(inspection.cover.mime)
-                    result.cover_path = os.path.join(result.output_folder, f"cover.{ext}")
+                if job.cover_name:
+                    result.cover_path = os.path.join(result.output_folder, job.cover_name)
                     with stage_atomic_output(result.cover_path) as staged:
                         staged.write_bytes(inspection.cover.data)
-                    if run_id:
+                    if run_id or config.implicit_output:
                         job.record_file(result.cover_path, "cover")
 
                 emit("started")

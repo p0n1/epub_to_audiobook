@@ -99,7 +99,10 @@ def detect_book_language(metadata, chapters) -> LanguageHint:
     if han < 80 or han < letters * 0.15:
         return original
 
-    chinese = _modern_chinese(text) if not kana and not hangul else None
+    # Allow brief quotations when checking an English tag against Chinese prose.
+    foreign = kana + hangul
+    incidental = tag and tag.startswith("en") and foreign <= 5 and foreign <= han * 0.01
+    chinese = _modern_chinese(text) if not foreign or incidental else None
     if not (chinese or (tag and tag.startswith("zh"))):
         return original
 

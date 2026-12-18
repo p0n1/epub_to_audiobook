@@ -112,6 +112,12 @@ def conflict(reason):
     return ValueError(f"Manifest conflict ({reason}). Use a new output directory.")
 
 
+class UnsafeDefaultOutput(ValueError):
+    def __init__(self):
+        super().__init__("Cannot safely overwrite an existing file in the default directory. "
+                         "Specify an explicit output folder.")
+
+
 @contextmanager
 def directory_lock(folder):
     lock = Path(folder) / ".eta.lock"
@@ -163,13 +169,28 @@ class JobManifest:
     def __init__(
         self, config: GeneralConfig, hashes: tuple[str, str | None], chapters: list[ParsedChapter],
         paths: dict[int, ChapterPaths], indices: list[int], *, standalone: bool = False, run_id: str | None = None,
-        cancel_event=None,
+        cancel_event=None, m4b_filename=None, cover_name=None, cover=None,
     ):
         self.cancel_event = cancel_event
         self.config = config
         self.hashes = hashes
         self.path = Path(config.output_folder) / ".eta_manifest.json"
         self.indices = indices
+        self.cover_name = cover_name
+        self.targets = {}
+        if config.implicit_output:
+            if config.output_text:
+                selected = set(indices)
+                for ch in chapters:
+                    if ch.idx in selected:
+                        content = ch.text.replace("\n", os.linesep).encode()
+                        self.targets[Path(paths[ch.idx].text).name] = digest(content)
+            if not config.preview:
+                self.targets.update((Path(paths[i].audio).name, None) for i in indices)
+                if m4b_filename:
+                    self.targets[m4b_filename] = None
+                if cover_name:
+                    self.targets[cover_name] = digest(cover.data)
         self.track_publication = run_id is not None
         self.standalone = standalone
         self.expected = {
@@ -191,6 +212,38 @@ class JobManifest:
             logger.warning("Legacy output without a manifest. Skipping existing audio as unverified. "
                            "Regenerate without --skip_existing for whole-book readiness.")
 
+    def _check_targets(self, previous):
+        # Ownership survives changes to synthesis settings. Reuse still requires
+        # an exact match in _plan, including the audio digest.
+        previous = previous or {}
+        owned = previous.get("output_hashes", {})
+        if not isinstance(owned, dict) or self.path.parent.is_symlink():
+            raise UnsafeDefaultOutput()
+        owned = owned.copy()
+        audio = {r["filename"]: r["audio_sha256"] for r in previous.get("chapters", {}).values()
+                 if r.get("verified") is True and r.get("status") in ("completed", "skipped")
+                 and r.get("audio_sha256")}
+        owned.update(audio)
+        package = previous.get("m4b_filename")
+        if isinstance(package, str) and previous.get("m4b_sha256"):
+            owned[package] = previous["m4b_sha256"]
+        for name, content_hash in self.targets.items():
+            path = self.path.parent / name
+            try:
+                mode = path.lstat().st_mode
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(mode):
+                raise UnsafeDefaultOutput()
+            if name in audio:  # Recorded audio can be damaged and need regeneration.
+                continue
+            if name == package and name.endswith(".m4b") and name not in owned:
+                continue  # Older CLI manifests recorded only the package name.
+            prior_hash = owned.get(name)
+            if not (content_hash or prior_hash) or file_digest(path) not in (content_hash, prior_hash):
+                raise UnsafeDefaultOutput()
+        self.data["output_hashes"] = owned
+
     def _plan(self, previous):
         records = {}
         if previous is not None:
@@ -205,6 +258,8 @@ class JobManifest:
                     raise conflict("synthesis changed: " + ", ".join(changed))
             elif self.hashes[0] != UNVERIFIED:
                 records = previous["chapters"]
+        if self.targets:
+            self._check_targets(previous)
         self.data["chapters"] = records.copy()
         skips = {}
         for idx in self.indices:
@@ -279,6 +334,8 @@ class JobManifest:
 
     @contextmanager
     def publication(self, result: "ConversionResult"):
+        if self.targets and self.path.parent.is_symlink():
+            raise UnsafeDefaultOutput()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with directory_lock(self.path.parent):
             previous = _load(self.path)
@@ -298,6 +355,11 @@ class JobManifest:
                 raise
 
     def record_file(self, path, kind, idx=None):
+        if self.config.implicit_output:
+            name = Path(path).name
+            self.data["output_hashes"][name] = self.targets[name]
+            self._write()
+            return
         self.data.setdefault("published_files", []).append(
             dict(filename=Path(path).name, kind=kind, idx=idx, sha256=file_digest(path))
         )
@@ -344,7 +406,10 @@ class JobManifest:
                                  packaging_fingerprint=fingerprint(packaging))
                 if self.track_publication:
                     self.data["m4b_sha256"] = file_digest(package)
-                ready = len(self.indices) == len(self.expected) and bool(audio_info(package))
+                info = audio_info(package)
+                if self.config.implicit_output and info:
+                    self.data["output_hashes"][package.name] = info["audio_sha256"]
+                ready = len(self.indices) == len(self.expected) and bool(info)
         if ready:
             ready = all(self._chapter_ready(key, expected) for key, expected in self.expected.items())
         self.data.update(status=result.status, book_ready=ready, completed_at=datetime.now(UTC).isoformat())

@@ -508,6 +508,7 @@ class ManifestTests(unittest.TestCase):
 
     @patch("audiobook_generator.core.conversion_service.package_m4b")
     def test_subset_identity_and_bitrate_only_repackaging(self, package):
+        self.config.implicit_output = True
         def package_audio(files, path, **kwargs):
             Path(path).write_text(kwargs["bitrate"])
             return path
@@ -553,6 +554,47 @@ class ManifestTests(unittest.TestCase):
         self.convert()
         self.assertFalse(self.path.exists())
         self.assertTrue((self.folder / "0001_A.txt").is_file())
+
+    def test_implicit_targets_rechecked_after_confirmation(self):
+        self.convert()
+        self.config.implicit_output = True
+        self.config.filename_template = "Notes{idx}"
+        self.speak.reset_mock()
+        original = self.path.read_bytes()
+        target = self.folder / "Notes1.mp3"
+
+        def confirm(inspection):
+            target.write_bytes(b"personal")
+            return True
+
+        with self.assertRaisesRegex(ValueError, "explicit"):
+            self.convert(confirm_callback=confirm)
+        self.assertEqual(target.read_bytes(), b"personal")
+        self.assertEqual(self.path.read_bytes(), original)
+        self.speak.assert_not_called()
+
+    def test_implicit_auxiliary_targets_and_recovery(self):
+        self.convert()  # Legacy CLI manifest without output hashes.
+        self.config.implicit_output = True
+        self.config.voice_name = "different"
+        (self.folder / "Notes.txt").write_text("personal")
+        self.assertTrue(self.convert().book_ready)
+        self.config.skip_existing = True
+        (self.folder / "0001_A.mp3").write_bytes(b"damaged")
+        self.assertEqual(self.convert().completed_chapters, [1])
+        self.speak.reset_mock()
+        for name in ("0001_A.txt", "cover.png", "Test_Book.m4b"):
+            with self.subTest(name=name):
+                self.config.output_m4b = name.endswith(".m4b")
+                target = self.folder / name
+                original = target.read_bytes() if target.exists() else b""
+                target.write_bytes(b"personal")
+                before = self.snapshot()
+                with self.assertRaisesRegex(ValueError, "explicit"):
+                    self.convert()
+                self.assertEqual(before, self.snapshot())
+                target.write_bytes(original)
+        self.speak.assert_not_called()
 
     def test_plan_rechecked_after_confirmation(self):
         self.convert()

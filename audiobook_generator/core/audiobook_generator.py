@@ -34,7 +34,11 @@ from audiobook_generator.core.diagnostics import (
     diagnostic_advice,
     safe_diagnostic,
 )
-from audiobook_generator.core.job_manifest import JobManifest, input_hashes
+from audiobook_generator.core.job_manifest import (
+    JobManifest,
+    UnsafeDefaultOutput,
+    input_hashes,
+)
 from audiobook_generator.tts_providers.base_tts_provider import get_tts_provider
 from audiobook_generator.utils.logging_utils import redact_credentials, redact_message
 
@@ -303,7 +307,7 @@ class AudiobookGenerator:
         except KeyboardInterrupt:
             cancel_event.set()
             code = EXIT_INTERRUPTED
-        except audio_tools.AudioToolsUnavailable as exc:
+        except (audio_tools.AudioToolsUnavailable, UnsafeDefaultOutput) as exc:
             logger.error("%s", exc)
             code = EXIT_FAILURE
         except Exception as exc:

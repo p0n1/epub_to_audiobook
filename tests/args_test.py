@@ -407,6 +407,50 @@ raise SystemExit(main())
             with patch("sys.argv", ["program", str(book), str(output), "--output_text"]):
                 self.assertEqual(handle_args().output_folder, str(output))
 
+    def test_implicit_manifest_does_not_own_new_targets(self):
+        from audiobook_generator.tts_providers.edge_tts_provider import EdgeTTSProvider
+        from tests.quality.books import write_book
+        from tests.test_utils import wav_tone
+
+        def synthesize(text, path, tags):
+            Path(path).write_bytes(wav_tone(80, 440).getvalue())
+
+        def run(*flags, code=0):
+            with (
+                patch("sys.argv", ["program", str(book), "--json", *flags]),
+                patch("sys.stdout", new_callable=io.StringIO) as out,
+                patch("sys.stderr", new_callable=io.StringIO) as err,
+            ):
+                self.assertEqual(main(), code, err.getvalue())
+                data = json.loads(out.getvalue())
+                if "--preview" in flags:
+                    self.assertEqual(data["skipped_chapters"], [])
+                else:
+                    self.assertEqual(data["ok"], code == 0)
+                if code:
+                    self.assertIn("explicit", err.getvalue())
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            EdgeTTSProvider, "text_to_speech", side_effect=synthesize
+        ) as speak:
+            book = Path(folder, "Book.epub")
+            write_book(book, "ja")
+            output = Path(folder, "Book_audiobook")
+            run()
+            manifest = output / ".eta_manifest.json"
+            original = manifest.read_bytes()
+            notes = output / "Notes.mp3"
+            notes.write_bytes(b"personal")
+            flags = ["--filename_template", "Notes"]
+            run(*flags, "--preview", "--skip_existing")
+            for extra in ([], ["--skip_existing"]):
+                run(*flags, *extra, code=1)
+                self.assertEqual(notes.read_bytes(), b"personal")
+                self.assertEqual(manifest.read_bytes(), original)
+            self.assertEqual(speak.call_count, 1)
+            run(str(output), *flags)
+            self.assertNotEqual(notes.read_bytes(), b"personal")
+
     def test_default_output_preview_export_and_resume(self):
         from audiobook_generator.tts_providers.edge_tts_provider import EdgeTTSProvider
         from tests.quality.books import write_book

@@ -46,12 +46,15 @@ before asking you to confirm the cost. M4B packaging needs both tools.
 
 Without a second path, `books/story.epub` writes to
 `books/story_audiobook/`. Use a separate folder for each book or voice.
-If the default path is a symlink or contains unrelated files, choose
-a different folder explicitly. Do the same for books on read-only storage. Use
-`--skip_existing` to reuse matching chapters on a later run.
-To export chapter text again when the default folder already contains
-`.txt` files, pass a new directory or explicitly name the existing one
-if you intend to replace matching text files.
+If the default path is a symlink or the converter cannot confirm that
+it can safely replace an existing file, choose a new folder explicitly.
+Use a separate folder for your own audio and notes. The converter can
+regenerate previously verified chapter files, including ones you edited
+by hand. Use `--skip_existing` to reuse matching chapters on a later run.
+
+A text-only preview leaves no audio manifest. To repeat the export,
+choose a new folder or name the existing folder explicitly if you intend
+to replace its text files.
 
 The default is one MP3 per chapter. Add `--output_m4b` to create a single `.m4b` audiobook with chapter markers and book metadata. JPEG and PNG covers are embedded unchanged. For WebP and GIF covers, the first frame is converted to JPEG. Use `--m4b_bitrate 96k` to change the default AAC bitrate of 64 kbps (range 32k to 320k). Packaging requires `ffmpeg` and `ffprobe` on your `PATH` and temporary disk space for the decoded audio.
 
