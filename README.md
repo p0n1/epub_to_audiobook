@@ -203,8 +203,12 @@ or [report a bug on GitHub](https://github.com/p0n1/epub_to_audiobook/issues).
 If a conversion fails, include your version, operating system, voice provider
 and error code. Leave out API keys, book text, private paths and full logs.
 
+## Acknowledgments
+
 Thanks to [epub_to_audiobook_Chinese](https://github.com/Tspm1eca/epub_to_audiobook_Chinese)
 for inspiring the footnote, URL removal and Chinese conversion features.
+
+## License
 
 Released under the [MIT License](https://github.com/p0n1/epub_to_audiobook/blob/main/LICENSE).
 
