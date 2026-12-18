@@ -9,15 +9,15 @@ able to download Actions artifacts.
 
 GitHub **Immutable Releases** is enabled. Published release tags and assets
 cannot be changed. [CODEOWNERS](../.github/CODEOWNERS) assigns review of
-release, build and dependency files to `@p0n1`. We recommend enabling
-**Require review from Code Owners** in branch protection for `main`.
+release, build and dependency files to `@p0n1`. Branch protection on `main`
+requires a Code Owner review for those files.
 
 Only `p0n1` (GitHub user ID `36690236`) may start or rerun these workflows in
 `p0n1/epub_to_audiobook`. Publish also checks the original actor and any
 reported rerun actor and repository on the preparation run.
 
 1. Protect the default branch `main` and require review for workflow changes.
-   The `release-tags` ruleset protects `v*` tags. It restricts creation, updates
+   The `release-tags` ruleset protects all tags. It restricts creation, updates
    and deletion and blocks non-fast-forward changes. Only repository admins
    can bypass it.
 2. Both GitHub environments, `release` and `pypi`, allow only the `main` branch,
