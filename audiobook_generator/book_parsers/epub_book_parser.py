@@ -4,6 +4,7 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from itertools import chain, dropwhile, groupby, pairwise
+from unicodedata import category, normalize
 from urllib.parse import quote, unquote, urlsplit
 
 import ebooklib
@@ -158,6 +159,73 @@ def _get_zh_converter(mode: str):
 
 
 _INVISIBLE = str.maketrans("", "", "\u00ad\u2060\ufeff")
+
+
+_DROP_CAP_CLASSES = {"drop-cap", "dropcap", "letra"}
+_DROP_CAP_QUOTES = {"'", '"', '“', '‘', '«', '‹', '„', '‚', '「', '『'}
+
+
+def _restore_image_drop_caps(body):
+    def significant(node):
+        return isinstance(node, Tag) or (
+            type(node) in (NavigableString, CData) and node.translate(_INVISIBLE).strip()
+        )
+
+    for image in body.find_all("img", alt=True):
+        initial = image.parent if image.parent.name == "span" else image
+        paragraph = initial.parent
+        if paragraph.name != "p" or paragraph.find_parent(("figure", "figcaption")):
+            continue
+        classes = (image.get("class", "") + " " + initial.get("class", "")).casefold().split()
+        if not _DROP_CAP_CLASSES.intersection(classes) or image.get("role") in ("none", "presentation"):
+            continue
+        if {"caption", "figcaption"}.intersection(paragraph.get("class", "").split()):
+            continue
+        if any(significant(node) for node in initial.previous_siblings):
+            continue
+        inside = [node for node in initial.children if node is not image and significant(node)]
+        opening = ""
+        if inside:
+            if len(inside) != 1 or type(inside[0]) not in (NavigableString, CData):
+                continue
+            if not any(node is inside[0] for node in image.previous_siblings):
+                continue
+            opening = inside[0].translate(_INVISIBLE).strip(" \t\n\r")
+            if opening[:1] not in _DROP_CAP_QUOTES or opening[1:] not in ("", "\xa0", "\u202f"):
+                continue
+        # Only restore the plain markup used by Gutenberg. The text parser
+        # cannot tell whether author styling or dimensions collapse the image.
+        if image.has_attr("width") or image.has_attr("height") or any(
+            tag.get("style", "").strip() for tag in chain((image,), image.parents)
+        ):
+            continue
+
+        letter = image["alt"].strip()
+        if letter[:1] in _DROP_CAP_QUOTES:
+            if opening and opening[0] != letter[0]:
+                continue
+            opening, letter = opening or letter[0], letter[1:]
+        if not letter[:1].isalpha() or any(category(c)[0] != "M" for c in letter[1:]):
+            continue
+        tail = next(filter(significant, initial.next_siblings), "")
+        first_text = tail
+        if isinstance(tail, Tag):
+            if tail.name not in ("a", "b", "em", "i", "small", "span", "strong") or tail.find(
+                _BLOCK_TAGS | {"br", "img", "svg"}
+            ) or tail.get("style", "").strip():
+                continue
+            first_text = next(filter(significant, tail.strings), "")
+            tail = tail.get_text()
+        # A separate text node, including one wrapped in several inline tags,
+        # may already supply the same initial. Longer runs like "mm" are prose.
+        existing = normalize("NFC", first_text.translate(_INVISIBLE).strip())
+        if existing in (normalize("NFC", letter), normalize("NFC", opening + letter)):
+            continue
+        if tail.translate(_INVISIBLE).lstrip()[:1].isalpha():
+            # Move any literal quote with the letter, not the wrapper's padding.
+            if inside:
+                inside[0].extract()
+            initial.insert_after(opening + letter)
 
 
 def _label(text):
@@ -661,6 +729,7 @@ class EpubBookParser(BaseBookParser):
                     continue
                 tag.decompose()
             body = soup.body or soup
+            _restore_image_drop_caps(body)
             yield _SpineDocument(posixpath.normpath(item.get_name()), item, soup, body, title, excluded, captions)
 
     def _remove_reference_markers(self, text: str) -> str:
