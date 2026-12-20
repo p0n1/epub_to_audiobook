@@ -74,6 +74,8 @@ Use `--preview` to see chapter titles, character counts and the selected provide
 cost estimate. All five providers work without API keys, a Piper executable or
 a Docker daemon. A plain preview writes no files. Add `--output_text` to
 save the chapter texts in the output folder, even when you omit the folder.
+Exports separate paragraphs with a blank line. Character counts and cost
+estimates use this text, excluding any pause markers added for speech synthesis.
 
 ```bash
 epub-to-audiobook examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub --preview

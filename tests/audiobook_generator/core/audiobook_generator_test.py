@@ -369,7 +369,7 @@ class TestAudiobookGenerator(unittest.TestCase):
             self.assertEqual(self.generator.run(), 0)
             text = speak.call_args.args[0]
             self.assertIn("注解：", text)
-            self.assertEqual(len(text), data["billable_chars"])
+            self.assertEqual(len("\n\n".join(text.paragraphs)), data["billable_chars"])
             self.config.skip_existing = True
             self.config.auto_language = False
             with self.assertLogs(generator.__name__, "ERROR") as logs:
