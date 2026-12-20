@@ -414,6 +414,15 @@ def _main(config, log_file, cancel_event):
                             output_format_choices=spec.output_format_choices,
                         ))
                     data = dict(providers=providers)
+                elif config.tts == "piper":
+                    # CLI users need complete model IDs for --model_name.
+                    from .tts_providers.piper_tts_provider import (
+                        get_piper_supported_models,
+                    )
+
+                    models = get_piper_supported_models(config.language or "en-US")
+                    voices = [{"id": model, "name": model} for model in models]
+                    data = dict(tts=config.tts, voices=voices)
                 else:
                     discover = get_provider_spec(config.tts).list_voices
                     if discover is None:
@@ -439,6 +448,8 @@ def _main(config, log_file, cancel_event):
                     name = voice.get("name")
                     identifier = voice["id"]
                     print(f"{identifier}  {name}" if name and name != identifier else identifier)
+                if config.tts == "piper" and data["voices"]:
+                    print(f"Example: --model_name {data['voices'][0]['id']}", file=sys.stderr)
             return EXIT_OK
         except Exception:
             if config.json and config.list_voices:

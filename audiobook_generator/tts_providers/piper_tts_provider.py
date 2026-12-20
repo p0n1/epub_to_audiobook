@@ -387,6 +387,14 @@ def get_piper_supported_qualities(language: str, voice_name: str):
         raise ValueError(f"Voice '{voice_name}' is not supported for language '{language}'.")
     return list(voice_data[language][voice_name].keys())
 
+def get_piper_supported_models(language: str):
+    language = language.replace("-", "_")
+    return [
+        f"{language}-{voice}-{quality}"
+        for voice in get_piper_supported_voices(language)
+        for quality in get_piper_supported_qualities(language, voice)
+    ]
+
 def get_piper_supported_speakers(language: str, voice_name: str, quality: str):
     if language not in voice_data:
         raise ValueError(f"Language '{language}' is not supported.")

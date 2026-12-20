@@ -303,6 +303,58 @@ class TestHandleArgs(unittest.TestCase):
                 "schema_version": 1, "ok": False, "tts": "gemini", "error": "voice_discovery_failed",
             })
 
+    def test_piper_model_discovery_round_trip(self):
+        from audiobook_generator.tts_providers import piper_tts_provider as piper
+        from audiobook_generator.tts_providers.registry import get_provider_spec
+
+        args = ["program", "--tts", "piper", "--language", "en-US"]
+        with (
+            patch("sys.argv", [*args, "--list_voices", "--json"]),
+            patch("sys.stdout", io.StringIO()) as out,
+            patch("sys.stderr", io.StringIO()) as err,
+        ):
+            self.assertEqual(main(), 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], 1)
+        self.assertNotIn("--model_name", err.getvalue())
+        voices = piper.get_piper_supported_voices("en_US")
+        self.assertIn("lessac", voices)
+        models = [
+            f"en_US-{voice}-{quality}"
+            for voice in voices
+            for quality in piper.get_piper_supported_qualities("en_US", voice)
+        ]
+        self.assertEqual(data["voices"], [{"id": model, "name": model} for model in models])
+        model = data["voices"][0]["id"]
+        with patch("sys.argv", [*args, "book.epub", "out", "--model_name", model]):
+            config = handle_args()
+        self.assertEqual(config.model_name, model)
+        self.assertEqual(get_provider_spec("piper").list_voices(config), [
+            {"id": voice, "name": voice} for voice in voices
+        ])
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict(os.environ, {"PIPER_MODEL_DIR": folder}),
+            patch.object(piper.requests, "get") as download,
+        ):
+            path = Path(folder, f"{model}.onnx")
+            path.touch()
+            path.with_suffix(".onnx.json").touch()
+            self.assertEqual(piper.PiperTTSProvider(config).download_voice_model(), path)
+            download.assert_not_called()
+
+    def test_piper_discovery_model_hint(self):
+        with (
+            patch("sys.argv", ["program", "--tts", "piper", "--list_voices"]),
+            patch("sys.stdout", io.StringIO()) as out,
+            patch("sys.stderr", io.StringIO()) as err,
+        ):
+            self.assertEqual(main(), 0)
+        models = out.getvalue().splitlines()
+        self.assertIn("en_US-lessac-medium", models)
+        self.assertIn(f"--model_name {models[0]}", err.getvalue())
+        self.assertNotIn("--model_name", out.getvalue())
+
     def test_piper_child_stdout_isolated(self):
         from tests.audiobook_generator.server.helpers import synthetic
 
