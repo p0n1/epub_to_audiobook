@@ -71,6 +71,21 @@ class ManifestTests(unittest.TestCase):
                 self.speak.assert_not_called()
                 self.assertFalse(self.path.exists())
 
+    @patch("subprocess.run")
+    def test_packaging_rejects_incompatible_ffprobe_before_confirmation(self, run):
+        def probe(command, **kwargs):
+            unsupported = command[0] == "ffprobe" and any("packet_side_data" in arg for arg in command)
+            return subprocess.CompletedProcess(command, int(unsupported))
+
+        run.side_effect = probe
+        self.config.output_m4b = True
+        confirm = Mock()
+        with self.assertRaisesRegex(RuntimeError, "ffprobe.*packet_side_data"):
+            self.convert(confirm_callback=confirm)
+        confirm.assert_not_called()
+        self.speak.assert_not_called()
+        self.assertFalse(self.path.exists())
+
     @patch.dict("os.environ", PATH="")
     def test_preview_and_conversion_with_unverified_legacy_audio(self):
         self.folder.mkdir()

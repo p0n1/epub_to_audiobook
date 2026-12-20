@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 
 from audiobook_generator.core.audio_io import (
+    AUDIO_PROBE_ENTRIES,
     HEADERLESS_FORMATS,
     RAW_FORMATS,
     check_cancelled,
@@ -11,6 +12,7 @@ from audiobook_generator.core.audio_io import (
 
 TOOLS = ("ffmpeg", "ffprobe")
 INSTALL_HINT = "Install FFmpeg (including ffprobe) and add its bin directory to PATH."
+FFPROBE_HINT = "If ffprobe is already installed, use an FFmpeg build with packet_side_data support."
 
 
 class AudioToolsUnavailable(RuntimeError):
@@ -18,9 +20,10 @@ class AudioToolsUnavailable(RuntimeError):
 
 
 def available(tool: str) -> bool:
+    args = ["-show_entries", AUDIO_PROBE_ENTRIES] if tool == "ffprobe" else []
     try:
         result = subprocess.run(
-            [tool, "-version"], timeout=5, stdin=subprocess.DEVNULL,
+            [tool, *args, "-version"], timeout=5, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
@@ -49,7 +52,7 @@ def require_tools(job, chapters):
     if not package and (config.tts not in ("azure", "openai") or extension in RAW_FORMATS):
         return
     if not checked_available("ffprobe", job.cancel_event) and (package or _needs_merge(job, chapters)):
-        raise AudioToolsUnavailable(f"ffprobe unavailable. {INSTALL_HINT}")
+        raise AudioToolsUnavailable(f"ffprobe unavailable or incompatible. {INSTALL_HINT} {FFPROBE_HINT}")
 
 
 def _needs_merge(job, chapters):

@@ -57,6 +57,8 @@ def _doctor(as_json: bool) -> int:
             print(f"{name}: {'OK' if ready else 'unavailable'}")
         if not all(tools.values()):
             print(audio_tools.INSTALL_HINT)
+        if not tools["ffprobe"]:
+            print(audio_tools.FFPROBE_HINT)
     return EXIT_OK if ok else EXIT_FAILURE
 
 

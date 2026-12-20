@@ -21,6 +21,10 @@ logger = logging.getLogger(__name__)
 
 FFMPEG = ["ffmpeg", "-nostdin", "-y", "-xerror", "-v", "error"]
 FFMPEG_TIMEOUT = 3600
+AUDIO_PROBE_ENTRIES = (
+    "format=duration,format_name:stream=codec_name,sample_rate,channels,channel_layout,duration_ts,time_base,"
+    "bits_per_raw_sample,bits_per_sample,extradata_hash:packet_side_data=side_data_type"
+)
 RAW_FORMATS = {"pcm", "alaw", "mulaw", "g722", "amr", "silk"}
 # AMR is concatenated directly but still decoded for validation.
 HEADERLESS_FORMATS = RAW_FORMATS - {"amr"}
@@ -168,8 +172,7 @@ def probe_audio_stream(file_path: str, cancel_event: Event | None = None, timeou
     """Read stream compatibility fields and container duration (which may include padding)."""
     command = [
         "ffprobe", "-v", "error", "-select_streams", "a:0", "-read_intervals", "%+#1",
-        "-show_entries", "format=duration,format_name:stream=codec_name,sample_rate,channels,channel_layout,duration_ts,time_base,"
-        "bits_per_raw_sample,bits_per_sample,extradata_hash:packet_side_data=side_data_type",
+        "-show_entries", AUDIO_PROBE_ENTRIES,
         "-show_data_hash", "sha256", "-of", "json", "-i", str(Path(file_path).absolute()),
     ]
     with TemporaryFile() as output:

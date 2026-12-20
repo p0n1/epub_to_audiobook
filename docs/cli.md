@@ -33,7 +33,8 @@ epub-to-audiobook --doctor --json
 
 You can also [check both tools manually](installation.md#install-ffmpeg).
 The check runs locally. Exit code `0` means Python meets the minimum
-version and both tools answered `-version`. Code `1` means a check failed.
+version, both tools start, and ffprobe accepts the stream and packet fields
+used for container merging and M4B packaging. Code `1` means a check failed.
 With `--json`, both outcomes write one object to stdout. Check `ok`,
 `python` (`version`, `minimum`, `ok`), `ffmpeg` and `ffprobe`. Code `2` means
 invalid arguments. The check does not test provider access or individual codecs.

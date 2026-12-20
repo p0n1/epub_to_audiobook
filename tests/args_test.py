@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from openai import OpenAIError
 
+from audiobook_generator.core.audio_io import AUDIO_PROBE_ENTRIES
 from audiobook_generator.tts_providers.base_tts_provider import get_tts_provider
 from main import handle_args, main
 
@@ -160,8 +161,25 @@ class TestHandleArgs(unittest.TestCase):
                 "python": {"version": ".".join(map(str, sys.version_info[:3])), "minimum": "3.11.5", "ok": True},
             })
         generator.assert_not_called()
-        self.assertEqual([c.args[0] for c in run.call_args_list], [["ffmpeg", "-version"], ["ffprobe", "-version"]])
+        self.assertEqual([c.args[0] for c in run.call_args_list], [
+            ["ffmpeg", "-version"],
+            ["ffprobe", "-show_entries", AUDIO_PROBE_ENTRIES, "-version"],
+        ])
         self.assertTrue(all(c.kwargs["timeout"] == 5 for c in run.call_args_list))
+
+    @patch("sys.argv", ["program", "--doctor", "--json"])
+    @patch("subprocess.run")
+    def test_doctor_rejects_ffprobe_without_packet_side_data(self, run):
+        def probe(command, **kwargs):
+            unsupported = command[0] == "ffprobe" and any("packet_side_data" in arg for arg in command)
+            return subprocess.CompletedProcess(command, int(unsupported))
+
+        run.side_effect = probe
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(main(), 1)
+        data = json.loads(out.getvalue())
+        self.assertTrue(data["ffmpeg"])
+        self.assertFalse(data["ok"] or data["ffprobe"])
 
     @patch("audiobook_generator.cli.get_supported_tts_providers", side_effect=AssertionError)
     @patch("sys.version_info", (3, 11, 4))

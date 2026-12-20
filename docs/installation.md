@@ -81,6 +81,11 @@ ffmpeg -version
 ffprobe -version
 ```
 
+Run `epub-to-audiobook --doctor` to check ffprobe's audio probing support,
+not just its presence. If the installed build lacks `packet_side_data`
+support (for example, Ubuntu 22.04's FFmpeg 4.4 build), put a newer FFmpeg
+build on `PATH`.
+
 Restart the WebUI from that terminal. If you run it as a service, update
 the service's `PATH` and restart the service.
 
