@@ -46,7 +46,6 @@ class CommWithPauses:
         break_string: str,
         break_duration: int = 1250,
         output_format_ext: str = "mp3",
-        batch_short_paragraphs: bool = False,
         language: str = "en-US",
         **kwargs,
     ) -> None:
@@ -55,7 +54,6 @@ class CommWithPauses:
         self.break_string = break_string
         self.break_duration = int(break_duration)
         self.output_format_ext = output_format_ext
-        self.batch_short_paragraphs = batch_short_paragraphs
         cjk = language.lower().startswith(("zh", "ja", "ko"))
         self.short_limit, self.batch_budget = (50, 240) if cjk else (120, 600)
         self.batch_pause = min(self.break_duration, 500)
@@ -126,7 +124,7 @@ class CommWithPauses:
         utterances = []
         for batchable, group in groupby(zip(mask, self.parsed, strict=True), key=lambda item: item[0]):
             parts = [part for _, part in group]
-            if not self.batch_short_paragraphs or not batchable:
+            if not batchable:
                 utterances.extend((part, self.break_duration) for part in parts)
                 continue
 
@@ -239,7 +237,7 @@ class EdgeTTSProvider(BaseTTSProvider):
         for chunk, pause_before in chunks:
             comm = CommWithPauses(
                 chunk, self.config.voice_name, marker, self.config.break_duration,
-                batch_short_paragraphs=True, language=self.config.language,
+                language=self.config.language,
                 rate=self.config.voice_rate, volume=self.config.voice_volume,
                 pitch=self.config.voice_pitch, proxy=self.config.proxy,
             )

@@ -201,9 +201,19 @@ class TestEdgeTtsProvider(unittest.TestCase):
         export.assert_not_called()
 
     def test_duplicate_text_before_last_segment_still_gets_a_pause(self):
-        comm = CommWithPauses("same @BRK# other @BRK# same", "en-US-GuyNeural", "@BRK#")
+        repeated = (
+            "The last ferry had already left the pier when we reached the harbor, "
+            "and the lights of the village were fading into the mist across the bay."
+        )
+        middle = (
+            "We carried our bags back up the hill and found a small inn where the "
+            "owner promised to wake us in time for the first crossing in the morning."
+        )
+        text = "@BRK#".join([repeated, middle, repeated])
+        comm = CommWithPauses(text, "en-US-GuyNeural", "@BRK#", 1250)
+
         async def generate(text, path, cancel_event):
-            path.write_bytes(b"aa" if text == "same" else b"bb")
+            path.write_bytes({repeated: b"aa", middle: b"bb"}[text])
 
         with patch.object(comm, "generate_audio", generate), tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "speech.pcm"
@@ -428,26 +438,32 @@ class TestEdgeBatching(unittest.TestCase):
         async def generate(text, path, cancel_event):
             path.write_bytes(tone * len(text.split("\n\n")))
 
-        def measure(batch):
-            comm = CommWithPauses("@BRK#".join(self.lines), "en-US-GuyNeural", "@BRK#",
-                                  batch_short_paragraphs=batch)
-            with tempfile.TemporaryDirectory() as tmp, patch.object(comm, "generate_audio", side_effect=generate) as synth:
-                pcm = Path(tmp) / "speech.pcm"
-                mp3 = pcm.with_suffix(".mp3")
-                asyncio.run(comm.write_pcm(pcm))
-                audio_io.export_pcm_file_to_audio(pcm, mp3, "mp3", bitrate="48k")
-                result = subprocess.run(
-                    ["ffmpeg", "-nostats", "-i", str(mp3), "-af", "silencedetect=n=-45dB:d=0.1",
-                     "-f", "s16le", "-"],
-                    check=True, capture_output=True,
-                )
-                seconds = len(result.stdout) / 48000
-                silence = sum(map(float, re.findall(rb"silence_duration: ([0-9.]+)", result.stderr)))
-                self.assertAlmostEqual(seconds - silence, 4, delta=0.1)
-                return synth.await_count, seconds, silence, silence / seconds
+        def measure(pcm):
+            mp3 = pcm.with_suffix(".mp3")
+            audio_io.export_pcm_file_to_audio(pcm, mp3, "mp3", bitrate="48k")
+            result = subprocess.run(
+                ["ffmpeg", "-nostats", "-i", str(mp3), "-af", "silencedetect=n=-45dB:d=0.1",
+                 "-f", "s16le", "-"],
+                check=True, capture_output=True,
+            )
+            seconds = len(result.stdout) / 48000
+            silence = sum(map(float, re.findall(rb"silence_duration: ([0-9.]+)", result.stderr)))
+            self.assertAlmostEqual(seconds - silence, 4, delta=0.1)
+            return seconds, silence, silence / seconds
 
-        old_streams, old_seconds, old_silence, old_ratio = measure(False)
-        streams, seconds, silence, ratio = measure(True)
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = Path(tmp) / "baseline.pcm"
+            old_streams = len(self.lines)
+            baseline.write_bytes(bytes(48 * 1250).join([tone] * old_streams))
+            old_seconds, old_silence, old_ratio = measure(baseline)
+
+            pcm = Path(tmp) / "speech.pcm"
+            comm = CommWithPauses("@BRK#".join(self.lines), "en-US-GuyNeural", "@BRK#", 1250)
+            with patch.object(comm, "generate_audio", side_effect=generate) as synth:
+                asyncio.run(comm.write_pcm(pcm))
+            streams = synth.await_count
+            seconds, silence, ratio = measure(pcm)
+
         self.assertEqual(old_streams, 20)
         self.assertAlmostEqual(old_silence, 19 * 1.25, delta=0.1)
         self.assertLessEqual(streams, old_streams / 5)
