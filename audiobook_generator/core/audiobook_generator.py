@@ -32,6 +32,7 @@ from audiobook_generator.core.conversion_service import (
 from audiobook_generator.core.diagnostics import (
     diagnostic,
     diagnostic_advice,
+    planning_diagnostic,
     safe_diagnostic,
 )
 from audiobook_generator.core.job_manifest import (
@@ -281,6 +282,7 @@ class AudiobookGenerator:
                 started += monotonic() - prompt_started
             return not declined
 
+        planning_exc = None
         try:
             logger.info("Starting %s...", "preview" if self.config.preview else "audiobook generation")
             service = ConversionService(
@@ -310,9 +312,11 @@ class AudiobookGenerator:
             cancel_event.set()
             code = EXIT_INTERRUPTED
         except (audio_tools.AudioToolsUnavailable, UnsafeDefaultOutput) as exc:
+            planning_exc = exc
             logger.error("%s", exc)
             code = EXIT_FAILURE
         except Exception as exc:
+            planning_exc = exc
             if not self.config.json and (not diagnostics or diagnostics[-1]["stage"] == "planning"):
                 logger.error("Error during audiobook generation: %s", redact_message(exc))
             code = EXIT_FAILURE
@@ -337,7 +341,7 @@ class AudiobookGenerator:
                 if code == EXIT_FAILURE and not errors:
                     errors.append("Conversion failed")
                 if code == EXIT_FAILURE and not diagnostics:
-                    diagnostics.append(dict(diagnostic("planning_failed"), chapter_idx=None))
+                    diagnostics.append(dict(planning_diagnostic(planning_exc) if planning_exc else diagnostic("planning_failed"), chapter_idx=None))
                 print(json.dumps(dict(
                     schema_version=1, ok=code == EXIT_OK, status=status, exit_code=code,
                     book_title=self.book_title, book_author=self.book_author, tts=self.config.tts,

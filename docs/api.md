@@ -176,3 +176,9 @@ Use these fields for custom progress displays. The terminal prints
   chapter 2, send `{"chapter_indices":[2]}` to both endpoints.
   For retry lookup send `{"parent_job_id":"<job_id>"}` and the retry key
   to the lookup route.
+
+### Cancel a job
+
+`POST /api/jobs/{job_id}/cancel` requests cancellation of the identified job and returns the job summary (`200`). The response follows the same job-summary schema as `GET /api/jobs/{job_id}`. Unknown jobs use the API's standard not-found response.
+
+Planning failures may include optional stable `subcode` values `invalid_epub`, `missing_opencc`, `manifest_conflict`, `unsafe_default_output`, `audio_tools_unavailable`, and `unsupported_input`. A `manifest_conflict` may include the optional allowlisted `changed_fields` array. These additive fields do not alter CLI exit codes or older responses.

@@ -30,7 +30,11 @@ from audiobook_generator.core.audio_io import (
 from audiobook_generator.core.audio_packager import package_m4b
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.cover_image import CoverImage
-from audiobook_generator.core.diagnostics import diagnostic, synthesis_diagnostic
+from audiobook_generator.core.diagnostics import (
+    diagnostic,
+    planning_diagnostic,
+    synthesis_diagnostic,
+)
 from audiobook_generator.core.job_manifest import (
     JobManifest,
     input_hashes,
@@ -454,9 +458,9 @@ class ConversionService:
                 completed_chapters=[], skipped_chapters=[], failed_chapters=[], output_files=[],
                 cancelled=True, status="cancelled",
             )
-        except Exception:
+        except Exception as exc:
             if on_event is not None:
-                on_event(ConversionEvent("failed", diagnostic=diagnostic("planning_failed")))
+                on_event(ConversionEvent("failed", diagnostic=planning_diagnostic(exc)))
             raise
         indices = job.indices
 
@@ -491,8 +495,8 @@ class ConversionService:
             audio_tools.require_tools(job, chapters)
         except InterruptedError:
             cancel_event.set()
-        except audio_tools.AudioToolsUnavailable:
-            emit("failed", diagnostic=diagnostic("planning_failed"))
+        except audio_tools.AudioToolsUnavailable as exc:
+            emit("failed", diagnostic=planning_diagnostic(exc))
             raise
         chapter_chars = {ch.idx: ch.char_count for ch in inspection.chapters if ch.idx not in job.skips}
         billable = sum(chapter_chars.values())

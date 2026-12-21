@@ -109,8 +109,14 @@ def audio_info(path: Path):
     return {"size_bytes": info.st_size, "audio_sha256": file_digest(path)}
 
 
-def conflict(reason):
-    return ValueError(f"Manifest conflict ({reason}). Use a new output directory.")
+class ManifestConflict(ValueError):
+    def __init__(self, reason, *, changed_fields=()):
+        self.changed_fields = tuple(changed_fields)
+        super().__init__(f"Manifest conflict ({reason}). Use a new output directory.")
+
+
+def conflict(reason, *, changed_fields=()):
+    return ManifestConflict(reason, changed_fields=changed_fields)
 
 
 class UnsafeDefaultOutput(ValueError):
@@ -272,7 +278,7 @@ class JobManifest:
             if previous["synthesis_fingerprint"] != self.data["synthesis_fingerprint"]:
                 if self.config.skip_existing:
                     changed = [k for k, v in self.data["synthesis"].items() if k not in options or fingerprint(options[k]) != fingerprint(v)]
-                    raise conflict("synthesis changed: " + ", ".join(changed))
+                    raise conflict("synthesis changed: " + ", ".join(changed), changed_fields=changed)
             elif self.hashes[0] != UNVERIFIED:
                 records = previous["chapters"]
         if self.targets:

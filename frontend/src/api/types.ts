@@ -202,6 +202,8 @@ export interface Diagnostic {
   stage: string;
   retryable: boolean;
   chapter_idx: number | null;
+  subcode?: string | null;
+  changed_fields?: string[] | null;
 }
 export interface LogEntry {
   progress?: { chars_per_second: number | null; eta_seconds: number | null } | null;

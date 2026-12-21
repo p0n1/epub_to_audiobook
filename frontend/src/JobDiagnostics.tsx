@@ -75,39 +75,52 @@ function known(d: Diagnostic) {
   );
 }
 
-function explain(code: string, errorCode: string | null, { t, error }: ReturnType<typeof useI18n>) {
+const planningSubcodes: Record<string, [string, string]> = {
+  invalid_epub: ["The EPUB is invalid or damaged. Check the input book.", "EPUB 文件无效或损坏，请检查输入书籍。"],
+  missing_opencc: ["OpenCC is required for Chinese conversion. Install it or disable conversion.", "中文转换需要 OpenCC，请安装或关闭中文转换。"],
+  manifest_conflict: ["The output manifest conflicts with current settings. Choose a new output folder.", "输出清单与当前设置冲突，请选择新的输出目录。"],
+  unsafe_default_output: ["The default output is unsafe. Choose an explicit output folder.", "默认输出目录不安全，请指定输出目录。"],
+  audio_tools_unavailable: ["Audio tools are unavailable. Install FFmpeg and retry.", "音频工具不可用，请安装 FFmpeg 后重试。"],
+  unsupported_input: ["The input file or format is unsupported.", "输入文件不存在或格式不受支持。"],
+};
+
+function explain(code: string, errorCode: string | null, { t, error }: ReturnType<typeof useI18n>, subcode?: string | null) {
   const [stage, en, zh] = reasons[code];
   const specific = stage === "planning" &&
     (errorCode === "audio_tools_unavailable" || errorCode === "stale_plan");
+  const knownPlanningSubcode = code === "planning_failed" &&
+    typeof subcode === "string" && Object.hasOwn(planningSubcodes, subcode);
   return {
     stage: t(...stages[stage]),
-    codes: specific ? code + " · " + errorCode : code,
-    advice: specific ? error(errorCode) : t(en, zh),
+    codes: knownPlanningSubcode ? code + " · " + subcode : specific ? code + " · " + errorCode : code,
+    advice: knownPlanningSubcode
+      ? t(...planningSubcodes[subcode!]) : specific ? error(errorCode) : t(en, zh),
   };
 }
 
 export function diagnosticLog(d: Diagnostic, errorCode: string | null, locale: ReturnType<typeof useI18n>) {
   if (!known(d)) return "";
-  const { stage, codes, advice } = explain(d.code, errorCode, locale);
+  const { stage, codes, advice } = explain(d.code, errorCode, locale, d.subcode);
   return [stage, codes, advice].join(" · ");
 }
 
 export function JobDiagnostics({ job }: { job: Detail }) {
   const locale = useI18n();
   const { t, error } = locale;
-  const groups = new Map<string, number[]>();
+  const groups = new Map<string, { indices: number[]; subcode?: string | null }>();
   for (const d of job.diagnostics ?? []) {
     if (!known(d)) continue;
-    if (!groups.has(d.code)) groups.set(d.code, []);
-    if (d.chapter_idx !== null) groups.get(d.code)!.push(d.chapter_idx);
+    if (!groups.has(d.code)) groups.set(d.code, { indices: [], subcode: d.subcode });
+    if (d.chapter_idx !== null) groups.get(d.code)!.indices.push(d.chapter_idx);
   }
   const failed = ["failed", "partial", "interrupted"].includes(job.status);
   return (
     <>
       {groups.size || job.diagnostics_truncated ? (
         <div role="alert" className="stack">
-          {Array.from(groups, ([code, indices]) => {
-            const { stage, advice } = explain(code, job.error_code, locale);
+          {Array.from(groups, ([code, group]) => {
+            const { stage, advice } = explain(code, job.error_code, locale, group.subcode);
+            const indices = group.indices;
             const numbers = indices.join(t(", ", "、"));
             return (
               <div key={code}>

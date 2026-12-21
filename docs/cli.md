@@ -266,3 +266,7 @@ epub-to-audiobook book.epub output --tts edge --skip_existing --output_m4b
 For estimated or unknown costs, the CLI prompts before synthesis.
 Use `--no_prompt` only once you have authorized the expense. A failed
 conversion can leave completed chapters in place. See [troubleshooting](troubleshooting.md).
+
+### Planning diagnostics
+
+`planning_failed` may include the optional stable `subcode` values `invalid_epub`, `missing_opencc`, `manifest_conflict`, `unsafe_default_output`, `audio_tools_unavailable`, or `unsupported_input`. `manifest_conflict` may also include the optional allowlisted `changed_fields` array. These fields are additive and do not change CLI exit codes.

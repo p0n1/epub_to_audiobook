@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
 from audiobook_generator.config.general_config import normalize_m4b_bitrate
 
@@ -359,6 +359,18 @@ class Diagnostic(Model):
     stage: str
     retryable: bool
     chapter_idx: int | None
+    subcode: str | None = None
+    changed_fields: list[str] | None = None
+
+    @model_serializer
+    def serialize(self):
+        value = {"code": self.code, "stage": self.stage, "retryable": self.retryable,
+                 "chapter_idx": self.chapter_idx}
+        if self.subcode is not None:
+            value["subcode"] = self.subcode
+        if self.changed_fields is not None:
+            value["changed_fields"] = self.changed_fields
+        return value
 
 
 class SynthesisProgress(Model):
