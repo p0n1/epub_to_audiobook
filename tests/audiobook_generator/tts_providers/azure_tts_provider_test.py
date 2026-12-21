@@ -270,6 +270,21 @@ class TestAzureSpeechRequest(unittest.TestCase):
         self.assertEqual(len(xml.findall(".//{*}break")), 1)
         self.assertIn("Literal @BRK# & <example>", "".join(xml.itertext()))
 
+    def test_marker_collision_at_chunk_boundary_keeps_pause_with_text(self):
+        from audiobook_generator.utils.pauses import (
+            BREAK_MARKER,
+            MarkedText,
+            synthesis_text,
+        )
+
+        text = MarkedText(("x" * 2993 + " @BRK#", "y" * 3000))
+        joined, marker = synthesis_text(text, BREAK_MARKER)
+        chunks, chunk_marker = azure.synthesis_chunks(text, "en")
+
+        self.assertTrue(all(chunk.replace(chunk_marker, "").strip() for chunk in chunks))
+        self.assertEqual(marker, "\ue000")
+        self.assertEqual(joined, marker.join(text.paragraphs))
+
     def test_xml_controls_are_removed_and_each_request_has_at_most_40_breaks(self):
         provider = AzureTTSProvider(get_azure_config())
         text = "Tea\x00 & ca\x08ke\x0b\x0c\x1f\x7f. " + "Entry @BRK# " * 85 + "Final entry."

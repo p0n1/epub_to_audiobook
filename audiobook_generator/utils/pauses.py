@@ -18,6 +18,7 @@ def synthesis_text(text, marker):
     if any(marker in p for p in text.paragraphs):
         # A single unused character cannot be cut in half at a chunk boundary.
         marker = next(chr(i) for i in range(0xE000, 0x110000) if chr(i) not in text)
+        return marker.join(text.paragraphs), marker
     return f" {marker} ".join(text.paragraphs), marker
 
 
