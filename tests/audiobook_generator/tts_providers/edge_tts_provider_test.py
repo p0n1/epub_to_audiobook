@@ -364,7 +364,11 @@ class TestEdgeBatching(unittest.TestCase):
         self.assertEqual(pcm, b"aa")
 
     def test_zero_pause_with_literal_marker_respects_chunk_limit(self):
-        for language, limit, x, y in (("en-US", 3000, "x", "y"), ("zh-CN", 1800, "甲", "乙")):
+        for language, limit, x, y in (
+            ("en-US", 3000, "x", "y"),
+            ("zh-CN", 1800, "甲", "乙"),
+            ("ZH-CN", 1800, "甲", "乙"),
+        ):
             with self.subTest(language=language):
                 half = limit // 2
                 first = "@BRK#" + x * (half - 6)
@@ -373,6 +377,15 @@ class TestEdgeBatching(unittest.TestCase):
                     self.assertLessEqual(max(map(len, calls)), limit)
                     self.assertEqual("\n\n".join(calls), "\n\n".join(parts))
                     self.assertEqual(pcm, b"aa" * len(calls))
+
+    def test_short_run_threshold_across_chunks(self):
+        for left, right, pause in ((2, 1, 500), (1, 2, 500), (2, 2, 500), (1, 1, 1250)):
+            with self.subTest(left=left, right=right):
+                prose = "p" * (2980 - 100 * left)
+                lines = [char * 100 for char in "abcd"[:left + right]]
+                calls, pcm = self.render([prose, *lines])
+                self.assertEqual(calls, [prose, "\n\n".join(lines[:left]), "\n\n".join(lines[left:])])
+                self.assertEqual(pcm, b"aa" + bytes(48 * 1250) + b"aa" + bytes(48 * pause) + b"aa")
 
     def test_short_paragraph_pauses_stay_capped_across_chunks(self):
         parts = ["x" * 100] * 30

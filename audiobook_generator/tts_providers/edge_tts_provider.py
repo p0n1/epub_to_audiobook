@@ -59,7 +59,7 @@ class CommWithPauses:
         cjk = language.lower().startswith(("zh", "ja", "ko"))
         self.short_limit, self.batch_budget = (50, 240) if cjk else (120, 600)
         self.batch_pause = min(self.break_duration, 500)
-        self.continues_short_run = False
+        self.short_run_mask: list[bool] | None = None
         self.streams = 0
         self.kwargs = kwargs
 
@@ -103,6 +103,15 @@ class CommWithPauses:
             return False
         return True
 
+    @staticmethod
+    def _short_runs(short: list[bool]) -> list[bool]:
+        """Mark every paragraph in a run of at least three short paragraphs."""
+        mask = []
+        for is_short, group in groupby(short):
+            count = sum(1 for _ in group)
+            mask.extend([is_short and count >= 3] * count)
+        return mask
+
     def _utterances(self) -> list[tuple[str, int]]:
         """Pair each stream's text with the silence to insert after it."""
         if not self.parsed:
@@ -110,11 +119,14 @@ class CommWithPauses:
         if self.break_duration <= 0:
             return [("\n\n".join(self.parsed), 0)]
 
+        mask = self.short_run_mask
+        if mask is None:
+            mask = self._short_runs([len(part) <= self.short_limit for part in self.parsed])
+
         utterances = []
-        for short, group in groupby(self.parsed, key=lambda part: len(part) <= self.short_limit):
-            parts = list(group)
-            continuation = not utterances and self.continues_short_run
-            if not self.batch_short_paragraphs or not short or (len(parts) < 3 and not continuation):
+        for batchable, group in groupby(zip(mask, self.parsed, strict=True), key=lambda item: item[0]):
+            parts = [part for _, part in group]
+            if not self.batch_short_paragraphs or not batchable:
                 utterances.extend((part, self.break_duration) for part in parts)
                 continue
 
@@ -213,7 +225,7 @@ class EdgeTTSProvider(BaseTTSProvider):
     ):
         # edge-tts package has a much higher limit than below, but I feels better to use a smaller limit to reduce the risk of error.
         # just use the same value as azure-tts-provider now, change it if needed.
-        max_chars = 1800 if self.config.language.startswith("zh") else 3000
+        max_chars = 1800 if self.config.language.lower().startswith("zh") else 3000
 
         cancel_event = getattr(self.config, "_cancel_event", None)
         audio_io.check_cancelled(cancel_event)
@@ -222,25 +234,35 @@ class EdgeTTSProvider(BaseTTSProvider):
         if not chunks:
             raise ValueError("EdgeTTS found no meaningful text to synthesize")
         progress.debug("Edge split chunks=%d max_chars=%d", len(chunks), max_chars)
+        comms = []
+        short = []
+        for chunk, pause_before in chunks:
+            comm = CommWithPauses(
+                chunk, self.config.voice_name, marker, self.config.break_duration,
+                batch_short_paragraphs=True, language=self.config.language,
+                rate=self.config.voice_rate, volume=self.config.voice_volume,
+                pitch=self.config.voice_pitch, proxy=self.config.proxy,
+            )
+            comms.append((comm, pause_before))
+            start = len(short)
+            short.extend(len(part) <= comm.short_limit for part in comm.parsed)
+            if start and not pause_before:
+                # Both pieces belong to a single length-split long paragraph.
+                short[start - 1] = short[start] = False
+        mask = CommWithPauses._short_runs(short)
+
         streams = paragraphs = 0
 
         with TemporaryDirectory() as directory:
             chapter = Path(directory) / "chapter.pcm"
             attempt = Path(directory) / "attempt.pcm"
             with chapter.open("wb") as output:
-                previous_short = False
-                for i, (chunk, pause_before) in enumerate(chunks, 1):
-                    comm = CommWithPauses(
-                        chunk, self.config.voice_name, marker, self.config.break_duration,
-                        batch_short_paragraphs=True, language=self.config.language,
-                        rate=self.config.voice_rate, volume=self.config.voice_volume,
-                        pitch=self.config.voice_pitch, proxy=self.config.proxy,
-                    )
-                    comm.continues_short_run = (
-                        pause_before and comm.batch_short_paragraphs and previous_short
-                        and len(comm.parsed[0]) <= comm.short_limit
-                    )
-                    previous_short = len(comm.parsed[-1]) <= comm.short_limit
+                offset = 0
+                for i, (comm, pause_before) in enumerate(comms, 1):
+                    end = offset + len(comm.parsed)
+                    comm.short_run_mask = mask[offset:end]
+                    same_run = pause_before and mask[offset - 1] and mask[offset]
+                    offset = end
                     progress.info("Edge chunk=%d/%d chars=%d", i, len(chunks), sum(map(len, comm.parsed)))
                     self._write_chunk(comm, attempt, cancel_event, i, len(chunks))
                     streams += comm.streams
@@ -249,7 +271,7 @@ class EdgeTTSProvider(BaseTTSProvider):
                         paragraphs -= 1  # Continuation of a length-split paragraph.
                     # Commit only a complete attempt. write_pcm truncates partial attempts on retry.
                     if pause_before and comm.break_duration > 0:
-                        duration = comm.batch_pause if comm.continues_short_run else comm.break_duration
+                        duration = comm.batch_pause if same_run else comm.break_duration
                         comm.write_pause(output, duration)
                     with attempt.open("rb") as source:
                         shutil.copyfileobj(source, output)
