@@ -19,6 +19,7 @@ from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core import audio_io
 from audiobook_generator.core.audio_io import check_cancelled
 from audiobook_generator.core.audio_tags import AudioTags
+from audiobook_generator.core.diagnostics import InvalidPiperModelError
 from audiobook_generator.core.synthesis_log import progress, with_chapter
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.utils.docker_helper import (
@@ -67,6 +68,22 @@ def piper_docker_environment(config: GeneralConfig, *, cli=False) -> dict[str, s
     return values
 
 
+def _local_model(model_name: str | None) -> Path | tuple[str, str, str]:
+    name = str(model_name or "")
+    if name.lower().endswith(".onnx"):
+        with suppress(OSError, RuntimeError, ValueError):
+            path = Path(name).expanduser()
+            if path.suffix.lower() == ".onnx" and path.is_file():
+                return path
+    parts = name.split("-")
+    if len(parts) == 3 and all(part.replace("_", "").isalnum() for part in parts):
+        return tuple(parts)
+    raise InvalidPiperModelError(
+        "Piper requires --model_name lang-voice-quality or an existing .onnx file. "
+        "Run epub-to-audiobook --tts piper --list_voices."
+    )
+
+
 class PiperTTSProvider(BaseTTSProvider):
     def __init__(self, config: GeneralConfig):
         config.output_format = config.output_format or "mp3"
@@ -83,6 +100,19 @@ class PiperTTSProvider(BaseTTSProvider):
     def validate_config(self):
         if self.config.output_format not in audio_io.FORMATS:
             raise ValueError(f"Unsupported Piper output format: {self.config.output_format}")
+
+        model = self.config.model_name
+        if self.config.voice_name and not model:
+            raise InvalidPiperModelError(
+                "Piper uses --model_name instead of --voice_name. "
+                "Run epub-to-audiobook --tts piper --list_voices."
+            )
+        if os.environ.get("PIPER_HOST"):
+            return
+        if self.config.piper_path:
+            _local_model(model)
+        elif model and re.search(r"[\x00-\x1f\x7f-\x9f]", str(model)):
+            raise InvalidPiperModelError("Piper Docker --model_name cannot contain control characters.")
 
     @with_chapter
     def text_to_speech(self, text: str, output_file: str, audio_tags: AudioTags):
@@ -235,15 +265,10 @@ class PiperTTSProvider(BaseTTSProvider):
         cancel_event = getattr(self.config, "_cancel_event", None)
         check_cancelled(cancel_event)
         model_name = self.config.model_name
-        if model_name:
-            local_model = Path(model_name).expanduser()
-            if local_model.suffix.lower() == ".onnx" and local_model.is_file():
-                return local_model
-
-        parts = str(model_name or "").split("-")
-        if len(parts) != 3 or any(not part or not part.replace("_", "").isalnum() for part in parts):
-            raise ValueError(f"Invalid Piper model name {model_name!r}. Expected lang-voice-quality or an existing .onnx file")
-        language_long, voice, quality = parts
+        model = _local_model(model_name)
+        if isinstance(model, Path):
+            return model
+        language_long, voice, quality = model
         language_short = language_long.split("_")[0]
 
         model_dir = os.environ.get("PIPER_MODEL_DIR")

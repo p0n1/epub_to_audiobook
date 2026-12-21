@@ -187,6 +187,43 @@ class TestPiperTtsProvider(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][:3], [str(self.executable), "--model", str(local_model)])
         get.assert_not_called()
 
+    def test_local_model_validation(self):
+        for model in (None, "", "libritts_r", "bad--medium", str(self.model_path)):
+            self.config.model_name = model
+            with self.subTest(model=model), self.assertRaisesRegex(
+                piper.InvalidPiperModelError, r"lang-voice-quality.*epub-to-audiobook --tts piper --list_voices"
+            ):
+                self.provider.validate_config()
+        self.model_path.touch()
+        self.config.voice_name = "lessac"
+        self.provider.validate_config()
+        self.config.model_name = "en_US-libritts_r-medium"
+        self.provider.validate_config()
+
+    def test_voice_without_model_rejected_in_all_modes(self):
+        self.config.voice_name = self.model_name
+        self.config.model_name = None
+        for path, host in (("piper", ""), ("", ""), ("piper", "remote")):
+            self.config.piper_path = path
+            with self.subTest(path=path, host=host), patch.dict(os.environ, {"PIPER_HOST": host}):
+                with self.assertRaisesRegex(piper.InvalidPiperModelError, "--model_name.*--list_voices"):
+                    self.provider.validate_config()
+
+    def test_custom_models_in_docker_and_wyoming(self):
+        self.config.model_name = "custom-voice"
+        with patch.dict(os.environ, {"PIPER_HOST": "remote"}):
+            self.provider.validate_config()
+            self.config.model_name = None
+            self.provider.validate_config()
+        self.config.piper_path = ""
+        self.config.voice_name = "custom"
+        self.config.model_name = "custom-voice"
+        self.provider.validate_config()
+        for control in ("\n", "\r", "\0", "\t"):
+            self.config.model_name = "custom" + control + "voice"
+            with self.subTest(control=control), self.assertRaises(piper.InvalidPiperModelError):
+                self.provider.validate_config()
+
     def test_invalid_model_name_fails_before_downloading(self):
         with patch.object(piper.requests, "get") as get:
             for model in ("arbitrary", "bad--medium", "a-b-c-d", "a-b-../../file"):

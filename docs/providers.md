@@ -105,6 +105,12 @@ Allow only trusted packages because selection executes their code in the CLI pro
 
 ## Piper
 
+Use `--model_name` for Piper. Supplying only `--voice_name` is an error.
+Local Piper checks for a full `lang-voice-quality` ID or an existing `.onnx`
+file during planning, including `--preview`. Managed Docker passes the model
+name to the container as `PIPER_VOICE`. Remote Wyoming uses the voice configured
+on the server. Both accept custom names without checking local files or ID syntax.
+
 Install [Piper](https://github.com/OHF-Voice/piper1-gpl). The CLI looks for
 `piper` on PATH. Supply `--piper_path` for another location. For offline use,
 put the matching `.onnx` and `.onnx.json` files in `PIPER_MODEL_DIR` first.

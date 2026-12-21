@@ -305,6 +305,35 @@ class TestHandleArgs(unittest.TestCase):
                 "schema_version": 1, "ok": False, "tts": "gemini", "error": "voice_discovery_failed",
             })
 
+    @patch.dict(os.environ, {"PIPER_HOST": ""})
+    def test_piper_invalid_model_fails_during_planning(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("audiobook_generator.core.audiobook_generator.get_book_parser") as parser,
+            patch("audiobook_generator.tts_providers.piper_tts_provider.requests.get") as download,
+        ):
+            for flags in (["--preview"], []):
+                args = ["program", "book.epub", folder, "--tts", "piper", "--json",
+                        "--model_name", "libritts_r", *flags]
+                with self.subTest(flags=flags), patch("sys.argv", args), patch("sys.stdout", io.StringIO()) as out:
+                    self.assertEqual(main(), 1)
+                    data = json.loads(out.getvalue())
+                    self.assertEqual(data["diagnostics"], [dict(
+                        code="planning_failed", stage="planning", retryable=False,
+                        subcode="invalid_model", chapter_idx=None,
+                    )])
+            with (
+                patch("sys.argv", ["program", "book.epub", "--tts", "piper", "--preview",
+                                   "--voice_name", "en_US-lessac-medium"]),
+                patch("sys.stderr", io.StringIO()) as err,
+            ):
+                self.assertEqual(main(), 1)
+                self.assertIn("--model_name", err.getvalue())
+                self.assertIn("--list_voices", err.getvalue())
+            parser.return_value.get_chapters.assert_not_called()
+            download.assert_not_called()
+
+    @patch.dict(os.environ, {"PIPER_HOST": ""})
     def test_piper_model_discovery_round_trip(self):
         from audiobook_generator.tts_providers import piper_tts_provider as piper
         from audiobook_generator.tts_providers.registry import get_provider_spec
@@ -342,7 +371,9 @@ class TestHandleArgs(unittest.TestCase):
             path = Path(folder, f"{model}.onnx")
             path.touch()
             path.with_suffix(".onnx.json").touch()
-            self.assertEqual(piper.PiperTTSProvider(config).download_voice_model(), path)
+            provider = piper.PiperTTSProvider(config)
+            provider.validate_config()
+            self.assertEqual(provider.download_voice_model(), path)
             download.assert_not_called()
 
     def test_piper_discovery_model_hint(self):
@@ -426,6 +457,8 @@ raise SystemExit(main())
                 self.assertTrue(spec["output_format_choices"])
                 for value in spec["output_format_choices"]:
                     args = ["program", str(book), "--tts", name, "--preview", "--json", "--output_format", value]
+                    if name == "piper":
+                        args.extend(["--model_name", "en_US-lessac-medium"])
                     with (
                         self.subTest(name=name, value=value),
                         patch("sys.argv", args),
@@ -677,7 +710,8 @@ raise SystemExit(main())
                 ("edge", "free", " @BRK#"),
                 ("piper", "free", ". "),
             ):
-                args = ["program", "book.epub", folder, "--preview", "--tts", tts]
+                model_args = ["--model_name", "en_US-lessac-medium"] if tts == "piper" else []
+                args = ["program", "book.epub", folder, "--preview", "--tts", tts, *model_args]
                 with self.subTest(tts=tts), patch("sys.argv", args):
                     self.assertEqual(main(), 0)
                     parser.get_chapters.assert_called_with(pause)
@@ -686,7 +720,7 @@ raise SystemExit(main())
                     setup.reset_mock()
                     with (
                         self.subTest(tts=tts, output=output),
-                        patch("sys.argv", ["program", "book.epub", *output, "--tts", tts,
+                        patch("sys.argv", ["program", "book.epub", *output, "--tts", tts, *model_args,
                                            "--preview", "--json", "--chapter_start", "2"]),
                         patch("sys.stdout", new_callable=io.StringIO) as stdout,
                         patch("sys.stderr", new_callable=io.StringIO) as stderr,

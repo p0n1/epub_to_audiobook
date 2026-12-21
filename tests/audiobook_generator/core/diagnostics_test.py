@@ -4,7 +4,12 @@ from zipfile import BadZipFile
 
 from audiobook_generator.book_parsers.base_book_parser import MissingOpenCC
 from audiobook_generator.core.audio_tools import AudioToolsUnavailable
-from audiobook_generator.core.diagnostics import planning_diagnostic, safe_diagnostic
+from audiobook_generator.core.diagnostics import (
+    InvalidPiperModelError,
+    diagnostic_advice,
+    planning_diagnostic,
+    safe_diagnostic,
+)
 from audiobook_generator.core.job_manifest import ManifestConflict, UnsafeDefaultOutput
 from audiobook_generator.server.models import Diagnostic
 
@@ -17,7 +22,7 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(safe_diagnostic(legacy), legacy)
         for subcode in (
             "invalid_epub", "missing_opencc", "manifest_conflict", "unsafe_default_output",
-            "audio_tools_unavailable", "unsupported_input",
+            "audio_tools_unavailable", "unsupported_input", "invalid_model",
         ):
             with self.subTest(subcode=subcode):
                 self.assertEqual(safe_diagnostic(self.base | {"subcode": subcode})["subcode"], subcode)
@@ -38,6 +43,15 @@ class DiagnosticTests(unittest.TestCase):
         for value in invalid:
             with self.subTest(value=value):
                 self.assertIsNone(safe_diagnostic(value))
+
+    def test_invalid_model_diagnostic_omits_private_path(self):
+        result = planning_diagnostic(InvalidPiperModelError("/private/secret.onnx"))
+        self.assertEqual(result, self.base | {"subcode": "invalid_model"})
+        self.assertEqual(safe_diagnostic(result), result)
+        self.assertIsNone(safe_diagnostic(result | {"changed_fields": ["model_name"]}))
+        advice = diagnostic_advice(result["code"], result["subcode"])
+        self.assertIn("--model_name", advice)
+        self.assertIn("--list_voices", advice)
 
     def test_planning_diagnostic_maps_without_exception_text(self):
         cases = [

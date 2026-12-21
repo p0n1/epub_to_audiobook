@@ -1,5 +1,10 @@
 """Public failure details are selected from a fixed vocabulary, never exception text."""
 
+
+class InvalidPiperModelError(ValueError):
+    """Piper model selection is invalid for the configured deployment."""
+
+
 _CODES = {
     "timeout": ("synthesis", True),
     "connection_failed": ("synthesis", True),
@@ -29,7 +34,7 @@ _ADVICE = {
 
 _PLANNING_SUBCODES = {
     "invalid_epub", "missing_opencc", "manifest_conflict", "unsafe_default_output",
-    "audio_tools_unavailable", "unsupported_input",
+    "audio_tools_unavailable", "unsupported_input", "invalid_model",
 }
 _CHANGED_FIELDS = {
     "newline_mode", "title_mode", "footnote_mode", "caption_mode", "max_chapter_chars", "remove_endnotes",
@@ -44,6 +49,7 @@ _CHANGED_FIELDS = {
 
 def diagnostic_advice(code: str, subcode: str | None = None) -> str:
     return {"invalid_epub": "Check that the EPUB is a valid, complete book.",
+            "invalid_model": "Use --model_name with a valid Piper model. Run epub-to-audiobook --tts piper --list_voices.",
             "missing_opencc": "Install OpenCC or disable Chinese conversion.",
             "manifest_conflict": "Use a new output folder or resolve the manifest conflict.",
             "unsafe_default_output": "Choose an explicit, safe output folder.",
@@ -103,6 +109,8 @@ def planning_diagnostic(exc: Exception) -> dict:
         EpubException = ()
     if isinstance(exc, (BadZipFile, EpubException, MissingOpenCC)):
         return diagnostic("planning_failed", subcode="missing_opencc" if isinstance(exc, MissingOpenCC) else "invalid_epub")
+    if isinstance(exc, InvalidPiperModelError):
+        return diagnostic("planning_failed", subcode="invalid_model")
     if isinstance(exc, ManifestConflict):
         changed = getattr(exc, "changed_fields", ())
         return diagnostic("planning_failed", subcode="manifest_conflict", changed_fields=changed)
