@@ -76,21 +76,8 @@ def _ext_for_mime(mime: str) -> str:
     return ext.lstrip(".") if ext else "jpg"
 
 
-def _text_preview(text: str, limit: int = 200) -> str:
-    if not isinstance(text, MarkedText):
-        return text[:limit]
-
-    separator = "\n\n"
-    parts = []
-    length = 0
-    for paragraph in text.paragraphs:
-        if parts:
-            length += len(separator)
-        parts.append(paragraph[:limit])
-        length += len(paragraph)
-        if length >= limit:
-            break
-    return separator.join(parts)[:limit]
+def _plain_text(text: str) -> str:
+    return "\n\n".join(text.paragraphs) if isinstance(text, MarkedText) else text
 
 
 @dataclass
@@ -180,7 +167,7 @@ def _process_chapter(
 ) -> tuple[str, str | None]:
     if config.output_text:
         with stage_atomic_output(paths.text) as staged:
-            staged.write_text(text, encoding="utf-8")
+            staged.write_text(_plain_text(text), encoding="utf-8")
         if on_text is not None:
             on_text(paths.text)
     if config.preview:
@@ -375,8 +362,8 @@ class ConversionService:
         chapter_info = []
         for idx in indices:
             chapter = chapters[idx - 1]
-            title, text = chapter.display_title, chapter.text
-            chapter_info.append(ChapterInfo(idx, title, len(text), _text_preview(text)))
+            text = _plain_text(chapter.text)
+            chapter_info.append(ChapterInfo(idx, chapter.display_title, len(text), text[:200]))
         total_chars = sum(chapter.char_count for chapter in chapter_info)
         billable = sum(ch.char_count for ch in chapter_info if ch.idx not in skipped)
         estimate = getattr(provider, "get_cost_estimate", lambda _: None)(billable)
@@ -507,7 +494,8 @@ class ConversionService:
         except audio_tools.AudioToolsUnavailable:
             emit("failed", diagnostic=diagnostic("planning_failed"))
             raise
-        billable = sum(ch.char_count for ch in inspection.chapters if ch.idx not in job.skips)
+        chapter_chars = {ch.idx: ch.char_count for ch in inspection.chapters if ch.idx not in job.skips}
+        billable = sum(chapter_chars.values())
         worker_count = min(len(indices), max(1, int(config.worker_count or 1)))
         if not cancel_event.is_set():
             if on_plan is not None:
@@ -579,9 +567,9 @@ class ConversionService:
                 completed_count += 1
                 if not config.preview:
                     if not skip:
-                        remaining_chars -= len(text)
+                        remaining_chars -= chapter_chars[idx]
                         if error is None:
-                            generated += len(text)
+                            generated += chapter_chars[idx]
                     _log_progress(idx, len(result.output_files), len(indices), generated, billable,
                                   remaining_chars, monotonic() - started)
                 emit(event_type, chapter_idx=idx, chapter_title=title, output_file=output_file, error=error,

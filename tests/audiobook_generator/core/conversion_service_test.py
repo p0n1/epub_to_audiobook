@@ -276,14 +276,32 @@ class TestConversionService(unittest.TestCase):
 
     def test_preview_preserves_only_literal_break_markers(self):
         paragraphs = ("CHAPTER I.", "START IN LIFE", "Literal @BRK# here.", "x" * 300)
-        text = MarkedText(paragraphs)
-        self.parser.get_chapters.return_value = [("Second", text)]
+        plain = "\n\n".join(paragraphs)
+        self.provider_factory.side_effect = lambda _: self.metadata_provider
+        for text in (MarkedText(paragraphs), plain):
+            with self.subTest(kind=type(text).__name__):
+                self.parser.get_chapters.return_value = [("Second", text)]
+                result = self.service.inspect_book(self.config)
+                self.assertEqual(result.chapters, [ChapterInfo(1, "Second", len(plain), plain[:200])])
+                self.assertEqual(result.total_chars, len(plain))
+                self.metadata_provider.estimate_cost.assert_called_with(len(plain))
 
-        result = self.service.inspect_book(self.config)
+    def test_export_and_progress_use_plain_text_but_synthesis_keeps_pauses(self):
+        self.config.output_text = True
+        paragraphs = ("Literal @BRK# here.", *(f"Paragraph {i}" for i in range(30)))
+        marked = MarkedText(paragraphs)
+        plain = "\n\n".join(paragraphs)
+        self.parser.get_chapters.return_value = [("First", plain), self.chapters[1], ("Third", marked)]
 
-        self.assertEqual(result.chapters[0].text_preview, "\n\n".join(paragraphs)[:200])
-        self.assertEqual(result.total_chars, len(text))
-        self.metadata_provider.estimate_cost.assert_called_once_with(len(text))
+        with self.assertLogs("audiobook_generator.synthesis", "INFO") as logs:
+            result = self.service.convert(self.config, chapter_indices=[1, 3])
+
+        self.assertEqual(result.completed_chapters, [1, 3])
+        self.assertIs(self.worker_provider.text_to_speech.call_args.args[0], marked)
+        for idx in (1, 3):
+            self.assertEqual(self.chapter_path(idx, ".txt").read_text(encoding="utf-8"), plain)
+        total = 2 * len(plain)
+        self.assertIn(f"generated_chars={total}/{total}", str(logs.output))
 
     def test_language_hints_never_override_voice_or_pricing(self):
         self.provider_factory.side_effect = lambda _: self.metadata_provider
