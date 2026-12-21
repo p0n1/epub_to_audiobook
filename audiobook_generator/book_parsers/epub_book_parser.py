@@ -91,6 +91,18 @@ def _is_display_none(style: str) -> bool:
     return hidden
 
 
+def _class_tokens(node: Tag) -> set[str]:
+    """Return class names for both BeautifulSoup's string and list forms."""
+    if not isinstance(node, Tag):
+        return set()
+    value = node.get("class", ())
+    if not value:
+        return set()
+    if isinstance(value, str):
+        return set(value.casefold().split())
+    return {str(item).casefold() for item in value if item}
+
+
 def _illustration_captions(body):
     # Gutenberg sometimes substitutes an empty span for an illustration.
     image = 'img, svg, [id^="img_images_"]'
@@ -101,7 +113,7 @@ def _illustration_captions(body):
         figure = node.find_parent("figure") or node.find_parent("div", class_="fig")
         if figure and figure.select_one(image):
             yield node
-        elif {"caption", "figcaption"}.intersection(node.get("class", "").split()):
+        elif {"caption", "figcaption"}.intersection(_class_tokens(node)):
             previous = node.find_previous_sibling(lambda tag: tag.name != "br")
             if previous and (previous.name in ("img", "svg") or previous.get("id", "").startswith("img_images_")
                              or previous.select_one(image)):
@@ -165,6 +177,59 @@ _DROP_CAP_CLASSES = {"drop-cap", "dropcap", "letra"}
 _DROP_CAP_QUOTES = {"'", '"', '“', '‘', '«', '‹', '„', '‚', '「', '『'}
 
 
+_SAFE_DISPLAY_VALUES = {
+    "block", "inline", "inline-block", "list-item", "table", "inline-table", "table-row",
+    "table-cell", "flex", "inline-flex", "grid", "inline-grid", "flow-root", "run-in",
+}
+
+
+def _drop_cap_style_hides(style: str) -> bool:
+    """Recognize styles that make an image absent or unsafe to restore."""
+    style = re.sub(r"/\*.*?\*/", " ", style, flags=re.S).casefold()
+    for declaration in style.split(";"):
+        prop, separator, value = declaration.partition(":")
+        if not separator:
+            continue
+        prop, value = prop.strip(), value.strip()
+        if prop == "display":
+            if value in {"none", "contents"}:
+                return True
+            if value and value not in _SAFE_DISPLAY_VALUES and "!important" not in value:
+                return True
+            if "!important" in value:
+                value = value.replace("!important", "").strip()
+                if value not in _SAFE_DISPLAY_VALUES:
+                    return True
+        elif prop in {"visibility", "content-visibility"} and value in {"hidden", "collapse"}:
+            return True
+        elif prop == "opacity":
+            match = re.fullmatch(r"(?:0(?:\.0*)?|0+%)", value)
+            if match:
+                return True
+        elif prop in {"width", "height"}:
+            if re.search(r"(?:calc|var|min|max|clamp)\s*\(", value):
+                return True
+            match = re.fullmatch(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[a-z%]*)", value)
+            if not match and value not in {"auto", "inherit", "initial", "unset"}:
+                return True
+            if match and float(match[1]) == 0:
+                return True
+        elif prop == "transform" and re.search(r"scale\s*\(\s*0(?:\.0*)?\s*\)", value):
+            return True
+        elif prop in {"left", "top"}:
+            match = re.fullmatch(r"(-\d+(?:\.\d+)?)(?:px|pt|em|rem|%)?", value)
+            if match and float(match[1]) <= -9999:
+                return True
+    return False
+
+
+def _drop_cap_dimension_is_positive(value) -> bool:
+    if isinstance(value, (list, tuple)):
+        return False
+    match = re.fullmatch(r"\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[a-z%]*)\s*", str(value))
+    return bool(match and float(match[1]) > 0)
+
+
 def _restore_image_drop_caps(body):
     def significant(node):
         return isinstance(node, Tag) or (
@@ -172,14 +237,29 @@ def _restore_image_drop_caps(body):
         )
 
     for image in body.find_all("img", alt=True):
+        if not isinstance(image, Tag) or not isinstance(image.parent, Tag):
+            continue
         initial = image.parent if image.parent.name == "span" else image
         paragraph = initial.parent
-        if paragraph.name != "p" or paragraph.find_parent(("figure", "figcaption")):
+        if not isinstance(paragraph, Tag) or paragraph.name != "p" or paragraph.find_parent(("figure", "figcaption")):
             continue
-        classes = (image.get("class", "") + " " + initial.get("class", "")).casefold().split()
-        if not _DROP_CAP_CLASSES.intersection(classes) or image.get("role") in ("none", "presentation"):
+        classes = _class_tokens(image) | _class_tokens(initial)
+        if not _DROP_CAP_CLASSES.intersection(classes) or image.get("role", "").strip().casefold() in ("none", "presentation"):
             continue
-        if {"caption", "figcaption"}.intersection(paragraph.get("class", "").split()):
+        if {"caption", "figcaption"}.intersection(_class_tokens(paragraph)):
+            continue
+        hidden_ancestor = False
+        for ancestor in chain((image,), image.parents):
+            if not isinstance(ancestor, Tag):
+                continue
+            if (ancestor.has_attr("hidden") or ancestor.get("aria-hidden", "").strip().casefold() == "true"
+                    or ancestor.get("role", "").strip().casefold() in {"none", "presentation"}
+                    or _drop_cap_style_hides(ancestor.get("style", ""))):
+                hidden_ancestor = True
+                break
+            if ancestor.name == "body":
+                break
+        if hidden_ancestor:
             continue
         if any(significant(node) for node in initial.previous_siblings):
             continue
@@ -193,11 +273,8 @@ def _restore_image_drop_caps(body):
             opening = inside[0].translate(_INVISIBLE).strip(" \t\n\r")
             if opening[:1] not in _DROP_CAP_QUOTES or opening[1:] not in ("", "\xa0", "\u202f"):
                 continue
-        # Only restore the plain markup used by Gutenberg. The text parser
-        # cannot tell whether author styling or dimensions collapse the image.
-        if image.has_attr("width") or image.has_attr("height") or any(
-            tag.get("style", "").strip() for tag in chain((image,), image.parents)
-        ):
+        if ((image.has_attr("width") and not _drop_cap_dimension_is_positive(image.get("width")))
+                or (image.has_attr("height") and not _drop_cap_dimension_is_positive(image.get("height")))):
             continue
 
         letter = image["alt"].strip()
@@ -710,7 +787,7 @@ class EpubBookParser(BaseBookParser):
             excluded = set()
             for tag in reversed(soup.find_all(True)):
                 pg_id = tag.get("id") in ("pg-header", "pg-footer")
-                pg_class = "pg-boilerplate" in tag.get("class", "").split()
+                pg_class = "pg-boilerplate" in _class_tokens(tag)
                 if (pg_id or pg_class) and (
                     gutenberg or (pg_id and pg_class) or "project gutenberg" in tag.get_text(" ").casefold()
                 ):

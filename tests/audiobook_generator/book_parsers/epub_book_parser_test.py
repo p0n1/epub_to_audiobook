@@ -624,10 +624,28 @@ class TestEpubParserRegressions(unittest.TestCase):
                          'style="display:inline; width:1em"/>rose.</p>')
         self.add_chapter("transparent style attribute",
                          '<p><img class="drop-cap" alt="P" style="  "/>rose.</p>')
+        self.add_chapter("positive dimensions", '<p><img class="drop-cap" alt="P" width="64" height="64"/>rose.</p>')
+        self.add_chapter("paragraph layout style", '<p style="text-indent:0"><span class="letra"><img alt="P"/></span>rose.</p>')
         self.add_chapter("ordinary text", '<p>Prose <span style="display:none; width:calc(1em + 2px)">'
                          'unaffected</span> by image rules.</p>')
         self.assertEqual([text for _, text in self.parser.get_chapters(" ")],
-                         ["Prose."] * 11 + ["rose.", "Prose.", "Prose unaffected by image rules."])
+                         ["Prose."] * 15 + ["Prose unaffected by image rules."])
+
+    def test_pg1342_image_drop_caps(self):
+        self.add_chapter(
+            "pg1342-2",
+            '<p class="nind"><span class="letra"><img src="images/i_m.jpg" '
+            'width="64" height="64" alt="M"/></span>R. BENNET was so odd a mixture...</p>',
+        )
+        self.add_chapter(
+            "pg1342-3",
+            '<p class="nind"><span class="letra"><img src="images/i_n.jpg" alt="N"/></span>'
+            'OT all that Mrs. Bennet...</p>',
+        )
+        text = " ".join(text for _, text in self.parser.get_chapters(" "))
+        self.assertIn("MR. BENNET", text)
+        self.assertNotRegex(text, r"(?<!M)R\. BENNET")
+        self.assertIn("NOT all", text)
 
     def test_drop_cap_does_not_repeat_an_adjacent_text_initial(self):
         self.add_chapter(
