@@ -1,30 +1,19 @@
 # Installation
 
-`--doctor` performs a real `ffprobe` audio-stream JSON probe, rather than only
-checking `ffprobe -version`. Older builds missing `packet_side_data`, including
-Ubuntu 22.04's FFmpeg 4.4, automatically fall back to decode merging and can
-still package M4B output.
+`--doctor` performs a real `ffprobe` audio-stream JSON probe, rather than only checking `ffprobe -version`. Older builds missing `packet_side_data`, including Ubuntu 22.04's FFmpeg 4.4, automatically fall back to decode merging and can still package M4B output.
 
 ## Install from PyPI with uv
 
-We recommend [PyPI](https://pypi.org/project/epub-to-audiobook/) on Windows,
-macOS and Linux. The package includes the built WebUI, so you can skip
-Node.js and npm. Install [uv](https://docs.astral.sh/uv/getting-started/installation/)
-and [FFmpeg](#install-ffmpeg) first. Python 3.11.5 or later is required.
-The following command lets uv install Python 3.13 if needed.
+We recommend [PyPI](https://pypi.org/project/epub-to-audiobook/) on Windows, macOS and Linux. The package includes the built WebUI, so you can skip Node.js and npm. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and [FFmpeg](#install-ffmpeg) first. Python 3.11.5 or later is required. The following command lets uv install Python 3.13 if needed.
 
 ```sh
 uv tool install --python 3.13 "epub-to-audiobook[ui]"
 epub-to-audiobook --doctor
 ```
 
-If the command is missing, run `uv tool update-shell` and reopen the terminal.
-Omit `[ui]` for the CLI alone or use `[ui,zh]` to include OpenCC Chinese
-text conversion. For a machine-readable report, run `epub-to-audiobook --doctor --json`.
+If the command is missing, run `uv tool update-shell` and reopen the terminal. Omit `[ui]` for the CLI alone or use `[ui,zh]` to include OpenCC Chinese text conversion. For a machine-readable report, run `epub-to-audiobook --doctor --json`.
 
-Run `epub-to-audiobook-ui` and open [localhost:7860](http://127.0.0.1:7860).
-On Windows, start the server in a private local NTFS folder under your user profile.
-Avoid junctions and shared folders.
+Run `epub-to-audiobook-ui` and open [localhost:7860](http://127.0.0.1:7860). On Windows, start the server in a private local NTFS folder under your user profile. Avoid junctions and shared folders.
 
 For a one-off check without installing a persistent tool, run
 
@@ -40,36 +29,28 @@ For an existing PyPI installation, run
 uv tool upgrade epub-to-audiobook
 ```
 
-If you installed from a GitHub wheel URL, run this once to switch to PyPI.
-Include all the extras you want to keep, such as `[ui,zh]`. After that,
-use the upgrade command above.
+If you installed from a GitHub wheel URL, run this once to switch to PyPI. Include all the extras you want to keep, such as `[ui,zh]`. After that, use the upgrade command above.
 
 ```sh
 uv tool install --reinstall --python 3.13 "epub-to-audiobook[ui]"
 epub-to-audiobook --doctor
 ```
 
-Use `uv tool list` to check your installation and
-`uv tool uninstall epub-to-audiobook` to remove it.
+Use `uv tool list` to check your installation and `uv tool uninstall epub-to-audiobook` to remove it.
 
 ## Install the GitHub wheel with uv
 
-If you need a direct download, open [GitHub Releases](https://github.com/p0n1/epub_to_audiobook/releases),
-choose a release and copy the link to its `.whl` file under **Assets**.
-Replace `WHEEL_URL` below with that link.
+If you need a direct download, open [GitHub Releases](https://github.com/p0n1/epub_to_audiobook/releases), choose a release and copy the link to its `.whl` file under **Assets**. Replace `WHEEL_URL` below with that link.
 
 ```sh
 uv tool install --python 3.13 "epub-to-audiobook[ui] @ WHEEL_URL"
 ```
 
-To switch to a newer wheel, use the new URL and add `--reinstall` after
-`uv tool install`.
+To switch to a newer wheel, use the new URL and add `--reinstall` after `uv tool install`.
 
 ## Install FFmpeg
 
-Install both tools on the machine that runs the CLI or WebUI server.
-The project Docker image already includes them. You can preview an EPUB
-and export its text without either tool.
+Install both tools on the machine that runs the CLI or WebUI server. The project Docker image already includes them. You can preview an EPUB and export its text without either tool.
 
 | Platform | Install command |
 | --- | --- |
@@ -77,17 +58,14 @@ and export its text without either tool.
 | macOS with [Homebrew](https://formulae.brew.sh/formula/ffmpeg) | `brew install ffmpeg` |
 | [Debian](https://packages.debian.org/stable/ffmpeg) or Ubuntu | `sudo apt install ffmpeg` |
 
-For a [manual installation](https://ffmpeg.org/download.html), add the
-directory containing both executables to `PATH`. Open a new terminal and
-verify that both commands print a version.
+For a [manual installation](https://ffmpeg.org/download.html), add the directory containing both executables to `PATH`. Open a new terminal and verify that both commands print a version.
 
 ```sh
 ffmpeg -version
 ffprobe -version
 ```
 
-Restart the WebUI from that terminal. If you run it as a service, update
-the service's `PATH` and restart the service.
+Restart the WebUI from that terminal. If you run it as a service, update the service's `PATH` and restart the service.
 
 ## Run from source
 
@@ -113,6 +91,4 @@ uv run --no-sync epub-to-audiobook --doctor
 uv run --no-sync epub-to-audiobook examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub --tts edge --preview --json
 ```
 
-Look for the title, author and chapter list. If you also installed the wheel,
-use the `uv run --no-sync` prefix to keep using the checkout.
-Continue with the [WebUI](webui.md) or [CLI](cli.md).
+Look for the title, author and chapter list. If you also installed the wheel, use the `uv run --no-sync` prefix to keep using the checkout. Continue with the [WebUI](webui.md) or [CLI](cli.md).
