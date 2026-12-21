@@ -547,6 +547,108 @@ class TestEpubParserRegressions(unittest.TestCase):
         self.config.footnote_mode = "inline"
         self.assertIn("Text", self.parser.get_parsed_chapters(" ")[1].text)
 
+    def test_image_drop_caps_restore_the_written_initial(self):
+        self.add_chapter(
+            "cap",
+            '<body><h1>Chapter One</h1>'
+            '<p><span class="letra">\n<img src="m.png" alt="M"/>\n</span>R. BENNET.</p>'
+            '<p><img class="drop-cap" alt="&quot;I" src="i.png"/>T happened."</p>'
+            '<p><span class="dropcap"><img alt="e\u0301" src="e.png"/></span><em>lan</em> arrived.</p>'
+            '<p><span class="letra"><img alt="𠮷" src="y.png"/></span>野出發。</p>'
+            '<p><img class="drop-cap" alt="A" src="a.png"/> new day.</p>'
+            '<p><span class="letra">\n“<img alt="I" src="i.png"/>\n</span> HAVE been thinking.”</p>'
+            '<p><span class="letra">“<img alt="“M" src="m.png"/></span>Y dear.”</p>'
+            '<p><span class="letra">« <img alt="E" src="e.png"/></span>lle arrive. »</p>'
+            '<p>«\u202fElle arrive aussi. »</p>'
+            '</body>',
+        )
+        self.assertEqual(self.parser.get_chapters(" "), [
+            ("Chapter One", 'Chapter One MR. BENNET. "IT happened." e\u0301lan arrived. 𠮷野出發。 A new day. '
+             '“I HAVE been thinking.” “MY dear.” « Elle arrive. » « Elle arrive aussi. »'),
+        ])
+
+    def test_other_image_alts_are_not_read_as_drop_caps(self):
+        self.add_chapter(
+            "ordinary",
+            '<body><h1>Pictures</h1>'
+            '<p><img alt="M" src="icon.png"/>akes no sense.</p>'
+            '<p><span class="uncletra"><img alt="M" src="icon.png"/></span>Not marked.</p>'
+            '<p>See <span class="letra"><img alt="M" src="icon.png"/></span>the icon.</p>'
+            '<p><span class="letra"><img alt="Portrait" src="photo.png"/></span>Long alt.</p>'
+            '<p><img class="drop-cap" alt=" " src="space.png"/>Blank alt.</p>'
+            '<p><img class="drop-cap" alt="7" src="digit.png"/>Digit alt.</p>'
+            '<p><img class="drop-cap" alt="A" role="presentation" src="icon.png"/>Decorative.</p>'
+            '<p><span class="drop-cap"><img alt="H" hidden="" src="h.png"/></span>Hidden image.</p>'
+            '<p><span class="drop-cap" aria-hidden="true"><img alt="H" src="h.png"/></span>Hidden ancestor.</p>'
+            '<p><span class="letra" style="visibility: hidden"><img alt="H" src="h.png"/></span>Hidden style.</p>'
+            '<figure><p><span class="letra"><img alt="P" src="p.png"/></span>Portrait.</p></figure>'
+            '<p><span class="letra"><img alt="D" src="d.png"/>D</span>uplicate.</p>'
+            '<p><span class="letra"><img alt="M" src="m.png"/><img alt="R" src="r.png"/></span>ultiple.</p>'
+            '<p><span class="letra">“<img alt="«M" src="m.png"/></span>ixed cue.</p>'
+            '<p><img class="drop-cap" alt="X" src="x.png"/><br/>After break.</p>'
+            '<p><img class="drop-cap" alt="X" src="x.png"/></p>'
+            '</body>',
+        )
+        self.assertEqual(self.parser.get_chapters(" "), [
+            ("Pictures", "Pictures akes no sense. Not marked. See the icon. Long alt. Blank alt. "
+             "Digit alt. Decorative. Hidden image. Hidden ancestor. Hidden style. "
+             "Portrait. Duplicate. ultiple. “ixed cue. After break."),
+        ])
+
+    def test_drop_cap_skips_styles_and_dimensions_it_cannot_render(self):
+        for label, markup in [
+            ("calc alongside display", '<p><img class="drop-cap" alt="X" '
+             'style="display:none; width:calc(1em + 2px)"/>Prose.</p>'),
+            ("rgb alongside visibility", '<p><img class="drop-cap" alt="X" '
+             'style="visibility:hidden; color:rgb(12,34,56)"/>Prose.</p>'),
+            ("ancestor visibility", '<div style="visibility:hidden; scale:calc(1 + 1)">'
+             '<p><img class="drop-cap" alt="X"/>Prose.</p></div>'),
+            ("off-screen position", '<p><img class="drop-cap" alt="X" '
+             'style="position:absolute; top:-9999px"/>Prose.</p>'),
+            ("invalid override", '<p><img class="drop-cap" alt="X" '
+             'style="display:none; display:bogus"/>Prose.</p>'),
+            ("no opacity", '<p><img class="drop-cap" alt="X" style="opacity:0%"/>Prose.</p>'),
+            ("replaced display contents", '<p><img class="drop-cap" alt="X" '
+             'style="display:contents"/>Prose.</p>'),
+            ("collapsed sizing", '<p><img class="drop-cap" alt="X" '
+             'style="width:0; height:0"/>Prose.</p>'),
+            ("collapsed HTML dimensions", '<p><img class="drop-cap" alt="X" '
+             'width="0" height="0"/>Prose.</p>'),
+            ("wrapper content visibility", '<p><span class="letra" '
+             'style="display:inline-block; content-visibility:hidden"><img alt="X"/></span>Prose.</p>'),
+            ("document ancestor", '<body style="transform:scale(0)"><p><img class="drop-cap" alt="X"/>'
+             'Prose.</p></body>'),
+        ]:
+            self.add_chapter(label, markup)
+        self.add_chapter("visible", '<p><img class="drop-cap" alt="P" '
+                         'style="display:inline; width:1em"/>rose.</p>')
+        self.add_chapter("transparent style attribute",
+                         '<p><img class="drop-cap" alt="P" style="  "/>rose.</p>')
+        self.add_chapter("ordinary text", '<p>Prose <span style="display:none; width:calc(1em + 2px)">'
+                         'unaffected</span> by image rules.</p>')
+        self.assertEqual([text for _, text in self.parser.get_chapters(" ")],
+                         ["Prose."] * 11 + ["rose.", "Prose.", "Prose unaffected by image rules."])
+
+    def test_drop_cap_does_not_repeat_an_adjacent_text_initial(self):
+        self.add_chapter(
+            "fallback",
+            '<body><h1>Letters</h1>'
+            '<p><span class="letra"><img alt="M" src="m.png"/></span>'
+            '<span style="position:absolute; left:-9999px">M</span>arina arrived.</p>'
+            '<p><span class="letra"><img alt="e\u0301" src="e.png"/></span><span>é</span>lan.</p>'
+            '<p><span class="letra"><img alt="M" src="m.png"/></span><em>mm</em> said Marina.</p>'
+            '<p><span class="letra"><img alt="M" src="m.png"/></span>'
+            '<span><span style="position:absolute; left:-9999px">M</span>arina</span> left.</p>'
+            '<p><span class="letra"><img alt="e\u0301" src="e.png"/></span>'
+            '<span><em>é</em>lan</span> remained.</p>'
+            '<p><img class="drop-cap" alt="M" src="m.png"/>M<em>arina</em> returned.</p>'
+            '</body>',
+        )
+        self.assertEqual(self.parser.get_chapters(" "), [
+            ("Letters", "Letters Marina arrived. élan. Mmm said Marina. Marina left. "
+             "élan remained. Marina returned."),
+        ])
+
     def test_caption_after_image_and_break(self):
         self.add_chapter("a", '<body><h2><img/><br/><span class="caption">Plate</span>Story</h2></body>')
         self.assertEqual(self.parser.get_chapters(" "), [("Story", "PlateStory")])
