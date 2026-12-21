@@ -83,6 +83,7 @@ jobs:
         run: |
           gh run download "$RUN_ID" -n "image-$TAG"
           gh run download "$RUN_ID" -n "notes-$TAG"
+          sudo find /etc/apt/sources.list.d -mindepth 1 ! -name 'ubuntu.sources' -delete
           sudo apt-get update
           sudo apt-get install -y skopeo
       - &check_refs

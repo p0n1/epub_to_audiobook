@@ -40,7 +40,7 @@ jobs:
         with:
           version: "0.9.21"
       - name: Ensure FFmpeg is available
-        run: command -v ffmpeg && command -v ffprobe || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+        run: command -v ffmpeg && command -v ffprobe || (sudo find /etc/apt/sources.list.d -mindepth 1 ! -name 'ubuntu.sources' -delete && sudo apt-get update && sudo apt-get install -y ffmpeg)
       - run: uv sync --locked --python 3.11
       - run: uv run --offline --no-sync python -m tests.quality
 
@@ -143,7 +143,7 @@ jobs:
           uv export --locked --extra ui --no-dev --no-emit-project -o /tmp/requirements.txt
           python -m pip install -r /tmp/requirements.txt
       - name: Ensure FFmpeg is available
-        run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+        run: command -v ffmpeg && command -v ffprobe || (sudo find /etc/apt/sources.list.d -mindepth 1 ! -name 'ubuntu.sources' -delete && sudo apt-get update && sudo apt-get install -y ffmpeg)
       - name: Run unit tests
         shell: bash
         run: |
@@ -176,7 +176,7 @@ jobs:
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend run build
       - name: Ensure FFmpeg is available
-        run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+        run: command -v ffmpeg && command -v ffprobe || (sudo find /etc/apt/sources.list.d -mindepth 1 ! -name 'ubuntu.sources' -delete && sudo apt-get update && sudo apt-get install -y ffmpeg)
       - name: Verify production SPA
         shell: bash
         run: |
