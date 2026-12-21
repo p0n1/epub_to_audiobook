@@ -153,6 +153,7 @@ class TestHandleArgs(unittest.TestCase):
     @patch("subprocess.run")
     def test_doctor_json(self, run, generator):
         run.return_value.returncode = 0
+        run.return_value.stdout = b'{"streams": [{"codec_name": "pcm_s16le"}]}'
         with patch("sys.argv", ["program", "--json", "--doctor"]), patch("sys.stdout", new_callable=io.StringIO) as out:
             self.assertEqual(main(), 0)
             self.assertEqual(json.loads(out.getvalue()), {
@@ -160,7 +161,7 @@ class TestHandleArgs(unittest.TestCase):
                 "python": {"version": ".".join(map(str, sys.version_info[:3])), "minimum": "3.11.5", "ok": True},
             })
         generator.assert_not_called()
-        self.assertEqual([c.args[0] for c in run.call_args_list], [["ffmpeg", "-version"], ["ffprobe", "-version"]])
+        self.assertEqual([c.args[0][:2] for c in run.call_args_list], [["ffmpeg", "-version"], ["ffprobe", "-v"]])
         self.assertTrue(all(c.kwargs["timeout"] == 5 for c in run.call_args_list))
 
     @patch("audiobook_generator.cli.get_supported_tts_providers", side_effect=AssertionError)
@@ -169,6 +170,7 @@ class TestHandleArgs(unittest.TestCase):
     @patch("subprocess.run")
     def test_doctor_old_python_without_provider_discovery(self, run, providers):
         run.return_value.returncode = 0
+        run.return_value.stdout = b'{"streams": [{"codec_name": "pcm_s16le"}]}'
         with patch("sys.stdout", new_callable=io.StringIO) as out:
             self.assertEqual(main(), 1)
         data = json.loads(out.getvalue())

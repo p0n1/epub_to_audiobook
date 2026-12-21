@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 
 FFMPEG = ["ffmpeg", "-nostdin", "-y", "-xerror", "-v", "error"]
 FFMPEG_TIMEOUT = 3600
+AUDIO_PROBE_BASE_ENTRIES = "format=duration,format_name:stream=codec_name,sample_rate,channels,channel_layout,duration_ts,time_base,bits_per_raw_sample,bits_per_sample,extradata_hash"
+AUDIO_PROBE_ENTRIES = f"{AUDIO_PROBE_BASE_ENTRIES}:packet_side_data=side_data_type"
 RAW_FORMATS = {"pcm", "alaw", "mulaw", "g722", "amr", "silk"}
 # AMR is concatenated directly but still decoded for validation.
 HEADERLESS_FORMATS = RAW_FORMATS - {"amr"}
@@ -164,22 +166,46 @@ def validate_playable_audio(file_path, cancel_event=None, timeout=FFMPEG_TIMEOUT
         raise ValueError(f"No decodable audio in {path.name}") from exc
 
 
-def probe_audio_stream(file_path: str, cancel_event: Event | None = None, timeout: float = 60.0) -> dict:
-    """Read stream compatibility fields and container duration (which may include padding)."""
-    command = [
+def probe_command(input_arg: str, *, include_packet_side_data: bool = True) -> list[str]:
+    entries = AUDIO_PROBE_ENTRIES if include_packet_side_data else AUDIO_PROBE_BASE_ENTRIES
+    return [
         "ffprobe", "-v", "error", "-select_streams", "a:0", "-read_intervals", "%+#1",
-        "-show_entries", "format=duration,format_name:stream=codec_name,sample_rate,channels,channel_layout,duration_ts,time_base,"
-        "bits_per_raw_sample,bits_per_sample,extradata_hash:packet_side_data=side_data_type",
-        "-show_data_hash", "sha256", "-of", "json", "-i", str(Path(file_path).absolute()),
+        "-show_entries", entries, "-show_data_hash", "sha256", "-of", "json", "-i", input_arg,
     ]
+
+
+def _run_probe(input_arg, include_packet_side_data, cancel_event, timeout):
+    command = probe_command(input_arg, include_packet_side_data=include_packet_side_data)
     with TemporaryFile() as output:
         _run(command, cancel_event, timeout, output)
         output.seek(0)
-        info = json.load(output)
+        return json.load(output)
+
+
+def probe_audio_stream(file_path: str, cancel_event: Event | None = None, timeout: float = 60.0) -> dict:
+    """Read stream compatibility fields and container duration (which may include padding)."""
+    input_arg = str(Path(file_path).absolute())
+    fallback = False
+    fallback_error = None
+    try:
+        info = _run_probe(input_arg, True, cancel_event, timeout)
+    except subprocess.CalledProcessError as exc:
+        stderr = exc.stderr or ""
+        unsupported = "packet_side_data" in stderr and (
+            "No match for section" in stderr or "Invalid argument" in stderr or "Failed to set value" in stderr
+        )
+        if not unsupported:
+            raise
+        info = _run_probe(input_arg, False, cancel_event, timeout)
+        fallback = True
+        fallback_error = exc
     if not info.get("streams"):
-        raise ValueError(f"No audio stream in {file_path}")
+        error = ValueError(f"No audio stream in {file_path}")
+        if fallback_error is not None:
+            raise error from fallback_error
+        raise error
     stream = info["streams"][0]
-    stream["skip_samples"] = any(
+    stream["skip_samples"] = fallback or any(
         side.get("side_data_type") == "Skip Samples"
         for packet in info.get("packets", []) for side in packet.get("side_data_list", [])
     )

@@ -1,16 +1,28 @@
 """Local audio tool checks for diagnostics and planned conversions."""
 
+import io
+import json
 import subprocess
+import wave
 from pathlib import Path
 
 from audiobook_generator.core.audio_io import (
     HEADERLESS_FORMATS,
     RAW_FORMATS,
     check_cancelled,
+    probe_command,
 )
 
 TOOLS = ("ffmpeg", "ffprobe")
 INSTALL_HINT = "Install FFmpeg (including ffprobe) and add its bin directory to PATH."
+
+_wav = io.BytesIO()
+with wave.open(_wav, "wb") as _writer:
+    _writer.setnchannels(1)
+    _writer.setsampwidth(2)
+    _writer.setframerate(8000)
+    _writer.writeframes(b"\0\0" * 8)
+_PROBE_WAV = _wav.getvalue()
 
 
 class AudioToolsUnavailable(RuntimeError):
@@ -19,11 +31,22 @@ class AudioToolsUnavailable(RuntimeError):
 
 def available(tool: str) -> bool:
     try:
+        if tool == "ffprobe":
+            result = subprocess.run(
+                probe_command("pipe:0", include_packet_side_data=False), input=_PROBE_WAV,
+                timeout=5, shell=False, capture_output=True,
+            )
+            if result.returncode != 0:
+                return False
+            if not isinstance(result.stdout, (str, bytes, bytearray)):
+                return False
+            info = json.loads(result.stdout)
+            return bool(info.get("streams"))
         result = subprocess.run(
             [tool, "-version"], timeout=5, stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, shell=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return False
     return result.returncode == 0
 
@@ -49,7 +72,10 @@ def require_tools(job, chapters):
     if not package and (config.tts not in ("azure", "openai") or extension in RAW_FORMATS):
         return
     if not checked_available("ffprobe", job.cancel_event) and (package or _needs_merge(job, chapters)):
-        raise AudioToolsUnavailable(f"ffprobe unavailable. {INSTALL_HINT}")
+        raise AudioToolsUnavailable(
+            f"ffprobe unavailable or incompatible. {INSTALL_HINT} "
+            "A build supporting audio-stream JSON probing is required."
+        )
 
 
 def _needs_merge(job, chapters):

@@ -1,14 +1,17 @@
 import ast
 import io
+import os
+import shutil
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from audiobook_generator.core import audio_io
+from audiobook_generator.core import audio_io, audio_tools
 from tests.test_utils import wav_tone
 
 
@@ -45,6 +48,64 @@ class TestAudioIO(unittest.TestCase):
         with patch.object(subprocess, "Popen") as spawn, self.assertRaises(InterruptedError):
             audio_io.probe_audio_stream("missing", cancel)
         spawn.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("ffprobe"), "requires ffprobe")
+    def test_real_ffprobe_is_available(self):
+        self.assertTrue(audio_tools.available("ffprobe"))
+
+    @unittest.skipUnless(shutil.which("ffprobe"), "requires ffprobe")
+    def test_old_ffprobe_packet_side_data_fallback_and_decode_merge(self):
+        real_ffprobe = shutil.which("ffprobe")
+        wrapper = self.root / "ffprobe"
+        wrapper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            f"real = {real_ffprobe!r}\n"
+            "if any('packet_side_data' in arg for arg in sys.argv[1:]):\n"
+            "    sys.stderr.write(\"No match for section 'packet_side_data'\\n\")\n"
+            "    sys.stderr.write(\"Failed to set value ... for option 'show_entries': Invalid argument\\n\")\n"
+            "    raise SystemExit(1)\n"
+            "os.execv(real, [real, *sys.argv[1:]])\n",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        first = self.root / "first.wav"
+        second = self.root / "second.wav"
+        first.write_bytes(wav_tone(8000, 440).getvalue())
+        second.write_bytes(wav_tone(8000, 660).getvalue())
+        with patch.dict(os.environ, PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}"):
+            self.assertTrue(audio_tools.available("ffprobe"))
+            stream = audio_io.probe_audio_stream(first)
+            self.assertTrue(stream["skip_samples"])
+            output = self.root / "merged.wav"
+            audio_io.merge_audio_segments(
+                [io.BytesIO(first.read_bytes()), io.BytesIO(second.read_bytes())],
+                output, "wav", force_decode_merge=False,
+            )
+        audio_io.validate_playable_audio(output)
+
+    @unittest.skipUnless(shutil.which("ffprobe"), "requires ffprobe")
+    def test_broken_ffprobe_is_unavailable(self):
+        wrapper = self.root / "ffprobe"
+        wrapper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "if '-show_data_hash' in sys.argv:\n"
+            "    raise SystemExit(1)\n"
+            "print('{}')\n",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        config = SimpleNamespace(preview=False, output_m4b=True, tts="azure")
+        job = SimpleNamespace(
+            config=config, standalone=False, indices=[1], skips=set(),
+            expected={"1": {"filename": "chapter.wav"}}, ffmpeg_available=True,
+            cancel_event=Event(),
+        )
+        with patch.dict(os.environ, PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}"):
+            self.assertFalse(audio_tools.available("ffprobe"))
+            with self.assertRaises(audio_tools.AudioToolsUnavailable):
+                audio_tools.require_tools(job, [])
 
     def test_interrupted_copy_never_retries_decode(self):
         stream = {"codec_name": "pcm_s16le", "skip_samples": False, "duration_ms": 100}

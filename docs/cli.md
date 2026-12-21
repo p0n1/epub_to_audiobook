@@ -33,10 +33,13 @@ epub-to-audiobook --doctor --json
 
 You can also [check both tools manually](installation.md#install-ffmpeg).
 The check runs locally. Exit code `0` means Python meets the minimum
-version and both tools answered `-version`. Code `1` means a check failed.
+version, `ffmpeg` answered `-version`, and `ffprobe` accepted the required
+audio-stream JSON probe against a tiny WAV. Code `1` means a check failed.
 With `--json`, both outcomes write one object to stdout. Check `ok`,
 `python` (`version`, `minimum`, `ok`), `ffmpeg` and `ffprobe`. Code `2` means
-invalid arguments. The check does not test provider access or individual codecs.
+invalid arguments. Older FFmpeg builds missing `packet_side_data`, such as
+Ubuntu 22.04's FFmpeg 4.4, automatically use decode merging and still package
+M4B output. The check does not test provider access or individual codecs.
 
 You can still preview a book or export its text if either tool is missing.
 For conversion, the CLI checks the tools needed by the selected chapters

@@ -255,7 +255,7 @@ def handle_args():
 
     parser.add_argument(
         "--voice_name",
-        help="Voice for the selected provider. See --list_voices.",
+        help="Voice for the selected provider. Piper uses --model_name with the full model ID from --list_voices.",
     )
 
     parser.add_argument(
@@ -265,7 +265,7 @@ def handle_args():
 
     parser.add_argument(
         "--model_name",
-        help="Various TTS providers has different neural model names",
+        help="Provider model name. For Piper, use the full model ID shown by --list_voices.",
     )
 
     openai_tts_group = parser.add_argument_group(title="openai specific")

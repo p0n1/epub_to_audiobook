@@ -1,5 +1,10 @@
 # Installation
 
+`--doctor` performs a real `ffprobe` audio-stream JSON probe, rather than only
+checking `ffprobe -version`. Older builds missing `packet_side_data`, including
+Ubuntu 22.04's FFmpeg 4.4, automatically fall back to decode merging and can
+still package M4B output.
+
 ## Install from PyPI with uv
 
 We recommend [PyPI](https://pypi.org/project/epub-to-audiobook/) on Windows,
