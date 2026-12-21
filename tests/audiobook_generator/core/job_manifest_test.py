@@ -57,44 +57,31 @@ class ManifestTests(unittest.TestCase):
     def snapshot(self):
         return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.folder.iterdir()}
 
-    def test_caption_mode_legacy_fingerprint_and_conflicts(self):
+    def test_parser_defaults_and_version(self):
+        options = job_manifest.synthesis_options(self.config, None)
+        self.assertEqual(options["parser_version"], 2)
+        self.assertEqual(options["caption_mode"], "keep")
+        self.assertIsNone(options["max_chapter_chars"])
+
+    def test_chapter_options_manifest_conflicts_and_reuse(self):
         self.config.chapter_end = 1
         self.convert()
-        legacy = self.manifest()
-        self.assertNotIn("caption_mode", legacy["synthesis"])
-        self.assertEqual(legacy["synthesis_fingerprint"],
-                         "e517fac4e1083d4a65bb939178686421723723f24d1890068466d4517bae2811")
         self.config.skip_existing = True
         self.convert()
         self.speak.assert_called_once()
-        for mode in ("remove", "keep"):
-            self.config.caption_mode = mode
-            with self.assertRaises(job_manifest.ManifestConflict) as error:
-                self.convert()
-            self.assertEqual(error.exception.changed_fields, ("caption_mode",))
-            self.config.skip_existing = False
-            self.convert()
-            self.config.skip_existing = True
-
-    def test_max_chapter_chars_manifest_conflicts_and_reuse(self):
-        self.config.chapter_end = 1
-        self.convert()
-        legacy = self.manifest()
-        self.assertNotIn("max_chapter_chars", legacy["synthesis"])
-        self.assertEqual(legacy["synthesis_fingerprint"],
-                         "e517fac4e1083d4a65bb939178686421723723f24d1890068466d4517bae2811")
-        for limit in (120, 200, None):
-            self.config.max_chapter_chars = limit
-            self.config.skip_existing = True
-            with self.assertRaises(job_manifest.ManifestConflict) as error:
-                self.convert()
-            self.assertEqual(error.exception.changed_fields, ("max_chapter_chars",))
-            self.config.skip_existing = False
-            self.convert()
-            self.speak.reset_mock()
-            self.config.skip_existing = True
-            self.convert()
-            self.speak.assert_not_called()
+        for field, values in (("caption_mode", ("remove", "keep")), ("max_chapter_chars", (120, 200, None))):
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    setattr(self.config, field, value)
+                    with self.assertRaises(job_manifest.ManifestConflict) as error:
+                        self.convert()
+                    self.assertEqual(error.exception.changed_fields, (field,))
+                    self.config.skip_existing = False
+                    self.convert()
+                    self.speak.reset_mock()
+                    self.config.skip_existing = True
+                    self.convert()
+                    self.speak.assert_not_called()
 
     def test_audio_tools_before_confirmation(self):
         self.parser.get_chapters.return_value = [("A", "x" * 3100)]
@@ -150,14 +137,15 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaises(job_manifest.UnsafeDefaultOutput):
             self.convert()
 
-        text_path.write_text(marked)
+        text_path.write_text(f" {BREAK_MARKER} ".join(paragraphs))
         saved = self.manifest()
-        saved["output_hashes"][text_path.name] = hashlib.sha256(marked.encode()).hexdigest()
+        saved["output_hashes"][text_path.name] = job_manifest.file_digest(text_path)
         self.path.write_text(json.dumps(saved))
         self.config.skip_existing = False
         self.assertEqual(self.convert().status, "succeeded")
         self.assertEqual(text_path.read_text(), plain)
-        self.assertEqual(self.manifest()["output_hashes"][text_path.name], hashlib.sha256(plain.encode()).hexdigest())
+        self.assertEqual(self.manifest()["output_hashes"][text_path.name], job_manifest.file_digest(text_path))
+        self.assertEqual(self.manifest()["chapters"]["1"]["text_sha256"], hashlib.sha256(plain.encode()).hexdigest())
         self.assertEqual(self.convert().status, "succeeded")
 
     @patch("audiobook_generator.core.audio_tools.available", side_effect=[False, True])

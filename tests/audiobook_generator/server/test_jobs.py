@@ -910,25 +910,16 @@ class JobTests(Base):
         child = self.submit({}, url=first["detail_url"] + "/retry")
         self.wait(child["detail_url"])
 
-    def test_legacy_idempotency_digest_before_chapter_options(self):
-        from audiobook_generator.core.job_manifest import fingerprint
-        from audiobook_generator.server.models import CreateJobRequest
-
+    def test_chapter_options_idempotency(self):
         self.upload()
         body = dict(book_id=self.bid)
-        job = self.submit(body, key="legacy")
-        legacy = CreateJobRequest(**body).model_dump(
-            exclude={"quote_fingerprint": True, "parse": {"caption_mode", "max_chapter_chars"}}
-        )
-        self.app.state.manager.db.execute(
-            "UPDATE idempotency SET digest=? WHERE scope='create' AND key='legacy'",
-            (fingerprint(legacy),),
-        )
-        replay = self.submit(body, key="legacy")
+        job = self.submit(body, key="options")
+        defaults = {"caption_mode": "keep", "max_chapter_chars": None}
+        replay = self.submit(dict(body, parse=defaults), key="options")
         self.assertEqual(replay["job_id"], job["job_id"])
         for parse in ({"caption_mode": "remove"}, {"max_chapter_chars": 500}):
             with self.subTest(parse=parse):
-                error = self.submit(dict(body, parse=parse), key="legacy", expected=409)
+                error = self.submit(dict(body, parse=parse), key="options", expected=409)
                 self.assertEqual(error["error"]["code"], "idempotency_conflict")
 
     def test_racing_idempotency_and_ownership(self):

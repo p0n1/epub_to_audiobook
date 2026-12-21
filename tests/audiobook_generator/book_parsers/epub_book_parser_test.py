@@ -13,7 +13,7 @@ from ebooklib import epub
 from audiobook_generator.book_parsers.base_book_parser import get_book_parser
 from audiobook_generator.book_parsers.epub_book_parser import EpubBookParser
 from audiobook_generator.core.cover_image import CoverImage
-from audiobook_generator.utils.pauses import MarkedText, plain_text
+from audiobook_generator.utils.pauses import MarkedText, synthesis_text
 from tests.test_utils import get_azure_config
 
 _FIXTURE_PATH = 'examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub'
@@ -225,7 +225,7 @@ class TestEpubParserRegressions(unittest.TestCase):
                          [f"{original.display_title} (part {k})" for k in range(1, 4)])
         self.assertTrue(all(isinstance(c.text, MarkedText) for c in parts))
         self.assertEqual(parts[0].text.paragraphs, tuple(paragraphs[:2]))
-        self.assertEqual("\n\n".join(plain_text(c.text) for c in parts), plain_text(original.text))
+        self.assertEqual("\n\n".join(c.text for c in parts), original.text)
         keys = [c.boundary_key for c in parts]
         self.assertEqual(len(set(keys)), 3)
         again = self.parser.get_parsed_chapters("|")
@@ -1308,22 +1308,24 @@ class TestEpubParserRegressions(unittest.TestCase):
                          "<div>中文</div><blockquote>“Done!”</blockquote><ul><li>End</li></ul></body>")
         for mode in ("single", "double", "none"):
             self.config.newline_mode = mode
-            for marker, separator in (("   ", "\n\n"), (". ", "\n\n"), (" @BRK#", " @BRK# ")):
+            wrap = "\n\n" if mode == "single" else " "
+            expected = "\n\n".join(["Heading", "Word" + wrap + "wrap", "Next", "中文", "“Done!”", "End"])
+            for marker in ("   ", ". ", " @BRK#"):
                 with self.subTest(mode=mode, marker=marker):
                     chapter, = self.parser.get_parsed_chapters(marker)
-                    wrap = separator if mode == "single" else " "
-                    self.assertEqual(chapter.text, separator.join([
-                        "Heading", "Word" + wrap + "wrap", "Next", "中文", "“Done!”", "End",
-                    ]))
+                    self.assertEqual(chapter.text, expected)
+                    if marker == " @BRK#":
+                        self.assertEqual(synthesis_text(chapter.text, "@BRK#"),
+                                         (expected.replace("\n\n", " @BRK# "), "@BRK#"))
 
     def test_literal_markers_and_heading_breaks_are_distinct(self):
-        from audiobook_generator.utils.pauses import synthesis_text
         self.add_chapter("a", "<body><h1>Chapter<br/>One</h1><p>Literal @BRK# here</p></body>")
         chapter, = self.parser.get_parsed_chapters(" @BRK#")
         self.assertEqual(chapter.display_title, "Chapter One")
-        self.assertEqual(chapter.text, "Chapter @BRK# One @BRK# Literal @BRK# here")
+        self.assertEqual(chapter.text, "Chapter\n\nOne\n\nLiteral @BRK# here")
         text, marker = synthesis_text(chapter.text, "@BRK#")
-        self.assertEqual(text.split(marker), ["Chapter", "One", "Literal @BRK# here"])
+        self.assertNotIn(marker, chapter.text)
+        self.assertEqual(text.split(f" {marker} "), ["Chapter", "One", "Literal @BRK# here"])
         self.config.title_mode = "first_few"
         self.assertEqual(self.parser.get_parsed_chapters(" @BRK#")[0].display_title,
                          "Chapter One Literal here")

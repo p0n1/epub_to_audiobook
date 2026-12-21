@@ -55,7 +55,6 @@ from audiobook_generator.utils.filename_sanitizer import (
     make_safe_filename,
     plan_chapter_paths,
 )
-from audiobook_generator.utils.pauses import plain_text
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +166,7 @@ def _process_chapter(
 ) -> tuple[str, str | None]:
     if config.output_text:
         with stage_atomic_output(paths.text) as staged:
-            staged.write_text(plain_text(text), encoding="utf-8")
+            staged.write_text(text, encoding="utf-8")
         if on_text is not None:
             on_text(paths.text)
     if config.preview:
@@ -366,7 +365,7 @@ class ConversionService:
         chapter_info = []
         for idx in indices:
             chapter = chapters[idx - 1]
-            text = plain_text(chapter.text)
+            text = chapter.text
             chapter_info.append(ChapterInfo(idx, chapter.display_title, len(text), text[:200]))
         total_chars = sum(chapter.char_count for chapter in chapter_info)
         billable = sum(ch.char_count for ch in chapter_info if ch.idx not in skipped)

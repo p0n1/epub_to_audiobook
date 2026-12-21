@@ -267,13 +267,6 @@ class JobManager:
         # Preserve pre-fingerprint idempotency records for legacy clients.
         if request.quote_fingerprint is None:
             del payload["quote_fingerprint"]
-        # Older create requests predate these defaults. Retries have no parse options.
-        if "parse" in payload:
-            parse = payload["parse"]
-            if parse["caption_mode"] == "keep":
-                del parse["caption_mode"]
-            if parse["max_chapter_chars"] is None:
-                del parse["max_chapter_chars"]
         digest = fingerprint(payload)
         with self.admission:
             with self.db.read() as conn:

@@ -25,7 +25,6 @@ from audiobook_generator.utils.filename_sanitizer import (
     ChapterPaths,
     make_safe_filename,
 )
-from audiobook_generator.utils.pauses import plain_text
 
 if TYPE_CHECKING:
     from audiobook_generator.core.conversion_service import ConversionResult
@@ -59,16 +58,12 @@ def input_hashes(config: GeneralConfig) -> tuple[str, str | None]:
 def synthesis_options(config: GeneralConfig, rules_hash: str | None) -> dict:
     """Allowlist only. Keep secrets, runtime objects and operational settings out."""
     options = {name: getattr(config, name) for name in (
-        "newline_mode", "title_mode", "footnote_mode", "remove_endnotes",
+        "newline_mode", "title_mode", "footnote_mode", "caption_mode", "max_chapter_chars",
+        "remove_endnotes",
         "remove_reference_numbers", "remove_urls", "zh_convert", "language",
         "tts", "model_name", "voice_name", "output_format", "speed", "voice_rate",
         "voice_volume", "voice_pitch", "break_duration", "use_pydub_merge",
     )}
-    # Keep pre-caption manifests reusable with the default settings.
-    if config.max_chapter_chars is not None:
-        options["max_chapter_chars"] = config.max_chapter_chars
-    if config.caption_mode != "keep":
-        options["caption_mode"] = config.caption_mode
     endpoint = None
     if config.tts == "openai":
         endpoint = getattr(getattr(config, "_openai_endpoint", None), "url", None) or config.openai_base_url
@@ -92,7 +87,7 @@ def synthesis_options(config: GeneralConfig, rules_hash: str | None) -> dict:
             options["model_sha256"] = file_digest(model) if model.is_file() else None
             options["metadata_sha256"] = file_digest(metadata) if metadata.is_file() else None
     # Bump the relevant version when changing parsing, chunking or encoding semantics.
-    options.update(parser_version=1, chunking_version=1, encoding_version=1,
+    options.update(parser_version=2, chunking_version=1, encoding_version=1,
                    endpoint_sha256=fingerprint(endpoint), rules_sha256=rules_hash,
                    instructions_sha256=digest((config.instructions or "").encode()))
     return options
@@ -196,7 +191,7 @@ class JobManifest:
                 selected = set(indices)
                 for ch in chapters:
                     if ch.idx in selected:
-                        content = plain_text(ch.text).replace("\n", os.linesep).encode()
+                        content = ch.text.replace("\n", os.linesep).encode()
                         self.targets[Path(paths[ch.idx].text).name] = digest(content)
             if not config.preview:
                 self.targets.update((Path(paths[i].audio).name, None) for i in indices)
@@ -283,9 +278,6 @@ class JobManifest:
             if previous["synthesis_fingerprint"] != self.data["synthesis_fingerprint"]:
                 if self.config.skip_existing:
                     changed = [k for k, v in self.data["synthesis"].items() if k not in options or fingerprint(options[k]) != fingerprint(v)]
-                    for field in ("caption_mode", "max_chapter_chars"):
-                        if field in options and field not in self.data["synthesis"]:
-                            changed.append(field)
                     raise conflict("synthesis changed: " + ", ".join(changed), changed_fields=changed)
             elif self.hashes[0] != UNVERIFIED:
                 records = previous["chapters"]
