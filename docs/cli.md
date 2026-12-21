@@ -212,6 +212,11 @@ JSON runs requiring confirmation decline on noninteractive stdin. Use
 
 ## Text preparation
 
+For EPUBs, `--caption_mode` accepts `keep` (default) or `remove`.
+Both modes exclude recognized illustration captions and credits from chapter titles.
+`remove` also omits them from narration, including illustration copyright lines.
+Other front and back matter is unaffected by this setting.
+
 Use `--footnote_mode inline` to read notes at their citations or `--footnote_mode remove` to omit them. For academic texts, try `--remove_urls`, `--remove_reference_numbers` and `--remove_endnotes` with `--preview --output_text` before synthesis. With the `zh` extra, use `--zh_convert t2s` for simplified Chinese or `--zh_convert s2t` for traditional Chinese.
 
 Use `--newline_mode single`, `double` (default) or `none` for source newlines within a block. HTML headings, blocks and line breaks still create breaks. Azure and Edge support timed pauses. Other voices may interpret punctuation differently.

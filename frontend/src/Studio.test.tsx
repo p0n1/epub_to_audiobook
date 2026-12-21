@@ -354,6 +354,9 @@ it("uploads, re-inspects, quotes disjoint chapters and reuses a key only on tran
   fireEvent.click(screen.getByLabelText(/I accept/));
   expect(button).toBeEnabled();
   fireEvent.click(screen.getByText("Text & pronunciation"));
+  const captions = screen.getByLabelText("Illustration captions");
+  expect(captions).toHaveValue("keep");
+  fireEvent.change(captions, { target: { value: "remove" } });
   fireEvent.change(screen.getByLabelText(/Footnotes/), {
     target: { value: "inline" },
   });
@@ -380,7 +383,7 @@ it("uploads, re-inspects, quotes disjoint chapters and reuses a key only on tran
     chapter_indices: [1, 3],
     quote_fingerprint: quote.quote_fingerprint,
     inspection_id: "i2",
-    parse: { footnote_mode: "inline" },
+    parse: { footnote_mode: "inline", caption_mode: "remove" },
     acknowledge_cost: true,
   });
 });

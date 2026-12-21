@@ -64,6 +64,9 @@ def synthesis_options(config: GeneralConfig, rules_hash: str | None) -> dict:
         "tts", "model_name", "voice_name", "output_format", "speed", "voice_rate",
         "voice_volume", "voice_pitch", "break_duration", "use_pydub_merge",
     )}
+    # Keep pre-caption manifests reusable with the default settings.
+    if config.caption_mode != "keep":
+        options["caption_mode"] = config.caption_mode
     endpoint = None
     if config.tts == "openai":
         endpoint = getattr(getattr(config, "_openai_endpoint", None), "url", None) or config.openai_base_url
@@ -278,6 +281,8 @@ class JobManifest:
             if previous["synthesis_fingerprint"] != self.data["synthesis_fingerprint"]:
                 if self.config.skip_existing:
                     changed = [k for k, v in self.data["synthesis"].items() if k not in options or fingerprint(options[k]) != fingerprint(v)]
+                    if "caption_mode" in options and "caption_mode" not in self.data["synthesis"]:
+                        changed.append("caption_mode")
                     raise conflict("synthesis changed: " + ", ".join(changed), changed_fields=changed)
             elif self.hashes[0] != UNVERIFIED:
                 records = previous["chapters"]

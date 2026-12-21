@@ -79,6 +79,7 @@ export const job: Detail = {
   config: {
     parse: {
       ...initialParse,
+      caption_mode: "keep",
       footnote_mode: "inline",
       search_and_replace_text: "abc == def",
     },

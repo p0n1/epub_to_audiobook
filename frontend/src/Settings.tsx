@@ -7,6 +7,7 @@ export const initialParse: ParseOptions = {
   title_mode: "auto",
   newline_mode: "double",
   footnote_mode: "keep",
+  caption_mode: "keep",
   zh_convert: "none",
   remove_endnotes: false,
   remove_reference_numbers: false,
@@ -25,6 +26,7 @@ export const modes = {
   title_mode: ["auto", "tag_text", "first_few"],
   newline_mode: ["single", "double", "none"],
   footnote_mode: ["keep", "remove", "inline"],
+  caption_mode: ["keep", "remove"],
   zh_convert: ["none", "t2s", "s2t"],
 } as const;
 export function Parsing({
@@ -43,6 +45,7 @@ export function Parsing({
     title_mode: t("Chapter titles", "章节标题"),
     newline_mode: t("Line breaks", "换行方式"),
     footnote_mode: t("Footnotes", "脚注"),
+    caption_mode: t("Illustration captions", "插图图注"),
     zh_convert: t("Chinese conversion", "中文转换"),
   };
   async function load(file: File) {

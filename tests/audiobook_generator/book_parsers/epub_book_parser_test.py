@@ -669,6 +669,52 @@ class TestEpubParserRegressions(unittest.TestCase):
              "élan remained. Marina returned."),
         ])
 
+    def test_pg1342_illustrations(self):
+        caption = "I hope Mr. Bingley will like it"
+        credit = "[Copyright 1894 by George Allen.]"
+        story = "The copyright was discussed."
+        self.add_chapter("ii", f'<body><h2><img/><br/><span class="caption">{caption}</span>'
+                         f'<br/>CHAPTER II.</h2><p><img class="dropcap" alt="T"/>he copyright was discussed.</p></body>')
+        self.add_chapter("iii", '<body><div class="figcenter"><img/><p>He rode a black horse.</p></div>'
+                         f'<p>{credit}</p><h2>CHAPTER III.</h2><p>{story}</p></body>')
+        self.book.toc = [epub.Link("ii.xhtml", caption + " CHAPTER II."),
+                         epub.Link("iii.xhtml", "He rode a black horse. CHAPTER III.")]
+        for mode in ("keep", "remove"):
+            with self.subTest(mode=mode):
+                self.config.caption_mode = mode
+                self.assertEqual(self.parser.get_chapters("|"), [
+                    ("CHAPTER II.", (caption + "|" if mode == "keep" else "") + "CHAPTER II.|" + story),
+                    ("CHAPTER III.", (f"He rode a black horse.|{credit}|" if mode == "keep" else "")
+                     + "CHAPTER III.|" + story),
+                ])
+
+    def test_illustration_credit_does_not_consume_following_text(self):
+        self.add_chapter("a", '<body><div class="figleft"><img/><span class="figcaption">View</span></div>'
+                         '<h2>Copyright 1894 by George Allen.<br/>CHAPTER IV.</h2>'
+                         '<div class="figright"><img/></div><p>Copyright 1894 by Allen. We read on.</p></body>')
+        self.config.caption_mode = "remove"
+        self.assertEqual(self.parser.get_chapters("|"), [
+            ("CHAPTER IV.", "CHAPTER IV.|Copyright 1894 by Allen. We read on."),
+        ])
+
+    def test_caption_only_label_and_credit_context(self):
+        self.add_chapter("a", '<body><figure><img/><figcaption>Plate</figcaption></figure>'
+                         '<p>Illustration by Jane Doe.</p><p>Story begins.</p><p>Copyright 1894 by Author.</p></body>')
+        self.book.toc = [epub.Link("a.xhtml", "Plate")]
+        for mode in ("auto", "tag_text", "first_few"):
+            self.config.title_mode = mode
+            self.assertEqual(self.parser.get_chapters(" ")[0][0], "Story begins. Copyright 1894 by Author.")
+        self.config.caption_mode = "remove"
+        self.assertEqual(self.parser.get_chapters(" ")[0][1], "Story begins. Copyright 1894 by Author.")
+
+    def test_epub2_license_title_after_boilerplate_removal(self):
+        license_title = "THE FULL PROJECT GUTENBERG™ LICENSE"
+        self.add_chapter("a", f'<html><head><title>{license_title}</title></head><body>'
+                         f'<div class="pg-boilerplate">{license_title}</div><p>Story begins.</p></body></html>')
+        for mode in ("auto", "tag_text"):
+            self.config.title_mode = mode
+            self.assertEqual(self.parser.get_chapters(" "), [("Story begins.", "Story begins.")])
+
     def test_caption_after_image_and_break(self):
         self.add_chapter("a", '<body><h2><img/><br/><span class="caption">Plate</span>Story</h2></body>')
         self.assertEqual(self.parser.get_chapters(" "), [("Story", "PlateStory")])

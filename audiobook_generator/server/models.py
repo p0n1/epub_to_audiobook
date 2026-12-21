@@ -66,6 +66,7 @@ class ParseOptions(Model):
     title_mode: Literal["auto", "tag_text", "first_few"] = "auto"
     newline_mode: Literal["single", "double", "none"] = "double"
     footnote_mode: Literal["keep", "remove", "inline"] = "keep"
+    caption_mode: Literal["keep", "remove"] = "keep"
     zh_convert: Literal["none", "t2s", "s2t"] = "none"
     remove_endnotes: bool = False
     remove_reference_numbers: bool = False

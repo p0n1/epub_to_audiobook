@@ -39,6 +39,7 @@ class GeneralConfig:
     remove_reference_numbers: bool | None = None
     remove_urls: bool = False
     footnote_mode: str = "keep"
+    caption_mode: str = "keep"
     zh_convert: str = "none"
     search_and_replace_file: str | None = None
 
@@ -85,3 +86,5 @@ class GeneralConfig:
                 elif option.type == float | None:
                     value = float(value)
             setattr(self, option.name, value)
+        if self.caption_mode not in ("keep", "remove"):
+            raise ValueError(f"Invalid caption mode: {self.caption_mode}")

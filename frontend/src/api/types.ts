@@ -71,6 +71,7 @@ export interface ParseOptions {
   title_mode: "auto" | "tag_text" | "first_few";
   newline_mode: "single" | "double" | "none";
   footnote_mode: "keep" | "remove" | "inline";
+  caption_mode: "keep" | "remove";
   zh_convert: "none" | "t2s" | "s2t";
   remove_endnotes: boolean;
   remove_reference_numbers: boolean;

@@ -753,17 +753,19 @@ raise SystemExit(main())
         self.assertIsNone(config.filename_template)
         self.assertFalse(config.remove_urls)
         self.assertFalse(config.output_m4b)
+        self.assertEqual(config.caption_mode, 'keep')
         self.assertEqual(config.footnote_mode, 'keep')
         self.assertEqual(config.zh_convert, 'none')
 
     @patch('sys.argv', [
         'program', 'input_file.epub', 'output_folder', '--remove_urls',
-        '--footnote_mode', 'inline', '--zh_convert', 't2s', '--filename_template', '{idx:04d} - {title}',
+        '--caption_mode', 'remove', '--footnote_mode', 'inline', '--zh_convert', 't2s', '--filename_template', '{idx:04d} - {title}',
     ])
     def test_epub_cleanup_args(self):
         config = handle_args()
         self.assertEqual(config.filename_template, '{idx:04d} - {title}')
         self.assertTrue(config.remove_urls)
+        self.assertEqual(config.caption_mode, 'remove')
         self.assertEqual(config.footnote_mode, 'inline')
         self.assertEqual(config.zh_convert, 't2s')
 

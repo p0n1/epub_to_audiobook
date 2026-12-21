@@ -222,6 +222,13 @@ def handle_args():
         help="Keep EPUB footnotes (default), remove them, or read them inline at their citations.",
     )
     parser.add_argument(
+        "--caption_mode",
+        choices=["keep", "remove"],
+        default="keep",
+        help="Keep (default) or remove only recognized EPUB illustration captions and credits, "
+             "including illustration copyright lines. Does not filter general front or back matter.",
+    )
+    parser.add_argument(
         "--zh_convert",
         choices=["none", "t2s", "s2t"],
         default="none",

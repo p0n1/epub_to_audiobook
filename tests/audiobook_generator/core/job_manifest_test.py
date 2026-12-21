@@ -57,6 +57,25 @@ class ManifestTests(unittest.TestCase):
     def snapshot(self):
         return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.folder.iterdir()}
 
+    def test_caption_mode_legacy_fingerprint_and_conflicts(self):
+        self.config.chapter_end = 1
+        self.convert()
+        legacy = self.manifest()
+        self.assertNotIn("caption_mode", legacy["synthesis"])
+        self.assertEqual(legacy["synthesis_fingerprint"],
+                         "e517fac4e1083d4a65bb939178686421723723f24d1890068466d4517bae2811")
+        self.config.skip_existing = True
+        self.convert()
+        self.speak.assert_called_once()
+        for mode in ("remove", "keep"):
+            self.config.caption_mode = mode
+            with self.assertRaises(job_manifest.ManifestConflict) as error:
+                self.convert()
+            self.assertEqual(error.exception.changed_fields, ("caption_mode",))
+            self.config.skip_existing = False
+            self.convert()
+            self.config.skip_existing = True
+
     def test_audio_tools_before_confirmation(self):
         self.parser.get_chapters.return_value = [("A", "x" * 3100)]
         confirm = Mock(return_value=True)

@@ -103,21 +103,73 @@ def _class_tokens(node: Tag) -> set[str]:
     return {str(item).casefold() for item in value if item}
 
 
+_CREDIT = re.compile(r"\[?(?:Copyright \d{4} by|Illustration by) (?:[^.!?\[\]]|(?<!\w)\w\.){1,100}\.?\]?", re.I)
+_PG_LICENSE = re.compile(r"(?:the )?(?:full )?project gutenberg(?:™|\(tm\))? license\.?", re.I)
+
+
 def _illustration_captions(body):
+    def is_figure(node):
+        return node.name == "figure" or (
+            node.name == "div" and _class_tokens(node) & {"fig", "figcenter", "figleft", "figright"}
+        )
+
+    captions = list(body.find_all("figcaption"))
+    contexts = []
+    illustrated = {}
     # Gutenberg sometimes substitutes an empty span for an illustration.
-    image = 'img, svg, [id^="img_images_"]'
-    for node in body.select("figcaption, .caption, .figcaption, h1, h2, h3"):
-        if node.name == "figcaption":
-            yield node
+    for image in body.select('img, svg, [id^="img_images_"]'):
+        if _DROP_CAP_CLASSES.intersection(_class_tokens(image) | _class_tokens(image.parent)):
             continue
-        figure = node.find_parent("figure") or node.find_parent("div", class_="fig")
-        if figure and figure.select_one(image):
+        contexts.append(image)
+        figure = image.find_parent(is_figure)
+        if figure:
+            illustrated[id(figure)] = figure
+        # A link or empty paragraph can wrap just the image.
+        wrapper = image.parent
+        if wrapper.name in ("a", "span", "p", "div") and not wrapper.get_text(strip=True):
+            contexts.append(wrapper)
+
+    def credits(node):
+        # Never match a whole container across a line or paragraph boundary.
+        if isinstance(node, Tag) and node.find(_BLOCK_TAGS | {"br", "img", "svg"}):
+            for line in node.find_all(string=True, recursive=False):
+                if _CREDIT.fullmatch(_label(line)):
+                    yield line
+        elif _CREDIT.fullmatch(_label(node.get_text())):
             yield node
-        elif {"caption", "figcaption"}.intersection(_class_tokens(node)):
-            previous = node.find_previous_sibling(lambda tag: tag.name != "br")
-            if previous and (previous.name in ("img", "svg") or previous.get("id", "").startswith("img_images_")
-                             or previous.select_one(image)):
-                yield node
+
+    for figure in illustrated.values():
+        contexts.append(figure)
+        captions.extend(figure.select(".caption, .figcaption"))
+        for node in figure.find_all(["h1", "h2", "h3", "p", "span", "div", "small", "i"]):
+            yield from credits(node)
+
+    def adjacent(direction):
+        for sibling in direction:
+            if isinstance(sibling, Tag):
+                if sibling.name != "br":
+                    return sibling
+            elif sibling.strip():
+                return sibling
+
+    for context in contexts:
+        node = adjacent(context.next_siblings)
+        if not isinstance(node, Tag) or node.find(["img", "svg"]):
+            continue
+        if {"caption", "figcaption"} & _class_tokens(node):
+            captions.append(node)
+        elif (any(id(p) in illustrated for p in context.parents)
+              and node.name in ("p", "span", "div", "small", "i", "h1", "h2", "h3")
+              and not node.find(_BLOCK_TAGS | {"br"}) and len(node.get_text()) <= 200
+              and not re.match(r"chapter\s", _label(node.get_text()), re.I)):
+            captions.append(node)
+
+    yield from captions
+    for node in contexts + captions:
+        for siblings in (node.previous_siblings, node.next_siblings):
+            neighbor = adjacent(siblings)
+            if neighbor is not None:
+                yield from credits(neighbor)
 
 
 def _strip_url(match: re.Match[str]) -> str:
@@ -325,7 +377,7 @@ class _SpineDocument:
     body: Tag
     title: str
     excluded_ids: set[str]
-    captions: list[Tag]
+    captions: list[Tag | NavigableString]
 
 
 def _names(tag):
@@ -340,6 +392,7 @@ def _anchor_names(body):
 class _Block:
     text: str
     title_text: str  # Caption-free text for title fallback.
+    captions: tuple[str, ...]
     level: int
     group: int
     epigraph: bool
@@ -499,7 +552,7 @@ class EpubBookParser(BaseBookParser):
 
     def _paragraphs(self, blocks, rules, for_title=False):
         for block in blocks:
-            raw = block.title_text if for_title else block.text
+            raw = block.title_text if for_title or self.config.caption_mode == "remove" else block.text
             if self.config.newline_mode == "single":
                 parts = raw.split("\n")
             elif self.config.newline_mode == "double":
@@ -516,9 +569,20 @@ class EpubBookParser(BaseBookParser):
                         yield cleaned
 
     def _display_title(self, doc, blocks, label, split, paragraphs, rules):
+        captions = [caption for block in blocks for caption in block.captions]
+
+        def clean_title(title):
+            for caption in captions:
+                if title == caption:
+                    return ""
+                if title.startswith(caption + " "):
+                    title = title[len(caption):].strip()
+            return "" if _PG_LICENSE.fullmatch(title) else title
+
         if self.config.title_mode == "tag_text":
-            if not split and not _symbol_only(doc.title):
-                return doc.title
+            title = clean_title(doc.title)
+            if not split and not _symbol_only(title):
+                return title
             headings = [b for b in blocks if b.level]
             if not split:
                 headings.sort(key=lambda b: b.level)
@@ -527,8 +591,10 @@ class EpubBookParser(BaseBookParser):
                     heading = doc.headings[block.group]
                     if not _symbol_only(heading):
                         return heading
-            return "<blank>"
+            if not paragraphs:
+                return "<blank>"
         if self.config.title_mode == "auto":
+            label = clean_title(label)
             if _effective(label):
                 return label
             opening = []
@@ -550,15 +616,15 @@ class EpubBookParser(BaseBookParser):
             if opening:
                 return min(opening, key=lambda entry: entry[0])[1]
             if not split:
-                title = doc.original_title
+                title = clean_title(doc.original_title)
                 book_title = _label(self._metadata("title", "Untitled"))
                 if doc.excluded and title.casefold().startswith("the project gutenberg ebook of "):
                     return book_title
                 if (_effective(title) and title not in rejected and title.casefold() not in _GENERIC_TITLES
                         and title.casefold() != book_title.casefold() and not _DOCUMENT_ID.fullmatch(title)):
                     return title
-            if any(b.text != b.title_text for b in blocks):
-                paragraphs = self._paragraphs(blocks, rules, for_title=True)
+        if captions:
+            paragraphs = self._paragraphs(blocks, rules, for_title=True)
         prefix = _label(" ".join(dropwhile(_symbol_only, paragraphs)))[:60].strip()
         return "Untitled" if _symbol_only(prefix) else prefix
 
@@ -589,7 +655,11 @@ class EpubBookParser(BaseBookParser):
                 headings[group].append("".join(visible))
             epigraph = any(p.name == "blockquote" or "epigraph" in p.get("class", "").split() for p in parents)
             contents = any(p.name == "nav" or "toc" in p.get("class", "").split() for p in parents)
-            blocks.append(_Block(prose, title_text, level, group, epigraph, contents))
+            labels = ()
+            if len(visible) != len(nodes):
+                labels = tuple(_label("".join(part)) for marked, part in
+                               groupby(nodes, key=lambda n: id(n) in captions) if marked)
+            blocks.append(_Block(prose, title_text, labels, level, group, epigraph, contents))
             nodes.clear()
 
         for node in chain([doc.body], doc.body.descendants):

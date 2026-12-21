@@ -198,6 +198,11 @@ function Snapshot({ job }: { job: Detail }) {
     ["title_mode", t("Chapter titles", "章节标题"), term(p.title_mode)],
     ["newline_mode", t("Line breaks", "换行方式"), term(p.newline_mode)],
     ["footnote_mode", t("Footnotes", "脚注"), term(p.footnote_mode)],
+    [
+      "caption_mode",
+      t("Illustration captions", "插图图注"),
+      term(p.caption_mode ?? "keep"),
+    ],
     ["zh_convert", t("Chinese conversion", "中文转换"), term(p.zh_convert)],
     ["remove_endnotes", term("remove_endnotes"), yes(p.remove_endnotes)],
     [

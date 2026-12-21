@@ -75,6 +75,11 @@ Send the same `parse` and `tts` settings through inspection,
 quote and creation. Include the inspection ID for a selection of one-based
 indices. Omit `chapter_indices` for the whole book.
 
+For EPUBs, `parse.caption_mode` accepts `keep` (default) or `remove`.
+Both modes exclude recognized illustration captions and credits from chapter titles.
+`remove` also omits them from narration, including illustration copyright lines.
+Other front and back matter is unaffected by this setting.
+
 The CLI and Studio can choose a Chinese voice automatically. API clients
 control this choice themselves. Inspection returns `declared_language`
 (normalized EPUB tag), `book_language` (best available hint),

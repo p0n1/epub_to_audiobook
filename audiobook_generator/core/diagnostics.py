@@ -32,7 +32,7 @@ _PLANNING_SUBCODES = {
     "audio_tools_unavailable", "unsupported_input",
 }
 _CHANGED_FIELDS = {
-    "newline_mode", "title_mode", "footnote_mode", "remove_endnotes",
+    "newline_mode", "title_mode", "footnote_mode", "caption_mode", "remove_endnotes",
     "remove_reference_numbers", "remove_urls", "zh_convert", "language", "tts",
     "model_name", "voice_name", "output_format", "speed", "voice_rate", "voice_volume",
     "voice_pitch", "break_duration", "use_pydub_merge", "piper_path", "piper_docker_image",
