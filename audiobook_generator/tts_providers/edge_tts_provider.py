@@ -2,6 +2,7 @@ import asyncio
 import errno
 import math
 import shutil
+from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import sleep
@@ -45,6 +46,8 @@ class CommWithPauses:
         break_string: str,
         break_duration: int = 1250,
         output_format_ext: str = "mp3",
+        batch_short_paragraphs: bool = False,
+        language: str = "en-US",
         **kwargs,
     ) -> None:
         self.full_text = text
@@ -52,6 +55,9 @@ class CommWithPauses:
         self.break_string = break_string
         self.break_duration = int(break_duration)
         self.output_format_ext = output_format_ext
+        self.batch_short_paragraphs = batch_short_paragraphs
+        self.language = language
+        self.streams = 0
         self.kwargs = kwargs
 
         self.parsed = self.parse_text()
@@ -94,8 +100,37 @@ class CommWithPauses:
             return False
         return True
 
-    def write_pause(self, output):
-        remaining = 48 * self.break_duration
+    def _utterances(self) -> list[tuple[str, int]]:
+        """Pair each stream's text with the silence to insert after it."""
+        if not self.parsed:
+            return []
+        if self.break_duration <= 0:
+            return [("\n\n".join(self.parsed), 0)]
+
+        cjk = self.language.lower().startswith(("zh", "ja", "ko"))
+        short_limit, budget = (50, 240) if cjk else (120, 600)
+        utterances = []
+        for short, group in groupby(self.parsed, key=lambda part: len(part) <= short_limit):
+            parts = list(group)
+            if not self.batch_short_paragraphs or not short or len(parts) < 3:
+                utterances.extend((part, self.break_duration) for part in parts)
+                continue
+
+            batch = parts[0]
+            for part in parts[1:]:
+                if len(batch) + 2 + len(part) > budget:
+                    utterances.append((batch, min(self.break_duration, 500)))
+                    batch = part
+                else:
+                    batch += "\n\n" + part
+            utterances.append((batch, self.break_duration))
+
+        # The provider handles pauses between chunks.
+        utterances[-1] = (utterances[-1][0], 0)
+        return utterances
+
+    def write_pause(self, output, duration_ms=None):
+        remaining = 48 * (self.break_duration if duration_ms is None else duration_ms)
         while remaining > 0:
             length = min(remaining, 65536)
             output.write(bytes(length))
@@ -103,19 +138,20 @@ class CommWithPauses:
 
     async def write_pcm(self, attempt: Path, cancel_event=None):
         with attempt.open("wb") as output:
-            for idx, content in enumerate(self.parsed):
+            for content, pause_ms in self._utterances():
                 audio_io.check_cancelled(cancel_event)
                 decoded = attempt.with_suffix(".decoded")
                 await self.generate_audio(content, decoded, cancel_event)
                 with decoded.open("rb") as source:
                     shutil.copyfileobj(source, output)
-                if idx < len(self.parsed) - 1:
-                    self.write_pause(output)
+                if pause_ms:
+                    self.write_pause(output, pause_ms)
 
     async def generate_audio(self, text, decoded, cancel_event):
         # One stream may deliver many packets belonging to the same MP3.
         source = decoded.with_suffix(".mp3")
         communicate = edge_tts.Communicate(text, self.voice_name, **self.kwargs)
+        self.streams += 1
         with source.open("wb") as stream:
             async for chunk in communicate.stream():
                 audio_io.check_cancelled(cancel_event)
@@ -184,6 +220,7 @@ class EdgeTTSProvider(BaseTTSProvider):
         if not chunks:
             raise ValueError("EdgeTTS found no meaningful text to synthesize")
         progress.debug("Edge split chunks=%d max_chars=%d", len(chunks), max_chars)
+        streams = paragraphs = 0
 
         with TemporaryDirectory() as directory:
             chapter = Path(directory) / "chapter.pcm"
@@ -192,17 +229,23 @@ class EdgeTTSProvider(BaseTTSProvider):
                 for i, (chunk, pause_before) in enumerate(chunks, 1):
                     comm = CommWithPauses(
                         chunk, self.config.voice_name, marker, self.config.break_duration,
+                        batch_short_paragraphs=True, language=self.config.language,
                         rate=self.config.voice_rate, volume=self.config.voice_volume,
                         pitch=self.config.voice_pitch, proxy=self.config.proxy,
                     )
                     progress.info("Edge chunk=%d/%d chars=%d", i, len(chunks), sum(map(len, comm.parsed)))
                     self._write_chunk(comm, attempt, cancel_event, i, len(chunks))
+                    streams += comm.streams
+                    paragraphs += len(comm.parsed)
+                    if i > 1 and not pause_before:
+                        paragraphs -= 1  # Continuation of a length-split paragraph.
                     # Commit only a complete attempt. write_pcm truncates partial attempts on retry.
                     if pause_before:
                         comm.write_pause(output)
                     with attempt.open("rb") as source:
                         shutil.copyfileobj(source, output)
 
+            progress.info("Edge chunks=%d streams=%d paragraphs=%d", len(chunks), streams, paragraphs)
             with audio_io.stage_atomic_output(output_file) as staged:
                 audio_io.export_pcm_file_to_audio(chapter, staged, self.get_output_file_extension(),
                                                   bitrate=self._get_target_bitrate(), cancel_event=cancel_event)

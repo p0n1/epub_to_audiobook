@@ -1,5 +1,9 @@
 import asyncio
+import math
 import os
+import re
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -282,6 +286,7 @@ class TestEdgeTtsProvider(unittest.TestCase):
             ):
                 EdgeTTSProvider(config).text_to_speech("First @BRK# Second", str(output), AudioTags("t", "a", "b", 1))
             self.assertIn("Edge chunk=1/1 chars=11", str(logs.output))
+            self.assertIn("Edge chunks=1 streams=4 paragraphs=2", str(logs.output))
             self.assertIn("FFmpeg encode format=mp3 codec=libmp3lame", str(logs.output))
             self.assertTrue(all(r.chapter_idx == 1 for r in logs.records))
             self.assertEqual(calls, ["First", "Second"] * 2)
@@ -320,6 +325,101 @@ class TestEdgeTtsProvider(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             asyncio.run(run(Path(tmp) / "out.pcm"))
             self.assertEqual(list(Path(tmp).iterdir()), [])
+
+
+class TestEdgeBatching(unittest.TestCase):
+    lines = [f"{i}. Who goes there upon the watch tonight?" for i in range(20)]
+
+    def render(self, parts, duration=1250, language="en-US"):
+        config = get_edge_config()
+        config.language = language
+        config.break_duration = duration
+
+        async def stream():
+            yield {"type": "audio", "data": b"fake"}
+
+        async def decode(source, decoded, **kwargs):
+            return decoded.write_bytes(b"aa")
+
+        def capture_pcm(source, destination, *args, **kwargs):
+            shutil.copyfile(source, destination)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(edge_tts_provider.edge_tts, "Communicate") as communicate,
+            patch.object(audio_io, "async_decode_audio_to_pcm_file", decode),
+            patch.object(audio_io, "export_pcm_file_to_audio", capture_pcm),
+            patch.object(edge_tts_provider, "set_audio_tags"),
+        ):
+            communicate.return_value.stream.side_effect = stream
+            path = Path(tmp) / "chapter.mp3"
+            EdgeTTSProvider(config).text_to_speech("@BRK#".join(parts), str(path), AudioTags("t", "a", "b", 1))
+            return [call.args[0] for call in communicate.call_args_list], path.read_bytes()
+
+    def test_zero_pause_uses_one_stream(self):
+        parts = self.lines[:10]
+        calls, pcm = self.render(parts, 0)
+        self.assertEqual(calls, ["\n\n".join(parts)])
+        self.assertEqual(pcm, b"aa")
+
+    def test_short_lines_keep_separators_and_cap_batch_pauses(self):
+        chinese = [f"{i} 关关雎鸠，在河之洲。窈窕淑女，君子好逑。" for i in range(20)]
+        for language, parts, budget, duration in (
+            ("en-US", self.lines, 600, 1250),
+            ("zh-CN", chinese, 240, 200),
+        ):
+            with self.subTest(language=language):
+                calls, pcm = self.render(parts, duration, language)
+                self.assertLessEqual(len(calls), 4)
+                self.assertTrue(all(len(call) <= budget for call in calls))
+                self.assertEqual("\n\n".join(calls), "\n\n".join(parts))
+                pause = bytes(48 * min(duration, 500))
+                self.assertEqual(pcm, pause.join([b"aa"] * len(calls)))
+
+    def test_prose_and_isolated_headings_keep_full_pauses(self):
+        prose = ["A long paragraph. " * 13 for _ in range(3)]
+        for headings in ([], ["Chapter I"], ["Chapter I", "Subtitle"]):
+            with self.subTest(headings=headings):
+                parts = headings + prose
+                calls, pcm = self.render(parts)
+                self.assertEqual(calls, [part.strip() for part in parts])
+                self.assertEqual(pcm, bytes(48 * 1250).join([b"aa"] * len(parts)))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    def test_batching_reduces_mp3_silence(self):
+        # Keep voiced duration constant at 200 ms per line, regardless of batching.
+        tone = b"".join(struct.pack("<h", int(12000 * math.sin(2 * math.pi * 440 * i / 24000)))
+                        for i in range(4800))
+
+        async def generate(text, path, cancel_event):
+            path.write_bytes(tone * len(text.split("\n\n")))
+
+        def measure(batch):
+            comm = CommWithPauses("@BRK#".join(self.lines), "en-US-GuyNeural", "@BRK#",
+                                  batch_short_paragraphs=batch)
+            with tempfile.TemporaryDirectory() as tmp, patch.object(comm, "generate_audio", side_effect=generate) as synth:
+                pcm = Path(tmp) / "speech.pcm"
+                mp3 = pcm.with_suffix(".mp3")
+                asyncio.run(comm.write_pcm(pcm))
+                audio_io.export_pcm_file_to_audio(pcm, mp3, "mp3", bitrate="48k")
+                result = subprocess.run(
+                    ["ffmpeg", "-nostats", "-i", str(mp3), "-af", "silencedetect=n=-45dB:d=0.1",
+                     "-f", "s16le", "-"],
+                    check=True, capture_output=True,
+                )
+                seconds = len(result.stdout) / 48000
+                silence = sum(map(float, re.findall(rb"silence_duration: ([0-9.]+)", result.stderr)))
+                self.assertAlmostEqual(seconds - silence, 4, delta=0.1)
+                return synth.await_count, seconds, silence, silence / seconds
+
+        old_streams, old_seconds, old_silence, old_ratio = measure(False)
+        streams, seconds, silence, ratio = measure(True)
+        self.assertEqual(old_streams, 20)
+        self.assertAlmostEqual(old_silence, 19 * 1.25, delta=0.1)
+        self.assertLessEqual(streams, old_streams / 5)
+        self.assertLess(seconds, old_seconds / 2)
+        self.assertLess(silence, old_silence / 5)
+        self.assertLess(ratio, old_ratio / 2)
 
 
 class TestEdgeTtsChunkTimeout(unittest.TestCase):

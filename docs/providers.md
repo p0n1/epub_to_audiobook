@@ -11,6 +11,12 @@ inspect the selection first.
 Edge uses an online read-aloud service without an API key. It produces MP3.
 Use `--proxy` if needed. See [Edge TTS restrictions](https://github.com/rany2/edge-tts#custom-ssml).
 
+With `--break_duration 0`, Edge uses one synthesis stream per chunk and adds
+no silence. By default, Edge batches runs of three or more short lines in
+poetry, plays and dialogue to reduce requests and long silences. Pauses
+between batches within a run are capped at 500 ms. Long prose paragraphs
+keep the full configured pause (1250 ms by default).
+
 ```sh
 epub-to-audiobook --tts edge --list_voices
 epub-to-audiobook book.epub output --tts edge --language zh-CN --voice_name zh-CN-YunxiNeural --chapter_end 1
