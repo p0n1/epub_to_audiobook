@@ -12,6 +12,7 @@ from audiobook_generator.book_parsers.base_book_parser import (
     ParsedChapter,
 )
 from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core import synthesis_log
 from audiobook_generator.core.audio_io import validate_playable_audio
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.conversion_service import (
@@ -27,6 +28,72 @@ from tests.test_utils import wav_tone
 
 
 class TestConversionService(unittest.TestCase):
+    @patch("audiobook_generator.core.conversion_service.monotonic", return_value=0)
+    def test_large_chapter_chunk_progress(self, clock):
+        self.parser.get_chapters.return_value = [("Long", "a" * 140_000)]
+
+        def synthesize(text, path, tags):
+            for _ in range(4):
+                clock.return_value += 10
+                synthesis_log.report_chapter_progress(35_000)
+            Path(path).write_bytes(wav_tone(80, 440).getvalue())
+
+        self.worker_provider.text_to_speech.side_effect = synthesize
+        with self.assertLogs("audiobook_generator.synthesis", "INFO") as logs:
+            self.service.convert(self.config)
+        samples = [r for r in logs.records if hasattr(r, "progress")]
+        self.assertEqual([r.progress["percent"] for r in samples], [25, 50, 75, 99.9, 100])
+        self.assertEqual([r.progress["eta_seconds"] for r in samples], [30, 20, 10, 0, 0])
+        for i, sample in enumerate(samples[:-1], 1):
+            self.assertIn(f"completed=0/1 generated_chars={35000 * i}/140000", sample.getMessage())
+
+    def test_legacy_provider_progress_is_weighted_at_chapter_boundaries(self):
+        self.parser.get_chapters.return_value = [("Short", "a" * 100), ("Long", "b" * 9900)]
+        with self.assertLogs("audiobook_generator.synthesis", "INFO") as logs:
+            self.service.convert(self.config)
+        self.assertEqual([r.progress["percent"] for r in logs.records if hasattr(r, "progress")], [1, 100])
+
+    def test_parallel_chunk_progress_survives_chapter_completion(self):
+        self.config.worker_count = 2
+        self.provider_factory.side_effect = lambda _: self.worker_provider
+        both_reported = threading.Barrier(2, timeout=5)
+        first_published = threading.Event()
+
+        def synthesize(text, path, tags):
+            synthesis_log.report_chapter_progress(10)
+            both_reported.wait()
+            if tags.idx == 2:
+                first_published.wait(5)
+                synthesis_log.report_chapter_progress(5)
+            Path(path).write_bytes(wav_tone(80, 440).getvalue())
+
+        def record(event):
+            if event.event_type == "chapter_completed" and event.chapter_idx == 1:
+                first_published.set()
+
+        self.worker_provider.text_to_speech.side_effect = synthesize
+        with self.assertLogs("audiobook_generator.synthesis", "INFO") as logs:
+            self.service.convert(self.config, chapter_indices=[1, 2], on_event=record)
+        samples = [r.getMessage() for r in logs.records if hasattr(r, "progress")]
+        expected = [10, 20, 220, 225, 225]
+        self.assertEqual(len(samples), len(expected))
+        for message, count in zip(samples, expected, strict=True):
+            self.assertIn(f"generated_chars={count}/225", message)
+
+    def test_chunk_progress_is_capped_per_chapter(self):
+        def synthesize(text, path, tags):
+            synthesis_log.report_chapter_progress(999)
+            Path(path).write_bytes(wav_tone(80, 440).getvalue())
+
+        self.worker_provider.text_to_speech.side_effect = synthesize
+        with self.assertLogs("audiobook_generator.synthesis", "INFO") as logs:
+            self.service.convert(self.config, chapter_indices=[1, 2])
+        samples = [r for r in logs.records if hasattr(r, "progress")]
+        self.assertEqual([r.progress["percent"] for r in samples], [93.3, 93.3, 99.9, 100])
+        self.assertIn("generated_chars=210/225", samples[0].getMessage())
+        self.assertIn("generated_chars=225/225", samples[2].getMessage())
+        self.assertEqual(samples[2].progress["eta_seconds"], 0)
+
     @patch("audiobook_generator.core.conversion_service.monotonic")
     def test_progress_excludes_confirmation_and_reuse(self, clock):
         self.config.skip_existing = True
@@ -48,17 +115,17 @@ class TestConversionService(unittest.TestCase):
             self.service.convert(self.config, chapter_indices=[1, 2, 3], confirm_callback=confirm)
         self.assertEqual([(r.chapter_idx, r.getMessage()) for r in logs.records
                           if r.getMessage().startswith("Progress ")], [
-            (1, "Progress percent=33.3% completed=1/3 generated_chars=0/29 elapsed=0.000s "
+            (1, "Progress percent=87.8% completed=1/3 generated_chars=0/29 elapsed=0.000s "
                 "chars_per_second=unknown eta=unknown"),
-            (2, "Progress percent=66.6% completed=2/3 generated_chars=15/29 elapsed=5.000s "
+            (2, "Progress percent=94.1% completed=2/3 generated_chars=15/29 elapsed=5.000s "
                 "chars_per_second=3.00 eta=4.667s"),
             (3, "Progress percent=100.0% completed=3/3 generated_chars=29/29 elapsed=10.000s "
                 "chars_per_second=2.90 eta=0.000s"),
         ])
         self.assertEqual([r.progress for r in logs.records if hasattr(r, "progress")], [
-            {"chars_per_second": None, "eta_seconds": None},
-            {"chars_per_second": 3, "eta_seconds": 4.667},
-            {"chars_per_second": 2.9, "eta_seconds": 0},
+            {"chars_per_second": None, "eta_seconds": None, "percent": 87.8},
+            {"chars_per_second": 3, "eta_seconds": 4.667, "percent": 94.1},
+            {"chars_per_second": 2.9, "eta_seconds": 0, "percent": 100.0},
         ])
         self.assertNotIn("Second", str(logs.output))
         self.assertNotIn("Waiting", str(logs.output))
@@ -107,6 +174,7 @@ class TestConversionService(unittest.TestCase):
     def test_failure_does_not_inflate_speed_or_remaining_work(self):
         def synthesize(text, path, tags):
             if tags.idx == 1:
+                synthesis_log.report_chapter_progress(100)
                 raise TimeoutError("private detail")
             Path(path).write_bytes(wav_tone(80, 440).getvalue())
 
@@ -115,8 +183,9 @@ class TestConversionService(unittest.TestCase):
             result = self.service.convert(self.config, chapter_indices=[1, 2])
         self.assertEqual(result.status, "partial")
         summaries = [r.getMessage() for r in logs.records if r.getMessage().startswith("Progress ")]
+        self.assertIn("generated_chars=100/225", summaries.pop(0))
         self.assertIn("percent=0.0% completed=0/2", summaries[0])
-        self.assertIn("percent=50.0% completed=1/2", summaries[1])
+        self.assertIn("percent=6.6% completed=1/2", summaries[1])
         self.assertIn("generated_chars=0/225", summaries[0])
         self.assertIn("chars_per_second=unknown eta=unknown", summaries[0])
         self.assertIn("generated_chars=15/225", summaries[1])

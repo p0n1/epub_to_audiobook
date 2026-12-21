@@ -27,8 +27,13 @@ from audiobook_generator.core.diagnostics import (
     ProviderHTTPError,
     synthesis_diagnostic,
 )
-from audiobook_generator.core.synthesis_log import progress, stage, with_chapter
-from audiobook_generator.utils.pauses import punctuate_paragraphs
+from audiobook_generator.core.synthesis_log import (
+    progress,
+    report_chapter_progress,
+    stage,
+    with_chapter,
+)
+from audiobook_generator.utils.pauses import BREAK_MARKER, punctuate_paragraphs
 from audiobook_generator.utils.utils import set_audio_tags, split_text
 
 from .base_tts_provider import BaseTTSProvider, CostEstimate
@@ -300,6 +305,7 @@ class GeminiTTSProvider(BaseTTSProvider):
                 _write_candidate(payload, self.config.model_name, attempt)
                 attempt.seek(0)
                 shutil.copyfileobj(attempt, chapter)
+            report_chapter_progress(len(text.replace(BREAK_MARKER, "")))
         except _Truncated:
             if depth >= MAX_DEPTH or len(text) < 2:
                 raise ValueError("Gemini MAX_TOKENS after splitting text") from None

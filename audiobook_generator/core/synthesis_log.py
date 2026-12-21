@@ -8,6 +8,26 @@ from functools import wraps
 from time import monotonic
 
 _chapter = ContextVar("synthesis_chapter", default=None)
+_chapter_progress = ContextVar("synthesis_chapter_progress", default=None)
+
+
+@contextmanager
+def track_chapter_progress(callback):
+    token = _chapter_progress.set(callback)
+    try:
+        yield
+    finally:
+        _chapter_progress.reset(token)
+
+
+def report_chapter_progress(chars_done: int):
+    callback = _chapter_progress.get()
+    if callback is not None and chars_done > 0:
+        try:
+            callback(chars_done)
+        except Exception:
+            # A reporting failure must never cause a paid request to be retried.
+            logging.getLogger(__name__).warning("Chapter progress callback failed")
 
 
 def with_chapter(speak):

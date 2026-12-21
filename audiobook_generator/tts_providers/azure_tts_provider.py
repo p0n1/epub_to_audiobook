@@ -12,7 +12,12 @@ from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_io import RAW_FORMATS, merge_audio_segments
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.diagnostics import NoAudioError, synthesis_diagnostic
-from audiobook_generator.core.synthesis_log import progress, stage, with_chapter
+from audiobook_generator.core.synthesis_log import (
+    progress,
+    report_chapter_progress,
+    stage,
+    with_chapter,
+)
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.tts_providers.microsoft import (
     DEFAULT_VOICES,
@@ -177,7 +182,8 @@ class AzureTTSProvider(BaseTTSProvider):
         for i, chunk in enumerate(text_chunks, 1):
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Conversion cancelled")
-            progress.info("Azure chunk=%d/%d chars=%d", i, len(text_chunks), len(chunk.replace(break_marker, "")))
+            chunk_chars = len(chunk.replace(break_marker, ""))
+            progress.info("Azure chunk=%d/%d chars=%d", i, len(text_chunks), chunk_chars)
             escaped_text = html.escape(chunk)
             # replace MAGIC_BREAK_STRING with a break tag for section/paragraph break
             escaped_text = escaped_text.replace(
@@ -228,6 +234,7 @@ class AzureTTSProvider(BaseTTSProvider):
                                          retry + 1, synthesis_diagnostic(e)["code"])
                         raise
                     _wait_before_retry(e, retry, cancel_event)
+            report_chapter_progress(chunk_chars)
 
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("Conversion cancelled")

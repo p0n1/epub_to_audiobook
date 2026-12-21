@@ -13,7 +13,12 @@ from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core import audio_io
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.diagnostics import NoAudioError, synthesis_diagnostic
-from audiobook_generator.core.synthesis_log import progress, stage, with_chapter
+from audiobook_generator.core.synthesis_log import (
+    progress,
+    report_chapter_progress,
+    stage,
+    with_chapter,
+)
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider
 from audiobook_generator.tts_providers.microsoft import (
     DEFAULT_VOICES,
@@ -261,7 +266,8 @@ class EdgeTTSProvider(BaseTTSProvider):
                     comm.short_run_mask = mask[offset:end]
                     same_run = pause_before and mask[offset - 1] and mask[offset]
                     offset = end
-                    progress.info("Edge chunk=%d/%d chars=%d", i, len(chunks), sum(map(len, comm.parsed)))
+                    chunk_chars = sum(map(len, comm.parsed))
+                    progress.info("Edge chunk=%d/%d chars=%d", i, len(chunks), chunk_chars)
                     self._write_chunk(comm, attempt, cancel_event, i, len(chunks))
                     streams += comm.streams
                     paragraphs += len(comm.parsed)
@@ -273,6 +279,7 @@ class EdgeTTSProvider(BaseTTSProvider):
                         comm.write_pause(output, duration)
                     with attempt.open("rb") as source:
                         shutil.copyfileobj(source, output)
+                    report_chapter_progress(chunk_chars)
 
             progress.info("Edge chunks=%d streams=%d paragraphs=%d", len(chunks), streams, paragraphs)
             with audio_io.stage_atomic_output(output_file) as staged:

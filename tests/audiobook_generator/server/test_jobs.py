@@ -396,6 +396,24 @@ class WorkerCleanupTests(unittest.TestCase):
 
 
 class ApiEnrichmentTests(Base):
+    def test_progress_percent_round_trip_and_legacy_logs(self):
+        self.upload()
+        job = self.submit(dict(book_id=self.bid))
+        self.wait(job["detail_url"])
+        message = ("Progress percent=12.5% completed=0/1 generated_chars=125/1000 "
+                   "elapsed=5.000s chars_per_second=25.00 eta=35.000s")
+        legacy = dict(chars_per_second=25, eta_seconds=35)
+        samples = [legacy, dict(legacy, percent=12.5)]
+        for sample in samples:
+            entry = (1, "info", message, {"progress": sample})
+            self.assertEqual(worker.safe_log(entry), entry)
+            self.app.state.manager.synthesis_log(job["job_id"], entry)
+        logs = self.client.get(job["detail_url"]).json()["logs"]
+        self.assertEqual([log["progress"] for log in logs[-2:]], samples)
+        for value in (-1, 101, True, None, "50", float("nan"), float("inf")):
+            self.assertIsNone(worker.safe_log((1, "info", message, {"progress": dict(legacy, percent=value)})))
+
+
     def test_inspect_warns_on_incorrect_and_mixed_language_without_changing_quote(self):
         from tests.quality.books import BOOKS, write_book
 

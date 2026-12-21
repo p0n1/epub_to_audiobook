@@ -155,9 +155,13 @@ The job detail and SSE `log` events can also carry two optional objects.
 Both may be null or absent on earlier jobs and unrelated entries.
 
 - `progress` contains `chars_per_second` and `eta_seconds` for synthesis.
-  Either value can be null while there is insufficient data. Estimate
-  updates follow chapter processing. Use the job status to determine
-  completion, including packaging and publication.
+  Either value can be null while there is insufficient data. Updates arrive
+  at chapter boundaries and after successful chunks within long chapters
+  for providers that report them. Optional `percent` (0–100) weights progress
+  by selected characters, including reused chapters. Reused characters do
+  not contribute to speed or ETA. Failed chapters lose their partial credit.
+  For older logs without `percent`, use completed and skipped chapter counts.
+  Use job status to determine completion, including packaging and publication.
 - `waiting` contains `stage` and `elapsed_seconds` for a long operation.
   Use `chapter_idx` to distinguish concurrent workers. A null chapter
   refers to a book-wide operation. Clear a wait on subsequent progress

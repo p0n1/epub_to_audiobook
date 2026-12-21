@@ -97,6 +97,17 @@ function Summary({
       timeStyle: "short",
     });
   const done = j.completed_chapters + j.skipped_chapters;
+  let percent: number | undefined;
+  if (detail && active(j.status)) {
+    for (let i = j.logs.length - 1; i >= 0; i--) {
+      const sample = j.logs[i].progress;
+      if (!sample) continue;
+      const value = sample.percent;
+      if (value != null && Number.isFinite(value) && value >= 0 && value <= 100)
+        percent = value;
+      break;
+    }
+  }
   return (
     <div className="summary">
       <Cover book={j} />
@@ -157,14 +168,14 @@ function Summary({
           <progress
             className="flex-1"
             aria-label={t("Job progress", "任务进度")}
-            value={j.total_chapters ? done : undefined}
-            max={j.total_chapters || 1}
+            value={percent ?? (j.total_chapters ? done : undefined)}
+            max={percent != null ? 100 : j.total_chapters || 1}
           />
           <strong>
             {done} / {j.total_chapters}
           </strong>
           {detail && j.total_chapters > 0 && (
-            <strong>{Math.floor(1000 * done / j.total_chapters) / 10}%</strong>
+            <strong>{percent ?? Math.floor(1000 * done / j.total_chapters) / 10}%</strong>
           )}
           {!!j.failed_chapters && (
             <span className="badge failed">

@@ -40,7 +40,12 @@ from audiobook_generator.core.job_manifest import (
     input_hashes,
     subset_m4b_name,
 )
-from audiobook_generator.core.synthesis_log import WaitMonitor, progress, stage
+from audiobook_generator.core.synthesis_log import (
+    WaitMonitor,
+    progress,
+    stage,
+    track_chapter_progress,
+)
 from audiobook_generator.tts_providers.base_tts_provider import (
     BaseTTSProvider,
     CostEstimate,
@@ -163,6 +168,7 @@ class _ChapterFailure(Exception):
 def _process_chapter(
     config: GeneralConfig, provider: BaseTTSProvider | None, tags: AudioTags, text: str,
     cancel_event: threading.Event | None = None, *, paths: ChapterPaths, skip: bool, on_text=None,
+    on_progress=None,
 ) -> tuple[str, str | None]:
     if config.output_text:
         with stage_atomic_output(paths.text) as staged:
@@ -176,7 +182,7 @@ def _process_chapter(
         return "chapter_skipped", paths.audio
 
     with stage_atomic_output(paths.audio, chapter=True) as staged:
-        with defer_merge_validation(staged), stage("tts_request"):
+        with defer_merge_validation(staged), stage("tts_request"), track_chapter_progress(on_progress):
             try:
                 provider.text_to_speech(text, str(staged), tags)
             except Exception as exc:
@@ -235,21 +241,20 @@ def _chapters(parser, break_string):
     return BaseBookParser.get_parsed_chapters(parser, break_string)
 
 
-def _log_progress(idx, completed, total, generated, planned, remaining, elapsed):
+def _log_progress(idx, completed, total, generated, planned, remaining, elapsed, percent):
     """Count published and reused chapters. Only new audio contributes to throughput."""
     speed = eta = None
     if generated and elapsed > 0:
         rate = generated / elapsed
         speed = round(rate, 2)
         eta = round(remaining / rate, 3)
-    percent = (1000 * completed // total) / 10
     progress.info(
         "Progress percent=%.1f%% completed=%d/%d generated_chars=%d/%d "
         "elapsed=%.3fs chars_per_second=%s eta=%s",
         percent, completed, total, generated, planned, elapsed,
         "unknown" if speed is None else f"{speed:.2f}",
         "unknown" if eta is None else f"{eta:.3f}s",
-        chapter_idx=idx, extra={"progress": {"chars_per_second": speed, "eta_seconds": eta}},
+        chapter_idx=idx, extra={"progress": {"chars_per_second": speed, "eta_seconds": eta, "percent": percent}},
     )
 
 
@@ -497,8 +502,8 @@ class ConversionService:
         except audio_tools.AudioToolsUnavailable as exc:
             emit("failed", diagnostic=planning_diagnostic(exc))
             raise
-        chapter_chars = {ch.idx: ch.char_count for ch in inspection.chapters if ch.idx not in job.skips}
-        billable = sum(chapter_chars.values())
+        chapter_chars = {ch.idx: ch.char_count for ch in inspection.chapters}
+        billable = sum(size for idx, size in chapter_chars.items() if idx not in job.skips)
         worker_count = min(len(indices), max(1, int(config.worker_count or 1)))
         if not cancel_event.is_set():
             if on_plan is not None:
@@ -523,15 +528,38 @@ class ConversionService:
         started = monotonic()
         generated = 0
         remaining_chars = billable
+        reused_chars = 0
+        in_flight_chars: dict[int, int] = {}
+
+        def log_progress(idx):
+            # Keep the snapshot and log emission together under event_lock.
+            completed = len(result.output_files)
+            partial = sum(in_flight_chars.values())
+            effective_generated = generated + partial
+            done, total = reused_chars + effective_generated, inspection.total_chars
+            if not total:
+                done, total = completed, len(indices)
+            percent = (1000 * done // total) / 10
+            if completed < len(indices):
+                percent = min(99.9, percent)
+            _log_progress(idx, completed, len(indices), effective_generated, billable,
+                          max(0, remaining_chars - partial), monotonic() - started, percent)
 
         def process(idx: int, get_worker_provider) -> None:
-            nonlocal completed_count, generated, remaining_chars
+            nonlocal completed_count, generated, remaining_chars, reused_chars
             chapter = chapters[idx - 1]
             title, text = chapter.display_title, chapter.text
             with event_lock:
                 if cancel_event.is_set():
                     return
                 emit("chapter_started", chapter_idx=idx, chapter_title=title)
+
+            def chunk_done(chars):
+                with event_lock:
+                    if cancel_event.is_set():
+                        return
+                    in_flight_chars[idx] = min(chapter_chars[idx], in_flight_chars.get(idx, 0) + chars)
+                    log_progress(idx)
 
             def published_text(path):
                 with event_lock:
@@ -547,10 +575,13 @@ class ConversionService:
                         chapter_provider = get_worker_provider()
                 event_type, output_file = _process_chapter(
                     config, chapter_provider, tags, text, cancel_event, paths=planned[idx], skip=skip,
+                    on_progress=chunk_done,
                     on_text=published_text if run_id or (config.implicit_output and not config.preview) else None,
                 )
             except Exception as exc:
                 if cancel_event.is_set():
+                    with event_lock:
+                        in_flight_chars.pop(idx, None)
                     return
                 detail = exc.diagnostic if isinstance(exc, _ChapterFailure) else diagnostic("publication_failed")
                 cause = exc.__cause__ if isinstance(exc, _ChapterFailure) and exc.__cause__ else exc
@@ -558,6 +589,7 @@ class ConversionService:
                 event_type = "chapter_failed"
 
             with event_lock:
+                in_flight_chars.pop(idx, None)
                 job.record(idx, event_type)
                 if error is not None:
                     result.failed_chapters.append((idx, error))
@@ -573,8 +605,9 @@ class ConversionService:
                         remaining_chars -= chapter_chars[idx]
                         if error is None:
                             generated += chapter_chars[idx]
-                    _log_progress(idx, len(result.output_files), len(indices), generated, billable,
-                                  remaining_chars, monotonic() - started)
+                    elif error is None:
+                        reused_chars += chapter_chars[idx]
+                    log_progress(idx)
                 emit(event_type, chapter_idx=idx, chapter_title=title, output_file=output_file, error=error,
                      diagnostic=detail)
 

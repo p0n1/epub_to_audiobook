@@ -367,7 +367,8 @@ def _valid_fields(fields, message):
                 and message.startswith(f"Waiting stage={data['stage']} ")
                 and _number(data["elapsed_seconds"]))
     return (kind == "progress" and message.startswith("Progress ")
-            and data.keys() == {"chars_per_second", "eta_seconds"}
+            and data.keys() in ({"chars_per_second", "eta_seconds"}, {"chars_per_second", "eta_seconds", "percent"})
+            and ("percent" not in data or (_number(data["percent"]) and data["percent"] <= 100))
             and all(x is None or _number(x) for x in data.values()))
 
 

@@ -208,7 +208,7 @@ export interface Diagnostic {
   changed_fields?: string[] | null;
 }
 export interface LogEntry {
-  progress?: { chars_per_second: number | null; eta_seconds: number | null } | null;
+  progress?: { chars_per_second: number | null; eta_seconds: number | null; percent?: number | null } | null;
   waiting?: { stage: string; elapsed_seconds: number } | null;
   seq: number;
   created_at?: number | null;

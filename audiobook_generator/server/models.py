@@ -378,6 +378,7 @@ class Diagnostic(Model):
 class SynthesisProgress(Model):
     chars_per_second: float | None
     eta_seconds: float | None
+    percent: float | None = Field(None, ge=0, le=100, exclude_if=lambda value: value is None)
 
 
 class SynthesisWait(Model):

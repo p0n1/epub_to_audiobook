@@ -344,6 +344,33 @@ const running = {
   ],
 };
 
+it("uses live character progress and falls back to chapter counts for legacy samples", async () => {
+  history.replaceState(null, "", "/jobs/a");
+  vi.spyOn(api, "status").mockResolvedValue(auth);
+  vi.mocked(api.detail).mockResolvedValue(running);
+  const stream = liveLogs();
+  render(<App />);
+  const bar = await screen.findByRole("progressbar");
+  const sample = { chars_per_second: 20, eta_seconds: 9 };
+  let seq = running.last_seq;
+  function update(percent?: number) {
+    act(() => {
+      stream.dispatchEvent(new MessageEvent("log", {
+        data: JSON.stringify({ job_id: "a", seq: ++seq, chapter_idx: 2, message: "sample",
+          progress: { ...sample, percent } }),
+      }));
+    });
+  }
+  update(12.5);
+  expect(bar).toHaveAttribute("value", "12.5");
+  expect(bar).toHaveAttribute("max", "100");
+  expect(bar.parentElement).toHaveTextContent("12.5%");
+  update();
+  expect(bar).toHaveAttribute("value", "1");
+  expect(bar).toHaveAttribute("max", "2");
+  expect(bar.parentElement).toHaveTextContent("50%");
+});
+
 it("restores synthesis estimates and scoped waits from history and updates them over SSE", async () => {
   history.replaceState(null, "", "/jobs/a");
   vi.spyOn(api, "status").mockResolvedValue(auth);
@@ -478,10 +505,18 @@ it("localizes waits and suppresses stale estimates and waits on terminal refresh
   localStorage.setItem("eta_lang", "zh");
   history.replaceState(null, "", "/jobs/a");
   vi.spyOn(api, "status").mockResolvedValue(auth);
-  vi.mocked(api.detail).mockResolvedValueOnce(running).mockResolvedValue({ ...running, status: "failed" });
+  const weighted = {
+    ...running,
+    logs: [
+      { ...running.logs[0], progress: { chars_per_second: 12.5, eta_seconds: 5, percent: 23.4 } },
+      running.logs[1],
+    ],
+  };
+  vi.mocked(api.detail).mockResolvedValueOnce(weighted).mockResolvedValue({ ...weighted, status: "failed" });
   const stream = liveLogs();
   render(<App />);
   await screen.findByRole("log");
+  expect(screen.getByRole("progressbar")).toHaveAttribute("value", "23.4");
   expect(document.body).toHaveTextContent("12.5 字符/秒");
   expect(document.body).not.toHaveTextContent("预计剩余合成时间");
   expect(document.body).toHaveTextContent("第 2 章 · 语音合成请求 · 已等待 30 秒");
@@ -490,6 +525,7 @@ it("localizes waits and suppresses stale estimates and waits on terminal refresh
       data: JSON.stringify({ job_id: "a", seq: 4, status: "failed" }),
     }));
   });
+  expect(screen.getByRole("progressbar").parentElement).toHaveTextContent("50%");
   expect(document.body).not.toHaveTextContent(/预计剩余|已等待/);
   expect(screen.getByRole("log")).toHaveTextContent("#3");
 });
