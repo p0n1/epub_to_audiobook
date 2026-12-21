@@ -203,6 +203,13 @@ function Snapshot({ job }: { job: Detail }) {
       t("Illustration captions", "插图图注"),
       term(p.caption_mode ?? "keep"),
     ],
+    ...(p.max_chapter_chars == null
+      ? []
+      : [[
+          "max_chapter_chars",
+          t("Max chapter characters", "单章最大字符数"),
+          p.max_chapter_chars,
+        ] as Entry]),
     ["zh_convert", t("Chinese conversion", "中文转换"), term(p.zh_convert)],
     ["remove_endnotes", term("remove_endnotes"), yes(p.remove_endnotes)],
     [

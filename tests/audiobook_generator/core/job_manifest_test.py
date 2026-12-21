@@ -76,6 +76,26 @@ class ManifestTests(unittest.TestCase):
             self.convert()
             self.config.skip_existing = True
 
+    def test_max_chapter_chars_manifest_conflicts_and_reuse(self):
+        self.config.chapter_end = 1
+        self.convert()
+        legacy = self.manifest()
+        self.assertNotIn("max_chapter_chars", legacy["synthesis"])
+        self.assertEqual(legacy["synthesis_fingerprint"],
+                         "e517fac4e1083d4a65bb939178686421723723f24d1890068466d4517bae2811")
+        for limit in (120, 200, None):
+            self.config.max_chapter_chars = limit
+            self.config.skip_existing = True
+            with self.assertRaises(job_manifest.ManifestConflict) as error:
+                self.convert()
+            self.assertEqual(error.exception.changed_fields, ("max_chapter_chars",))
+            self.config.skip_existing = False
+            self.convert()
+            self.speak.reset_mock()
+            self.config.skip_existing = True
+            self.convert()
+            self.speak.assert_not_called()
+
     def test_audio_tools_before_confirmation(self):
         self.parser.get_chapters.return_value = [("A", "x" * 3100)]
         confirm = Mock(return_value=True)

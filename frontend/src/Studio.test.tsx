@@ -354,6 +354,16 @@ it("uploads, re-inspects, quotes disjoint chapters and reuses a key only on tran
   fireEvent.click(screen.getByLabelText(/I accept/));
   expect(button).toBeEnabled();
   fireEvent.click(screen.getByText("Text & pronunciation"));
+  const limit = screen.getByLabelText("Max chapter characters");
+  expect(limit).toHaveValue(null);
+  for (const value of ["-1", "99", "1000001", "120.5"]) {
+    fireEvent.change(limit, { target: { value } });
+    expect(screen.getByText(/Enter a whole number/)).toBeInTheDocument();
+    expect(screen.queryByText("Create audiobook")).toBeNull();
+  }
+  fireEvent.change(limit, { target: { value: "" } });
+  expect(screen.queryByText(/Enter a whole number/)).toBeNull();
+  fireEvent.change(limit, { target: { value: "120" } });
   const captions = screen.getByLabelText("Illustration captions");
   expect(captions).toHaveValue("keep");
   fireEvent.change(captions, { target: { value: "remove" } });
@@ -383,7 +393,7 @@ it("uploads, re-inspects, quotes disjoint chapters and reuses a key only on tran
     chapter_indices: [1, 3],
     quote_fingerprint: quote.quote_fingerprint,
     inspection_id: "i2",
-    parse: { footnote_mode: "inline", caption_mode: "remove" },
+    parse: { footnote_mode: "inline", caption_mode: "remove", max_chapter_chars: 120 },
     acknowledge_cost: true,
   });
 });

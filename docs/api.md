@@ -75,6 +75,11 @@ Send the same `parse` and `tts` settings through inspection,
 quote and creation. Include the inspection ID for a selection of one-based
 indices. Omit `chapter_indices` for the whole book.
 
+Set `parse.max_chapter_chars` to an integer from 100 to 1,000,000 to split oversized
+EPUB chapters at paragraph boundaries. This is off by default. Split titles
+end in `(part N)`, starting at 1. A single long paragraph stays intact even
+if it exceeds the limit.
+
 For EPUBs, `parse.caption_mode` accepts `keep` (default) or `remove`.
 Both modes exclude recognized illustration captions and credits from chapter titles.
 `remove` also omits them from narration, including illustration copyright lines.

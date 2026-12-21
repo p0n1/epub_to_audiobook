@@ -745,6 +745,18 @@ raise SystemExit(main())
         with patch("sys.stderr"):
             self.assertEqual(main(config), 1)
 
+    def test_max_chapter_chars(self):
+        argv = ["program", "book.epub", "out", "--json"]
+        with patch("sys.argv", argv):
+            self.assertIsNone(handle_args().max_chapter_chars)
+        with patch("sys.argv", argv + ["--max_chapter_chars", "100"]):
+            self.assertEqual(handle_args().max_chapter_chars, 100)
+        for value in ("0", "-1", "99", "100.5"):
+            with self.subTest(value=value), patch("sys.argv", argv + ["--max_chapter_chars", value]):
+                with self.assertRaises(SystemExit) as error:
+                    handle_args()
+                self.assertEqual(error.exception.code, 2)
+
     # Test azure arguments
     @patch('sys.argv', ['program', 'input_file.epub', 'output_folder', '--tts', 'azure'])
     def test_azure_args(self):

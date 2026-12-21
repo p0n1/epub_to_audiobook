@@ -7,6 +7,7 @@ export const initialParse: ParseOptions = {
   title_mode: "auto",
   newline_mode: "double",
   footnote_mode: "keep",
+  max_chapter_chars: null,
   caption_mode: "keep",
   zh_convert: "none",
   remove_endnotes: false,
@@ -29,6 +30,10 @@ export const modes = {
   caption_mode: ["keep", "remove"],
   zh_convert: ["none", "t2s", "s2t"],
 } as const;
+export function validChapterLimit(limit: ParseOptions["max_chapter_chars"]) {
+  return limit == null || (Number.isInteger(limit) && limit >= 100 && limit <= 1000000);
+}
+
 export function Parsing({
   value: v,
   set,
@@ -87,6 +92,22 @@ export function Parsing({
             )}
           </label>
         ))}
+        <label>
+          {t("Max chapter characters", "单章最大字符数")}
+          <input
+            type="number"
+            min={100}
+            max={1000000}
+            placeholder={t("Off (optional)", "不拆分（可选）")}
+            value={v.max_chapter_chars ?? ""}
+            onChange={(e) =>
+              set({
+                ...v,
+                max_chapter_chars: e.target.value ? e.target.valueAsNumber : null,
+              })
+            }
+          />
+        </label>
         {(
           [
             "remove_endnotes",

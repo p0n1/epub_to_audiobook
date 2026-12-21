@@ -72,6 +72,22 @@ _HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 _REFERENCE_NUMBER = re.compile(r"\[\d+(\.\d+)?\]")
 
 
+def _paragraph_starts(paragraphs: list[str], limit: int | None) -> list[int]:
+    starts = [0]
+    if limit is None or len(paragraphs) < 2:
+        return starts
+
+    limit = int(limit)
+    # Count clean text with two newlines between paragraphs, independent of TTS pauses.
+    size = 0
+    for i, paragraph in enumerate(paragraphs):
+        if size and size + 2 + len(paragraph) > limit:
+            starts.append(i)
+            size = 0
+        size += (2 if size else 0) + len(paragraph)
+    return starts
+
+
 def _is_display_none(style: str) -> bool:
     style = re.sub(r"/\*.*?\*/", " ", style, flags=re.S).lower()
     # Quoted strings and functions may contain semicolons.
@@ -537,18 +553,26 @@ class EpubBookParser(BaseBookParser):
                 paragraphs = list(self._paragraphs(blocks, rules))
                 label = labels.get(start, "" if split else hints.get(spine_index, ""))
                 display = self._display_title(doc, blocks, label, split, paragraphs, rules)
-                if break_string.strip() == BREAK_MARKER:
-                    text = MarkedText(tuple(self._convert(p) for p in paragraphs))
-                else:
-                    separator = "\n\n" if break_string in ("   ", ". ") else break_string
-                    text = self._convert(separator.join(paragraphs))
+                base_title = self._convert(display)
+                base_key = (doc.path, spine_index, start, end) if split else None
+                cuts = _paragraph_starts(paragraphs, self.config.max_chapter_chars)
+                for k, (first, last) in enumerate(pairwise([*cuts, len(paragraphs)]), 1):
+                    title, key, group = base_title, base_key, paragraphs
+                    if len(cuts) > 1:
+                        title = f"{base_title} (part {k})"
+                        key = (base_key or (doc.path, spine_index)) + ("split", k, first, last)
+                        group = paragraphs[first:last]
+                    if break_string.strip() == BREAK_MARKER:
+                        text = MarkedText(tuple(self._convert(p) for p in group))
+                    else:
+                        separator = "\n\n" if break_string in ("   ", ". ") else break_string
+                        text = self._convert(separator.join(group))
 
-                if text.strip():
-                    idx += 1
-                else:
-                    logger.info("Skipping empty chapter after cleanup at %s", doc.path)
-                key = (doc.path, spine_index, start, end) if split else None
-                yield ParsedChapter(idx, self._convert(display), text, doc.path, spine_index, key)
+                    if text.strip():
+                        idx += 1
+                    else:
+                        logger.info("Skipping empty chapter after cleanup at %s", doc.path)
+                    yield ParsedChapter(idx, title, text, doc.path, spine_index, key)
 
     def _paragraphs(self, blocks, rules, for_title=False):
         for block in blocks:

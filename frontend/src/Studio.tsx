@@ -6,7 +6,7 @@ import { BookOpen, UploadCloud, AudioLines } from "lucide-react";
 import { api, message } from "./api/client";
 import type { Provider, Upload, Book, BookSummary } from "./api/types";
 import { SchemaForm, change, defaults, submitted } from "./SchemaForm";
-import { Parsing, Output, initialOutput } from "./Settings";
+import { Parsing, Output, initialOutput, validChapterLimit } from "./Settings";
 import { Chapters } from "./Chapters";
 import { Cover, Link, navigate, size, useRequest } from "./shared";
 import { Confirm } from "./Submission";
@@ -253,8 +253,10 @@ function Editor({
   const automatic = typeof narration === "object";
   const [voiceError, setVoiceError] = useState(false);
   const waitingForVoice = microsoft && narration !== "manual" && !options.voice_name;
+  const validLimit = validChapterLimit(parse.max_chapter_chars);
   const inspection = useRequest(
-    id && provider.available && !waitingForVoice ? JSON.stringify([id, inspect]) : "",
+    id && provider.available && !waitingForVoice && validLimit
+      ? JSON.stringify([id, inspect]) : "",
     (signal) => api.inspect(id!, inspect, signal),
     350,
   );
@@ -556,7 +558,14 @@ function Editor({
                   )}
                 </p>
               )}
-              {inspection.error ? (
+              {!validLimit ? (
+                <p role="alert">
+                  {t(
+                    "Enter a whole number from 100 to 1,000,000 or leave the chapter limit blank.",
+                    "单章最大字符数请填写 100 至 1,000,000 的整数，或留空。",
+                  )}
+                </p>
+              ) : inspection.error ? (
                 <p role="alert">
                   {inspection.error}{" "}
                   <button type="button" onClick={inspection.reload}>

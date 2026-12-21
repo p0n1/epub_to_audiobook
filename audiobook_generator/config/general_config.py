@@ -39,6 +39,7 @@ class GeneralConfig:
     remove_reference_numbers: bool | None = None
     remove_urls: bool = False
     footnote_mode: str = "keep"
+    max_chapter_chars: int | None = None
     caption_mode: str = "keep"
     zh_convert: str = "none"
     search_and_replace_file: str | None = None

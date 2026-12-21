@@ -686,6 +686,7 @@ it("displays a terminal snapshot and persisted logs, filters, copies and reuses 
   });
   render(<App />);
   await screen.findByText("Configuration snapshot");
+  expect(screen.getByText("Max chapter characters").nextElementSibling).toHaveTextContent("12000");
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
     job.book_title,
   );
@@ -708,6 +709,7 @@ it("displays a terminal snapshot and persisted logs, filters, copies and reuses 
   await screen.findByText(/Settings reused/);
   expect(location.pathname).toBe("/books/b");
   expect(screen.getByLabelText(/Footnotes/)).toHaveValue("inline");
+  expect(screen.getByLabelText("Max chapter characters")).toHaveValue(12000);
   expect(screen.getByLabelText("Workers")).toHaveValue(3);
   expect(screen.getByLabelText("Create M4B")).toBeChecked();
   await click("Dismiss");

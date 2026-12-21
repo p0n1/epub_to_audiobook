@@ -23,7 +23,7 @@ class ParsedChapter:
     text: str
     source_href: str | None = None
     spine_index: int | None = None
-    boundary_key: tuple[str, int, int, int] | None = None
+    boundary_key: tuple[str | int, ...] | None = None
 
 
 class BaseBookParser:

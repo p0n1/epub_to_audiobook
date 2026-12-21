@@ -13,6 +13,7 @@ from ebooklib import epub
 from audiobook_generator.book_parsers.base_book_parser import get_book_parser
 from audiobook_generator.book_parsers.epub_book_parser import EpubBookParser
 from audiobook_generator.core.cover_image import CoverImage
+from audiobook_generator.utils.pauses import MarkedText, plain_text
 from tests.test_utils import get_azure_config
 
 _FIXTURE_PATH = 'examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub'
@@ -212,6 +213,41 @@ class TestEpubParserRegressions(unittest.TestCase):
         item.get_content = Mock(return_value=markup)
         self.book.add_item(item)
         self.book.spine.append((chapter_id, "yes"))
+
+    def test_max_chapter_chars_preserves_paragraphs_and_keys(self):
+        paragraphs = ["A" * 59, "@BRK#" + "B" * 54, "C" * 121, "Last."]
+        self.add_chapter("a", "<body>" + "".join(f"<p>{p}</p>" for p in paragraphs) + "</body>")
+        original, = self.parser.get_parsed_chapters(" @BRK#")
+        self.config.max_chapter_chars = 120
+        parts = self.parser.get_parsed_chapters(" @BRK#")
+        self.assertEqual([c.idx for c in parts], [1, 2, 3])
+        self.assertEqual([c.display_title for c in parts],
+                         [f"{original.display_title} (part {k})" for k in range(1, 4)])
+        self.assertTrue(all(isinstance(c.text, MarkedText) for c in parts))
+        self.assertEqual(parts[0].text.paragraphs, tuple(paragraphs[:2]))
+        self.assertEqual("\n\n".join(plain_text(c.text) for c in parts), plain_text(original.text))
+        keys = [c.boundary_key for c in parts]
+        self.assertEqual(len(set(keys)), 3)
+        again = self.parser.get_parsed_chapters("|")
+        self.assertEqual(keys, [c.boundary_key for c in again])
+        self.assertEqual([c.text for c in again], ["|".join(paragraphs[:2]), *paragraphs[2:]])
+
+    def test_max_chapter_chars_leaves_single_and_small_chapters_intact(self):
+        self.add_chapter("a", "<p>" + "A" * 150 + "</p>")
+        self.add_chapter("b", "<body><p>Short.</p><p>Story.</p></body>")
+        original = self.parser.get_parsed_chapters("|")
+        self.assertEqual(len(original), 2)
+        self.config.max_chapter_chars = 100
+        self.assertEqual(self.parser.get_parsed_chapters("|"), original)
+
+    def test_max_chapter_chars_after_caption_and_drop_cap_cleanup(self):
+        self.add_chapter("a", '<body><p><img class="drop-cap" alt="A"/> new day.</p>'
+                         '<figure><figcaption>Caption</figcaption></figure><p>Next.</p>'
+                         '<p>' + "Z" * 100 + '</p></body>')
+        self.config.caption_mode = "remove"
+        self.config.max_chapter_chars = 100
+        self.assertEqual([c.text for c in self.parser.get_parsed_chapters("|")],
+                         ["A new day.|Next.", "Z" * 100])
 
     def test_numeric_backlink_with_wrong_directory_preserves_prose(self):
         self.add_chapter("a", '<p id="r">See <a href="b.xhtml#p4">[2]</a>.</p>')

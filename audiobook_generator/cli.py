@@ -222,6 +222,12 @@ def handle_args():
         help="Keep EPUB footnotes (default), remove them, or read them inline at their citations.",
     )
     parser.add_argument(
+        "--max_chapter_chars",
+        type=int,
+        help="Split only EPUB chapters exceeding this character limit (minimum 100) "
+             "at paragraph boundaries. Off by default.",
+    )
+    parser.add_argument(
         "--caption_mode",
         choices=["keep", "remove"],
         default="keep",
@@ -360,6 +366,8 @@ def handle_args():
     )
 
     args = parse_args()
+    if args.max_chapter_chars is not None and args.max_chapter_chars < 100:
+        parser.error("--max_chapter_chars must be at least 100")
     if args.doctor:
         parser.error("Use the full --doctor option")
     if args.version:

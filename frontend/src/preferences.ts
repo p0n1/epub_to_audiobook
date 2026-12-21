@@ -1,6 +1,6 @@
 import type { JobConfigSnapshot, Options, Provider } from "./api/types";
 import { read, save } from "./i18n";
-import { initialOutput, initialParse, modes } from "./Settings";
+import { initialOutput, initialParse, modes, validChapterLimit } from "./Settings";
 import { defaults, submitted, sensitive } from "./SchemaForm";
 
 type Preferences = Omit<JobConfigSnapshot, "chapter_indices"> & {
@@ -103,6 +103,8 @@ export function restore(providers: Provider[], reset = false) {
   ] as const) {
     if (typeof prefs.parse?.[k] === "boolean") parse[k] = prefs.parse[k];
   }
+  const limit = prefs.parse?.max_chapter_chars;
+  if (limit != null && validChapterLimit(limit)) parse.max_chapter_chars = limit;
   const rules = prefs.parse?.search_and_replace_text;
   if (
     typeof rules === "string" &&

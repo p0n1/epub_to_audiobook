@@ -65,6 +65,8 @@ def synthesis_options(config: GeneralConfig, rules_hash: str | None) -> dict:
         "voice_volume", "voice_pitch", "break_duration", "use_pydub_merge",
     )}
     # Keep pre-caption manifests reusable with the default settings.
+    if config.max_chapter_chars is not None:
+        options["max_chapter_chars"] = config.max_chapter_chars
     if config.caption_mode != "keep":
         options["caption_mode"] = config.caption_mode
     endpoint = None
@@ -281,8 +283,9 @@ class JobManifest:
             if previous["synthesis_fingerprint"] != self.data["synthesis_fingerprint"]:
                 if self.config.skip_existing:
                     changed = [k for k, v in self.data["synthesis"].items() if k not in options or fingerprint(options[k]) != fingerprint(v)]
-                    if "caption_mode" in options and "caption_mode" not in self.data["synthesis"]:
-                        changed.append("caption_mode")
+                    for field in ("caption_mode", "max_chapter_chars"):
+                        if field in options and field not in self.data["synthesis"]:
+                            changed.append(field)
                     raise conflict("synthesis changed: " + ", ".join(changed), changed_fields=changed)
             elif self.hashes[0] != UNVERIFIED:
                 records = previous["chapters"]
