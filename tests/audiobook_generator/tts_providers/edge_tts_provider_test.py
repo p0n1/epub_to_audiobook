@@ -22,6 +22,7 @@ from audiobook_generator.tts_providers.edge_tts_provider import (
     CommWithPauses,
     EdgeTTSProvider,
 )
+from audiobook_generator.utils.pauses import MarkedText
 
 
 def get_edge_config():
@@ -30,6 +31,7 @@ def get_edge_config():
         input_file='../../../examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub',
         output_folder='output',
         preview=False,
+        caption_mode="keep",
         output_text=False,
         log='INFO',
         newline_mode='double',
@@ -59,7 +61,6 @@ class TestEdgeTtsProvider(unittest.TestCase):
         )
 
     def test_literal_marker_reaches_edge_without_extra_pause(self):
-        from audiobook_generator.utils.pauses import MarkedText
         provider = EdgeTTSProvider(get_edge_config())
         text = MarkedText(("Literal @BRK# here", "Next"))
         with patch.object(provider, "_write_chunk", side_effect=InterruptedError) as write:
@@ -353,7 +354,7 @@ class TestEdgeBatching(unittest.TestCase):
         ):
             communicate.return_value.stream.side_effect = stream
             path = Path(tmp) / "chapter.mp3"
-            EdgeTTSProvider(config).text_to_speech("@BRK#".join(parts), str(path), AudioTags("t", "a", "b", 1))
+            EdgeTTSProvider(config).text_to_speech(MarkedText(tuple(parts)), str(path), AudioTags("t", "a", "b", 1))
             return [call.args[0] for call in communicate.call_args_list], path.read_bytes()
 
     def test_zero_pause_uses_one_stream(self):
@@ -361,6 +362,26 @@ class TestEdgeBatching(unittest.TestCase):
         calls, pcm = self.render(parts, 0)
         self.assertEqual(calls, ["\n\n".join(parts)])
         self.assertEqual(pcm, b"aa")
+
+    def test_zero_pause_with_literal_marker_respects_chunk_limit(self):
+        for language, limit, x, y in (("en-US", 3000, "x", "y"), ("zh-CN", 1800, "甲", "乙")):
+            with self.subTest(language=language):
+                half = limit // 2
+                first = "@BRK#" + x * (half - 6)
+                for parts in ([first, y * half], [first, y, y * (half - 3)]):
+                    calls, pcm = self.render(parts, 0, language)
+                    self.assertLessEqual(max(map(len, calls)), limit)
+                    self.assertEqual("\n\n".join(calls), "\n\n".join(parts))
+                    self.assertEqual(pcm, b"aa" * len(calls))
+
+    def test_short_paragraph_pauses_stay_capped_across_chunks(self):
+        parts = ["x" * 100] * 30
+        calls, pcm = self.render(parts, 1250)
+        self.assertEqual("\n\n".join(calls), "\n\n".join(parts))
+        self.assertLessEqual(max(map(len, calls)), 600)
+        pauses = pcm.split(b"aa")[1:-1]
+        self.assertEqual(len(pauses), len(calls) - 1)
+        self.assertEqual([len(pause) for pause in pauses], [48 * 500] * len(pauses))
 
     def test_short_lines_keep_separators_and_cap_batch_pauses(self):
         chinese = [f"{i} 关关雎鸠，在河之洲。窈窕淑女，君子好逑。" for i in range(20)]

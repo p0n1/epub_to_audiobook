@@ -56,7 +56,10 @@ class CommWithPauses:
         self.break_duration = int(break_duration)
         self.output_format_ext = output_format_ext
         self.batch_short_paragraphs = batch_short_paragraphs
-        self.language = language
+        cjk = language.lower().startswith(("zh", "ja", "ko"))
+        self.short_limit, self.batch_budget = (50, 240) if cjk else (120, 600)
+        self.batch_pause = min(self.break_duration, 500)
+        self.continues_short_run = False
         self.streams = 0
         self.kwargs = kwargs
 
@@ -107,19 +110,18 @@ class CommWithPauses:
         if self.break_duration <= 0:
             return [("\n\n".join(self.parsed), 0)]
 
-        cjk = self.language.lower().startswith(("zh", "ja", "ko"))
-        short_limit, budget = (50, 240) if cjk else (120, 600)
         utterances = []
-        for short, group in groupby(self.parsed, key=lambda part: len(part) <= short_limit):
+        for short, group in groupby(self.parsed, key=lambda part: len(part) <= self.short_limit):
             parts = list(group)
-            if not self.batch_short_paragraphs or not short or len(parts) < 3:
+            continuation = not utterances and self.continues_short_run
+            if not self.batch_short_paragraphs or not short or (len(parts) < 3 and not continuation):
                 utterances.extend((part, self.break_duration) for part in parts)
                 continue
 
             batch = parts[0]
             for part in parts[1:]:
-                if len(batch) + 2 + len(part) > budget:
-                    utterances.append((batch, min(self.break_duration, 500)))
+                if len(batch) + 2 + len(part) > self.batch_budget:
+                    utterances.append((batch, self.batch_pause))
                     batch = part
                 else:
                     batch += "\n\n" + part
@@ -226,6 +228,7 @@ class EdgeTTSProvider(BaseTTSProvider):
             chapter = Path(directory) / "chapter.pcm"
             attempt = Path(directory) / "attempt.pcm"
             with chapter.open("wb") as output:
+                previous_short = False
                 for i, (chunk, pause_before) in enumerate(chunks, 1):
                     comm = CommWithPauses(
                         chunk, self.config.voice_name, marker, self.config.break_duration,
@@ -233,6 +236,11 @@ class EdgeTTSProvider(BaseTTSProvider):
                         rate=self.config.voice_rate, volume=self.config.voice_volume,
                         pitch=self.config.voice_pitch, proxy=self.config.proxy,
                     )
+                    comm.continues_short_run = (
+                        pause_before and comm.batch_short_paragraphs and previous_short
+                        and len(comm.parsed[0]) <= comm.short_limit
+                    )
+                    previous_short = len(comm.parsed[-1]) <= comm.short_limit
                     progress.info("Edge chunk=%d/%d chars=%d", i, len(chunks), sum(map(len, comm.parsed)))
                     self._write_chunk(comm, attempt, cancel_event, i, len(chunks))
                     streams += comm.streams
@@ -240,8 +248,9 @@ class EdgeTTSProvider(BaseTTSProvider):
                     if i > 1 and not pause_before:
                         paragraphs -= 1  # Continuation of a length-split paragraph.
                     # Commit only a complete attempt. write_pcm truncates partial attempts on retry.
-                    if pause_before:
-                        comm.write_pause(output)
+                    if pause_before and comm.break_duration > 0:
+                        duration = comm.batch_pause if comm.continues_short_run else comm.break_duration
+                        comm.write_pause(output, duration)
                     with attempt.open("rb") as source:
                         shutil.copyfileobj(source, output)
 
@@ -254,6 +263,9 @@ class EdgeTTSProvider(BaseTTSProvider):
 
     def _split_chunks(self, text, marker, max_chars):
         """Keep pause markers intact and distinguish semantic breaks from length splits."""
+        # Streams replace each marker with two newlines, including one-character fallback markers.
+        separator_size = max(len(marker), 2)
+        pending_size = 0
         pending = ""
         pause_before = False
         for part in text.split(marker):
@@ -261,13 +273,15 @@ class EdgeTTSProvider(BaseTTSProvider):
             for piece in split_text(part, max_chars, self.config.language):
                 if not any(char.isalnum() for char in piece):
                     continue
-                if pending and first and len(pending) + len(marker) + len(piece) <= max_chars:
+                if pending and first and pending_size + separator_size + len(piece) <= max_chars:
                     pending += marker + piece
+                    pending_size += separator_size + len(piece)
                 else:
                     if pending:
                         yield pending, pause_before
                         pause_before = first
                     pending = piece
+                    pending_size = len(piece)
                 first = False
         if pending:
             yield pending, pause_before
