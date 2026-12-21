@@ -768,6 +768,34 @@ class TestEpubParserRegressions(unittest.TestCase):
                      + "CHAPTER III.|" + story),
                 ])
 
+    def test_generated_image_wrapper_page_is_not_a_chapter(self):
+        self.add_chapter("wrapper", '<body class="x-ebookmaker x-ebookmaker-3">'
+                         '<div style="text-align: center">'
+                         '<img src="cover.jpg" alt="" class="x-ebookmaker-wrapper"/><br/>'
+                         '<a href="chapter.xhtml#id-1" title="back">back</a></div></body>')
+        self.add_chapter("chapter", '<body><h1>Chapter I</h1><p>It is a truth.</p></body>')
+        self.book.toc = [epub.Link("wrapper.xhtml", "back")]
+        for mode in ("keep", "remove"):
+            with self.subTest(mode=mode):
+                self.config.caption_mode = mode
+                self.assertEqual(self.parser.get_chapters("|"),
+                                 [("Chapter I", "Chapter I|It is a truth.")])
+
+    def test_image_wrapper_prose_is_kept(self):
+        self.add_chapter("prose", '<body><p>She looked back at the house.</p></body>')
+        self.add_chapter("link", '<body><p><a href="chapter.xhtml#id-1">back</a> to the start.</p></body>')
+        self.assertEqual([text for _, text in self.parser.get_chapters("|")],
+                         ["She looked back at the house.", "back to the start."])
+
+    def test_image_wrapper_with_caption_follows_caption_mode(self):
+        self.add_chapter("a", '<body><figure><img src="cover.jpg" class="x-ebookmaker-wrapper"/>'
+                         '<figcaption>Plate I</figcaption>'
+                         '<a href="chapter.xhtml#id-1" title="back">back</a></figure></body>')
+        self.config.caption_mode = "keep"
+        self.assertEqual(self.parser.get_chapters("|"), [("back", "Plate I|back")])
+        self.config.caption_mode = "remove"
+        self.assertEqual(self.parser.get_chapters("|"), [("back", "back")])
+
     def test_illustration_credit_does_not_consume_following_text(self):
         self.add_chapter("a", '<body><div class="figleft"><img/><span class="figcaption">View</span></div>'
                          '<h2>Copyright 1894 by George Allen.<br/>CHAPTER IV.</h2>'
