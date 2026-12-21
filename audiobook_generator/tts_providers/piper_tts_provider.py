@@ -111,7 +111,9 @@ class PiperTTSProvider(BaseTTSProvider):
             return
         if self.config.piper_path:
             _local_model(model)
-        elif model and re.search(r"[\x00-\x1f\x7f-\x9f]", str(model)):
+        elif not model or not str(model).strip():
+            raise InvalidPiperModelError("Piper Docker requires a nonblank --model_name.")
+        elif re.search(r"[\x00-\x1f\x7f-\x9f]", str(model)):
             raise InvalidPiperModelError("Piper Docker --model_name cannot contain control characters.")
 
     @with_chapter

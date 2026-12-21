@@ -370,13 +370,13 @@ def stream_decode_to_aac(sources, destination, rate, channels, bitrate, cancel_e
         "-c:a", "aac", "-b:a", bitrate, "-f", "mp4", str(destination),
     ]
     frames = []
-    deadline = monotonic() + FFMPEG_TIMEOUT
     # A pipe read or write may block indefinitely. Stop both children before
     # joining the worker, and avoid buffered pipe flushes during teardown.
     with ThreadPoolExecutor(max_workers=1) as worker, _process(
         command, cancel_event, stdin=subprocess.PIPE, bufsize=0,
     ) as (encoder, errors):
         for source, stream in sources:
+            chapter_deadline = monotonic() + FFMPEG_TIMEOUT
             decode = _decode_command(source, "pipe:1", rate, channels, stream=stream)
             with _process(decode, cancel_event, stdout=subprocess.PIPE, bufsize=0) as (decoder, diagnostics):
                 transfer = worker.submit(_forward_pcm, decoder.stdout, encoder.stdin, cancel_event)
@@ -386,20 +386,21 @@ def stream_decode_to_aac(sources, destination, rate, channels, bitrate, cancel_e
                         _check_exit(encoder.returncode, command, errors)
                         raise BrokenPipeError("AAC encoder exited before EOF")
                     _check_exit(decoder.poll(), decode, diagnostics)
-                    if monotonic() >= deadline:
+                    if monotonic() >= chapter_deadline:
                         raise subprocess.TimeoutExpired(command, FFMPEG_TIMEOUT)
                     wait([transfer], timeout=0.1)
                 try:
                     size = transfer.result()
                 except BrokenPipeError:
                     # Report FFmpeg's actual error (e.g. disk full).
-                    _wait(encoder, command, errors, cancel_event, deadline, FFMPEG_TIMEOUT)
+                    _wait(encoder, command, errors, cancel_event, chapter_deadline, FFMPEG_TIMEOUT)
                     raise
-                _wait(decoder, decode, diagnostics, cancel_event, deadline, FFMPEG_TIMEOUT)
+                _wait(decoder, decode, diagnostics, cancel_event, chapter_deadline, FFMPEG_TIMEOUT)
                 _validate_pcm_size(size, channels, 2)
                 frames.append(size // (channels * 2))
         encoder.stdin.close()
-        _wait(encoder, command, errors, cancel_event, deadline, FFMPEG_TIMEOUT)
+        encoder_deadline = monotonic() + FFMPEG_TIMEOUT
+        _wait(encoder, command, errors, cancel_event, encoder_deadline, FFMPEG_TIMEOUT)
     return frames
 
 

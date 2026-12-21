@@ -44,6 +44,18 @@ class TestOpenAiTtsProvider(unittest.TestCase):
         self.assertEqual(tts_provider.config.voice_name, "alloy")
         self.assertEqual(tts_provider.config.output_format, "mp3")
 
+    def test_progress_counts_literal_break_marker(self):
+        text = "Read @BRK# aloud."
+        with (
+            patch.object(openai_tts, "OpenAI") as client,
+            patch.object(openai_tts, "merge_audio_segments"),
+            patch.object(openai_tts, "set_audio_tags"),
+            patch.object(openai_tts, "report_chapter_progress") as report,
+        ):
+            client.return_value.audio.speech.create.return_value.content = b"audio"
+            OpenAITTSProvider(get_openai_config()).text_to_speech(text, "chapter.mp3", None)
+            report.assert_called_once_with(len(text))
+
     def test_plain_text_pauses_before_chunking(self):
         with (
             self.assertLogs("audiobook_generator.synthesis", "DEBUG") as logs,

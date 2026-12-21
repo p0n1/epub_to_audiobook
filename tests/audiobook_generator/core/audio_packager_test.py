@@ -38,6 +38,24 @@ class TestAudioPackager(unittest.TestCase):
             probe_audio_duration_ms("chapter.wav")
         self.assertEqual(run.call_args.args[2], 60)
 
+    def test_stream_refreshes_timeout_for_each_chapter_and_encoder(self):
+        with (
+            patch.object(audio_io, "monotonic", side_effect=[0, 3000, 6000]),
+            patch.object(audio_io, "_process") as process,
+            patch.object(audio_io, "ThreadPoolExecutor") as pool,
+            patch.object(audio_io, "_wait") as wait,
+        ):
+            process.return_value.__enter__.return_value = (process, None)
+            transfer = pool.return_value.__enter__.return_value.submit.return_value
+            transfer.done.return_value = True
+            transfer.result.return_value = 2
+            sources = [("one.wav", 0), ("two.wav", 0)]
+            audio_io.stream_decode_to_aac(sources, "out.mp4", 22050, 1, "64k", None)
+            self.assertEqual(
+                [call.args[4] for call in wait.call_args_list],
+                [start + audio_io.FFMPEG_TIMEOUT for start in (0, 3000, 6000)],
+            )
+
     def test_captures_more_stderr_than_a_pipe_can_hold(self):
         cancel = Event()
         timeout = Timer(5, cancel.set)

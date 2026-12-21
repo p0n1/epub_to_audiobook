@@ -209,6 +209,14 @@ class TestPiperTtsProvider(unittest.TestCase):
                 with self.assertRaisesRegex(piper.InvalidPiperModelError, "--model_name.*--list_voices"):
                     self.provider.validate_config()
 
+    def test_docker_requires_nonblank_model(self):
+        self.config.piper_path = ""
+        self.config.voice_name = None
+        for model in (None, "", "   "):
+            self.config.model_name = model
+            with self.subTest(model=model), self.assertRaises(piper.InvalidPiperModelError):
+                self.provider.validate_config()
+
     def test_custom_models_in_docker_and_wyoming(self):
         self.config.model_name = "custom-voice"
         with patch.dict(os.environ, {"PIPER_HOST": "remote"}):

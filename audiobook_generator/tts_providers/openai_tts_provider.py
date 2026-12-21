@@ -24,7 +24,7 @@ from audiobook_generator.tts_providers.base_tts_provider import (
 )
 from audiobook_generator.tts_providers.registry import BUILTINS
 from audiobook_generator.utils.logging_utils import redact_message
-from audiobook_generator.utils.pauses import BREAK_MARKER, punctuate_paragraphs
+from audiobook_generator.utils.pauses import punctuate_paragraphs
 from audiobook_generator.utils.utils import set_audio_tags, split_text
 
 logger = logging.getLogger(__name__)
@@ -235,7 +235,7 @@ class OpenAITTSProvider(BaseTTSProvider):
                 raise NoAudioError("Empty audio response")
             progress.debug("OpenAI response bytes=%d", len(response.content))
             audio_segments.append(io.BytesIO(response.content))
-            report_chapter_progress(len(chunk.replace(BREAK_MARKER, "")))
+            report_chapter_progress(len(chunk))
 
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("Conversion cancelled")

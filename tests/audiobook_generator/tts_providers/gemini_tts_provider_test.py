@@ -61,6 +61,12 @@ class TestGemini(unittest.TestCase):
         provider.text_to_speech(text, self.path, None)
         return provider
 
+    def test_progress_counts_literal_break_marker(self):
+        text = "Read @BRK# aloud."
+        with patch.object(gemini, "report_chapter_progress") as report:
+            self.speak(text)
+            report.assert_called_once_with(len(text))
+
     def test_defaults_request_credentials_and_close(self):
         self.config.instructions = "Softly"
         provider = self.speak()
