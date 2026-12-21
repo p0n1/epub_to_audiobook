@@ -1325,7 +1325,7 @@ class TestEpubParserRegressions(unittest.TestCase):
         self.assertEqual(chapter.text, "Chapter\n\nOne\n\nLiteral @BRK# here")
         text, marker = synthesis_text(chapter.text, "@BRK#")
         self.assertNotIn(marker, chapter.text)
-        self.assertEqual(text.split(f" {marker} "), ["Chapter", "One", "Literal @BRK# here"])
+        self.assertEqual(text.split(marker), ["Chapter", "One", "Literal @BRK# here"])
         self.config.title_mode = "first_few"
         self.assertEqual(self.parser.get_parsed_chapters(" @BRK#")[0].display_title,
                          "Chapter One Literal here")
