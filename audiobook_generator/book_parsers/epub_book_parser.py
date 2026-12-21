@@ -191,15 +191,12 @@ def _drop_cap_style_hides(style: str) -> bool:
         if not separator:
             continue
         prop, value = prop.strip(), value.strip()
+        value = re.sub(r"!\s*important\s*$", "", value).strip()
         if prop == "display":
             if value in {"none", "contents"}:
                 return True
-            if value and value not in _SAFE_DISPLAY_VALUES and "!important" not in value:
+            if value and value not in _SAFE_DISPLAY_VALUES:
                 return True
-            if "!important" in value:
-                value = value.replace("!important", "").strip()
-                if value not in _SAFE_DISPLAY_VALUES:
-                    return True
         elif prop in {"visibility", "content-visibility"} and value in {"hidden", "collapse"}:
             return True
         elif prop == "opacity":
@@ -209,7 +206,7 @@ def _drop_cap_style_hides(style: str) -> bool:
         elif prop in {"width", "height"}:
             if re.search(r"(?:calc|var|min|max|clamp)\s*\(", value):
                 return True
-            match = re.fullmatch(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[a-z%]*)", value)
+            match = re.fullmatch(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:%|px|pt|em|rem|ex|ch|cm|mm|in|pc)?", value)
             if not match and value not in {"auto", "inherit", "initial", "unset"}:
                 return True
             if match and float(match[1]) == 0:
@@ -226,7 +223,10 @@ def _drop_cap_style_hides(style: str) -> bool:
 def _drop_cap_dimension_is_positive(value) -> bool:
     if isinstance(value, (list, tuple)):
         return False
-    match = re.fullmatch(r"\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[a-z%]*)\s*", str(value))
+    match = re.fullmatch(
+        r"\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:%|px|pt|em|rem|ex|ch|cm|mm|in|pc)?\s*",
+        str(value),
+    )
     return bool(match and float(match[1]) > 0)
 
 

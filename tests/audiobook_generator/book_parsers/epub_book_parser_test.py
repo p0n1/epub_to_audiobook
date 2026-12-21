@@ -608,12 +608,14 @@ class TestEpubParserRegressions(unittest.TestCase):
             ("invalid override", '<p><img class="drop-cap" alt="X" '
              'style="display:none; display:bogus"/>Prose.</p>'),
             ("no opacity", '<p><img class="drop-cap" alt="X" style="opacity:0%"/>Prose.</p>'),
+            ("important no opacity", '<p><img class="drop-cap" alt="X" style="opacity: 0 ! important"/>Prose.</p>'),
             ("replaced display contents", '<p><img class="drop-cap" alt="X" '
              'style="display:contents"/>Prose.</p>'),
             ("collapsed sizing", '<p><img class="drop-cap" alt="X" '
              'style="width:0; height:0"/>Prose.</p>'),
             ("collapsed HTML dimensions", '<p><img class="drop-cap" alt="X" '
              'width="0" height="0"/>Prose.</p>'),
+            ("invalid HTML dimension unit", '<p><img class="drop-cap" alt="X" width="64garbage"/>Prose.</p>'),
             ("wrapper content visibility", '<p><span class="letra" '
              'style="display:inline-block; content-visibility:hidden"><img alt="X"/></span>Prose.</p>'),
             ("document ancestor", '<body style="transform:scale(0)"><p><img class="drop-cap" alt="X"/>'
@@ -629,7 +631,7 @@ class TestEpubParserRegressions(unittest.TestCase):
         self.add_chapter("ordinary text", '<p>Prose <span style="display:none; width:calc(1em + 2px)">'
                          'unaffected</span> by image rules.</p>')
         self.assertEqual([text for _, text in self.parser.get_chapters(" ")],
-                         ["Prose."] * 15 + ["Prose unaffected by image rules."])
+                         ["Prose."] * 17 + ["Prose unaffected by image rules."])
 
     def test_pg1342_image_drop_caps(self):
         self.add_chapter(

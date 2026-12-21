@@ -13,6 +13,18 @@ def chapters(*texts):
 
 
 class BookLanguageTest(unittest.TestCase):
+    def test_classical_chinese_without_full_width_punctuation_is_mixed(self):
+        classical = "道可道\n非常道\n名可名\n非常名\n" * 12
+        translation = "The way that can be spoken is not the constant way. The name that can be named is not the eternal name. " * 5
+        for metadata in ("en", ("en", "zh")):
+            with self.subTest(metadata=metadata):
+                self.assertTrue(language.detect_book_language(metadata, chapters(classical, translation)).mixed)
+
+    def test_classical_chinese_with_ascii_punctuation_is_mixed(self):
+        classical = "道可道, 非常道. 名可名, 非常名. " * 12
+        translation = "The way that can be spoken is not the constant way. The name that can be named is not the eternal name. " * 5
+        self.assertTrue(language.detect_book_language("en", chapters(classical, translation)).mixed)
+
     def test_classical_chinese_short_runs_are_mixed_with_english(self):
         classical = "道可道，非常道。名可名，非常名。無名天地之始，有名萬物之母。" * 4
         translation = "The way that can be spoken is not the constant way. The name that can be named is not the eternal name. " * 5

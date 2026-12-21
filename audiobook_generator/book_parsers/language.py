@@ -108,9 +108,21 @@ def detect_book_language(metadata, chapters) -> LanguageHint:
     english_substantial = len(words) >= 40 and len(common) >= len(words) * 0.15 and len(set(common)) >= 4
     han_runs = re.findall(r"[\u3400-\u9fff]+", text)
     modern_chinese = _modern_chinese(text)
+    substantial_runs = [run for run in han_runs if len(run) >= 3]
+    max_run = max((len(run) for run in han_runs), default=0)
+    has_clear_separator = bool(re.search(
+        r"(?:[\u3400-\u9fff][，。！？；：,.]|[，。！？；：,.][\u3400-\u9fff]|[\u3400-\u9fff]\n[\u3400-\u9fff])",
+        text,
+    ))
     chinese_substantial = han >= 40 and (
-        han >= letters * 0.05 or (not modern_chinese and len([run for run in han_runs if len(run) >= 3]) >= 6)
-    ) and (modern_chinese or len(re.findall(r"[，。！？；：]", text)) >= 4)
+        (modern_chinese and han >= letters * 0.05)
+        or (
+            han >= letters * 0.05
+            and (len(substantial_runs) >= 4 or max_run >= 6)
+            and (has_clear_separator or max_run >= 6 or (len(substantial_runs) >= 6 and max_run <= 3))
+        )
+        or (not modern_chinese and len(substantial_runs) >= 6 and (has_clear_separator or max_run <= 3))
+    )
     foreign_substantial = (kana >= 30 and kana >= letters * 0.2) or (hangul >= 30 and hangul >= letters * 0.8)
     if not foreign_substantial and len({item.split("-")[0] for item in tags}) >= 2 and english_substantial and chinese_substantial and foreign <= 5:
         return LanguageHint(tag, original.source, tag, mixed=True)
