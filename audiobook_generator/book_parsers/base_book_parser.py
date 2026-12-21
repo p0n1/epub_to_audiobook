@@ -49,6 +49,10 @@ class BaseBookParser:
     def get_book_language(self) -> str | None:
         return None
 
+    def get_book_languages(self) -> tuple[str, ...]:
+        language = self.get_book_language()
+        return (language,) if language else ()
+
     def get_book_cover(self) -> CoverImage | None:
         """Return a CoverImage, or None if no cover is found."""
         raise NotImplementedError

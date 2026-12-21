@@ -13,6 +13,24 @@ def chapters(*texts):
 
 
 class BookLanguageTest(unittest.TestCase):
+    def test_classical_chinese_short_runs_are_mixed_with_english(self):
+        classical = "道可道，非常道。名可名，非常名。無名天地之始，有名萬物之母。" * 4
+        translation = "The way that can be spoken is not the constant way. The name that can be named is not the eternal name. " * 5
+        hint = language.detect_book_language("en", chapters(classical, translation))
+        self.assertTrue(hint.mixed)
+
+    def test_multiple_language_tags_are_preserved_and_detect_mixed_text(self):
+        body = "道可道，非常道。名可名，非常名。" * 8 + " The way that can be spoken is not the constant way, and the name is eternal. " * 7
+        hint = language.detect_book_language(("en", "zh"), chapters(body))
+        self.assertTrue(hint.mixed)
+        self.assertEqual((hint.language, hint.metadata), ("en", "en"))
+
+    def test_script_incidental_text_does_not_trigger_mixed(self):
+        for body in ("English prose with one 字 and a short quote." * 8,
+                     "这是一个安静的小村庄，我们一直住在这里。" * 8 + " quoted English " * 2,
+                     "これは物語です。" * 30):
+            self.assertFalse(language.detect_book_language("en", chapters(body)).mixed)
+
     def test_clear_chinese_body_corrects_english_tag_even_after_credits(self):
         book = chapters("Credits " * 250 + ZH * 40 + "https://example.org/the/story?of=the&in=a " * 50)
         self.assertEqual(language.book_language("en", book), ("zh", "text"))

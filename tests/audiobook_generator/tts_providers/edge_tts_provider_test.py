@@ -324,17 +324,15 @@ class TestEdgeTtsProvider(unittest.TestCase):
 
 class TestEdgeTtsChunkTimeout(unittest.TestCase):
     def test_no_audio_retries_are_scoped_to_each_chapter(self):
-        from edge_tts.exceptions import NoAudioReceived
-
         barrier = threading.Barrier(2)
 
         async def fail(*args):
             barrier.wait(timeout=3)
-            raise NoAudioReceived("sk-CANARY private response")
+            raise TimeoutError("sk-CANARY private response")
 
         def chapter(idx):
             provider = EdgeTTSProvider(get_edge_config())
-            with self.assertRaises(NoAudioReceived):
+            with self.assertRaises(TimeoutError):
                 provider.text_to_speech("Hello world.", "CANARY.mp3", AudioTags("CANARY", "a", "b", idx))
             CommWithPauses("Hello", "en-US-GuyNeural", "@BRK#", 1250)
 
@@ -353,8 +351,21 @@ class TestEdgeTtsChunkTimeout(unittest.TestCase):
         for idx in (2, 3):
             messages = [r.message for r in logs.records if r.chapter_idx == idx]
             self.assertIn("Edge chunk=1/1 chars=12", messages)
-            self.assertIn("Edge chunk=1/1 retry=1/1 wait=1s code=no_audio", messages)
+            self.assertIn("Edge chunk=1/1 retry=1/1 wait=1s code=timeout", messages)
         self.assertEqual(sum(r.chapter_idx is None for r in logs.records), 2)
+
+    def test_no_audio_received_is_not_retried(self):
+        from edge_tts.exceptions import NoAudioReceived
+
+        async def fail(*args):
+            raise NoAudioReceived("no audio")
+
+        provider = EdgeTTSProvider(get_edge_config())
+        with patch.object(edge_tts_provider, "MAX_RETRIES", 6), patch.object(edge_tts_provider, "sleep") as delay, \
+             patch.object(CommWithPauses, "write_pcm", fail), tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(NoAudioReceived):
+                provider.text_to_speech("Hello world.", os.path.join(tmp, "out.mp3"), AudioTags("t", "a", "b", 1))
+        self.assertEqual(delay.call_count, 0)
 
     def test_retry_log_never_includes_provider_error_or_text(self):
         async def fail(*args):

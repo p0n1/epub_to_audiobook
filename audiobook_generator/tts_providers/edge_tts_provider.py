@@ -238,11 +238,13 @@ class EdgeTTSProvider(BaseTTSProvider):
             except (InterruptedError, FileNotFoundError, ValueError):
                 raise
             except Exception as exc:
-                if getattr(exc, "errno", None) == errno.ENOSPC or retry == MAX_RETRIES - 1:
+                diag = synthesis_diagnostic(exc)
+                no_audio = isinstance(exc, edge_tts.exceptions.NoAudioReceived)
+                if no_audio or diag["code"] == "authentication_failed" or getattr(exc, "errno", None) == errno.ENOSPC or retry == MAX_RETRIES - 1:
                     raise
                 delay = min(60, 2**retry)
                 progress.warning("Edge chunk=%d/%d retry=%d/%d wait=%ds code=%s",
-                                 i, total, retry + 1, MAX_RETRIES - 1, delay, synthesis_diagnostic(exc)["code"])
+                                 i, total, retry + 1, MAX_RETRIES - 1, delay, diag["code"])
                 with stage("retry"):
                     if cancel_event is None:
                         sleep(delay)

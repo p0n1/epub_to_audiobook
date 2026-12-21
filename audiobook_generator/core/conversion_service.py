@@ -323,13 +323,17 @@ class ConversionService:
         chapters = hint = None
         with self._parser_context():
             parser = self._book_parser_factory(config)
-            tag = getattr(parser, "get_book_language", lambda: None)()
+            get_languages = getattr(parser, "get_book_languages", None)
+            candidate = get_languages() if callable(get_languages) else None
+            if not isinstance(candidate, (tuple, list)):
+                candidate = (getattr(parser, "get_book_language", lambda: None)(),)
+            tags = tuple(candidate)
+            # Inspect language for every preview, while only auto-selecting a
+            # voice when the user did not explicitly choose one.
             if auto:
-                # Both Microsoft engines use the same paragraph markers. Detect
-                # the language before the provider chooses its default voice.
                 chapters = _chapters(parser, MICROSOFT_BREAK)
-                hint = detect_book_language(tag, chapters)
-        if hint and not hint.mixed and hint.language and hint.language.split("-")[0] == "zh":
+                hint = detect_book_language(tags, chapters)
+        if auto and hint and not hint.mixed and hint.language and hint.language.split("-")[0] == "zh":
             selected = suggested_language(config, hint.language)
             if selected:
                 config.language = selected
@@ -342,7 +346,7 @@ class ConversionService:
                 if chapters is None or break_string != MICROSOFT_BREAK:
                     chapters = _chapters(parser, break_string)
                     if hint is None:
-                        hint = detect_book_language(tag, chapters)
+                        hint = detect_book_language(tags, chapters)
                 metadata = (parser.get_book_title(), parser.get_book_author(), parser.get_book_cover(), hint)
             yield metadata, provider, chapters
         finally:

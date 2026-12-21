@@ -236,6 +236,8 @@ class AudiobookGenerator:
             if inspection.book_language_warning == "mixed":
                 logger.warning(
                     "The text appears to contain mixed Chinese and English (metadata: %s). "
+                    "A single-language voice may return no audio. Consider a multilingual voice such as "
+                    "en-US-AndrewMultilingualNeural or zh-CN-XiaoxiaoMultilingualNeural. "
                     "Check --language and --voice_name before synthesis. No settings were changed.",
                     inspection.declared_language or "unknown",
                 )

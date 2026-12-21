@@ -407,6 +407,9 @@ class EpubBookParser(BaseBookParser):
     def get_book_language(self) -> str | None:
         return self._metadata("language", None)
 
+    def get_book_languages(self) -> tuple[str, ...]:
+        return tuple(value for value, _ in self.book.get_metadata("DC", "language") if value)
+
     def get_book_cover(self) -> CoverImage | None:
         """Return a CoverImage, or None if no cover is found."""
         # 1. Items explicitly typed as cover

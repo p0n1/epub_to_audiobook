@@ -1,6 +1,7 @@
 """Conservative book language hints. Never alter the text or synthesis settings."""
 
 import re
+from collections.abc import Sequence
 from typing import NamedTuple
 
 from audiobook_generator.utils.pauses import BREAK_MARKER
@@ -78,9 +79,12 @@ def _modern_chinese(text):
 
 
 def detect_book_language(metadata, chapters) -> LanguageHint:
-    tag = _normalize(metadata)
+    metadata_values = metadata if isinstance(metadata, Sequence) and not isinstance(metadata, str) else (metadata,)
+    tags = tuple(dict.fromkeys(tag for tag in (_normalize(value) for value in metadata_values) if tag))
+    tag = tags[0] if tags else None
     original = LanguageHint(tag, "metadata" if tag else None, tag)
-    if tag and tag.split("-")[0] not in ("zh", "en"):
+    declared_languages = {item.split("-")[0] for item in tags}
+    if tag and not declared_languages.intersection(("zh", "en")):
         return original
 
     text = _NON_PROSE.sub(" ", "\n".join(_sample(chapters)).replace(BREAK_MARKER, " "))
@@ -96,11 +100,26 @@ def detect_book_language(metadata, chapters) -> LanguageHint:
         return LanguageHint("ja", "text", None)
     if not tag and hangul >= 30 and hangul >= letters * 0.8:
         return LanguageHint("ko", "text", None)
+    foreign = kana + hangul
+    # A bilingual metadata declaration is useful even when one script is short,
+    # provided the sample contains real prose in both scripts.
+    words = re.findall("[a-z]+", text.lower())
+    common = [word for word in words if word in _ENGLISH]
+    english_substantial = len(words) >= 40 and len(common) >= len(words) * 0.15 and len(set(common)) >= 4
+    han_runs = re.findall(r"[\u3400-\u9fff]+", text)
+    modern_chinese = _modern_chinese(text)
+    chinese_substantial = han >= 40 and (
+        han >= letters * 0.05 or (not modern_chinese and len([run for run in han_runs if len(run) >= 3]) >= 6)
+    ) and (modern_chinese or len(re.findall(r"[，。！？；：]", text)) >= 4)
+    foreign_substantial = (kana >= 30 and kana >= letters * 0.2) or (hangul >= 30 and hangul >= letters * 0.8)
+    if not foreign_substantial and len({item.split("-")[0] for item in tags}) >= 2 and english_substantial and chinese_substantial and foreign <= 5:
+        return LanguageHint(tag, original.source, tag, mixed=True)
+    if not foreign_substantial and (not tag or tag.startswith(("en", "zh"))) and foreign <= 5 and english_substantial and chinese_substantial:
+        return LanguageHint(tag, original.source, tag, mixed=True)
     if han < 80 or han < letters * 0.15:
         return original
 
     # Allow brief quotations when checking an English tag against Chinese prose.
-    foreign = kana + hangul
     incidental = tag and tag.startswith("en") and foreign <= 5 and foreign <= han * 0.01
     chinese = _modern_chinese(text) if not foreign or incidental else None
     if not (chinese or (tag and tag.startswith("zh"))):
@@ -108,9 +127,7 @@ def detect_book_language(metadata, chapters) -> LanguageHint:
 
     # Require substantial prose in both languages, not names or short quotations.
     if han <= letters * 0.70:
-        words = re.findall("[a-z]+", text.lower())
-        common = [word for word in words if word in _ENGLISH]
-        if len(words) >= 40 and len(common) >= len(words) * 0.15 and len(set(common)) >= 4:
+        if english_substantial:
             return LanguageHint(tag, original.source, tag, mixed=True)
         if han < letters * 0.65:
             return original
