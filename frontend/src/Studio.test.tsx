@@ -357,13 +357,13 @@ it("uploads, re-inspects, quotes disjoint chapters and reuses a key only on tran
   const limit = screen.getByLabelText("Max chapter characters");
   expect(limit).toHaveValue(null);
   for (const value of ["-1", "99", "1000001", "120.5"]) {
-    fireEvent.change(limit, { target: { value } });
+    fireEvent.input(limit, { target: { value } });
     expect(screen.getByText(/Enter a whole number/)).toBeInTheDocument();
     expect(screen.queryByText("Create audiobook")).toBeNull();
   }
-  fireEvent.change(limit, { target: { value: "" } });
+  fireEvent.input(limit, { target: { value: "" } });
   expect(screen.queryByText(/Enter a whole number/)).toBeNull();
-  fireEvent.change(limit, { target: { value: "120" } });
+  fireEvent.input(limit, { target: { value: "120" } });
   const captions = screen.getByLabelText("Illustration captions");
   expect(captions).toHaveValue("keep");
   fireEvent.change(captions, { target: { value: "remove" } });
@@ -396,6 +396,28 @@ it("uploads, re-inspects, quotes disjoint chapters and reuses a key only on tran
     parse: { footnote_mode: "inline", caption_mode: "remove", max_chapter_chars: 120 },
     acknowledge_cost: true,
   });
+});
+
+it("blocks incomplete chapter numbers until the input is truly cleared", async () => {
+  history.replaceState(null, "", "/books/b");
+  inspectBook();
+  render(<App />);
+  await screen.findByRole("button", { name: "Create audiobook" });
+  fireEvent.click(screen.getByText("Text & pronunciation"));
+  const limit = screen.getByLabelText<HTMLInputElement>("Max chapter characters");
+  // jsdom cannot represent the browser's incomplete number editing buffer.
+  const badInput = vi.spyOn(limit.validity, "badInput", "get");
+  for (const data of ["-", "1e"]) {
+    badInput.mockReturnValue(true);
+    fireEvent.input(limit, { data, target: { value: "" } });
+    expect(screen.getByText(/Enter a whole number/)).toBeInTheDocument();
+    expect(screen.queryByText("Create audiobook")).toBeNull();
+    badInput.mockReturnValue(false);
+    fireEvent.input(limit, { inputType: "deleteContentBackward" });
+    expect(screen.queryByText(/Enter a whole number/)).toBeNull();
+  }
+  await screen.findByRole("button", { name: "Create audiobook" });
+  expect(vi.mocked(api.inspect).mock.calls.at(-1)?.[1].parse.max_chapter_chars).toBeNull();
 });
 
 it("quotes a custom range without acknowledgement when free and enforces M4B eligibility", async () => {

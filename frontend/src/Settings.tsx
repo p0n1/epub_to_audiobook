@@ -1,5 +1,5 @@
 import { useI18n } from "./i18n";
-import { useState, useRef } from "react";
+import { useLayoutEffect, useState, useRef } from "react";
 import type { ParseOptions, OutputOptions } from "./api/types";
 import { Check } from "./shared";
 
@@ -34,6 +34,11 @@ export function validChapterLimit(limit: ParseOptions["max_chapter_chars"]) {
   return limit == null || (Number.isInteger(limit) && limit >= 100 && limit <= 1000000);
 }
 
+function chapterLimit(input: HTMLInputElement) {
+  if (input.validity.badInput) return Number.NaN;
+  return input.value === "" ? null : input.valueAsNumber;
+}
+
 export function Parsing({
   value: v,
   set,
@@ -46,6 +51,14 @@ export function Parsing({
   const [error, setError] = useState("");
   const { t, term } = useI18n();
   const rulesFile = useRef<HTMLInputElement>(null);
+  const limitRef = useRef<HTMLInputElement>(null);
+  const limit = v.max_chapter_chars ?? null;
+  useLayoutEffect(() => {
+    // Only write external changes. The browser owns partial numbers like "1e".
+    const input = limitRef.current;
+    if (input && !Number.isNaN(limit) && !Object.is(chapterLimit(input), limit))
+      input.value = String(limit ?? "");
+  }, [limit]);
   const labels = {
     title_mode: t("Chapter titles", "章节标题"),
     newline_mode: t("Line breaks", "换行方式"),
@@ -99,12 +112,9 @@ export function Parsing({
             min={100}
             max={1000000}
             placeholder={t("Off (optional)", "不拆分（可选）")}
-            value={v.max_chapter_chars ?? ""}
-            onChange={(e) =>
-              set({
-                ...v,
-                max_chapter_chars: e.target.value ? e.target.valueAsNumber : null,
-              })
+            ref={limitRef}
+            onInput={(e) =>
+              set({ ...v, max_chapter_chars: chapterLimit(e.currentTarget) })
             }
           />
         </label>
