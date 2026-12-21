@@ -705,6 +705,50 @@ class TestEpubParserRegressions(unittest.TestCase):
              "élan remained. Marina returned."),
         ])
 
+    def test_rev_w2a_removed_credit_lines(self):
+        for key, attrs in (("hidden", 'hidden="hidden"'), ("pg", 'id="pg-footer" class="pg-boilerplate"')):
+            self.add_chapter(key, f'<body><img/><p {attrs}>Copyright 1894 by Allen.<br/>A</p>'
+                             '<p>Story begins.</p></body>')
+        for mode in ("keep", "remove"):
+            with self.subTest(mode=mode):
+                self.config.caption_mode = mode
+                self.assertEqual(self.parser.get_chapters("|"), [("Story begins.", "Story begins.")] * 2)
+
+    def test_rev_w2a_figure_prose(self):
+        self.add_chapter("a", '<body><div class="figcenter"><img/><p>The copyright was discussed.</p></div>'
+                         '<p>Story begins.</p></body>')
+        self.config.caption_mode = "remove"
+        self.assertEqual(self.parser.get_chapters("|")[0][1], "The copyright was discussed.|Story begins.")
+
+    def test_rev_w2a_illustrated_heading(self):
+        self.add_chapter("a", '<body><div class="figcenter"><h2><img/><span>序章</span><br/>'
+                         '<span class="caption">Plate</span></h2></div><p>Story begins.</p></body>')
+        self.config.caption_mode = "remove"
+        self.assertEqual(self.parser.get_chapters("|"), [("序章", "序章|Story begins.")])
+
+    def test_rev_w2a_nested_picture_boundary(self):
+        self.add_chapter("a", '<body><p>Start</p><figure><img/><div><h2>Picture</h2></div></figure>'
+                         '<p>Story begins.</p></body>')
+        self.book.toc = [epub.Link("a.xhtml#missing", "Picture")]
+        self.assertEqual(self.parser.get_chapters("|"), [("Picture", "Start|Picture|Story begins.")])
+
+    def test_rev_w2a_article_prefix(self):
+        self.add_chapter("a", '<body><figure><img/><figcaption>A</figcaption></figure><p>Story begins.</p></body>')
+        self.book.toc = [epub.Link("a.xhtml", "A New Day")]
+        self.assertEqual(self.parser.get_chapters("|")[0][0], "A New Day")
+
+    def test_rev_w2a_joined_prefix(self):
+        self.add_chapter("a", '<body><h2><img/><span class="caption">Plate</span>Dawn</h2></body>')
+        self.book.toc = [epub.Link("a.xhtml", "PlateDawn")]
+        self.assertEqual(self.parser.get_chapters("|")[0][0], "Dawn")
+
+    def test_rev_w2a_license_heading(self):
+        self.add_chapter("a", '<body><h2>THE FULL PROJECT GUTENBERG™ LICENSE</h2><p>Story begins.</p></body>')
+        for mode in ("auto", "tag_text"):
+            with self.subTest(mode=mode):
+                self.config.title_mode = mode
+                self.assertEqual(self.parser.get_chapters("|")[0][0], "Story begins.")
+
     def test_pg1342_illustrations(self):
         caption = "I hope Mr. Bingley will like it"
         credit = "[Copyright 1894 by George Allen.]"

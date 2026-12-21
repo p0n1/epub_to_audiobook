@@ -132,8 +132,9 @@ def _illustration_captions(body):
     captions = list(body.find_all("figcaption"))
     contexts = []
     illustrated = {}
+    image_selector = 'img, svg, [id^="img_images_"]'
     # Gutenberg sometimes substitutes an empty span for an illustration.
-    for image in body.select('img, svg, [id^="img_images_"]'):
+    for image in body.select(image_selector):
         if _DROP_CAP_CLASSES.intersection(_class_tokens(image) | _class_tokens(image.parent)):
             continue
         contexts.append(image)
@@ -157,6 +158,12 @@ def _illustration_captions(body):
     for figure in illustrated.values():
         contexts.append(figure)
         captions.extend(figure.select(".caption, .figcaption"))
+        # A separate picture heading can be nested inside a layout wrapper.
+        # A heading containing its own illustration can also contain the chapter title.
+        if figure.name == "figure" or "fig" in _class_tokens(figure):
+            for heading in figure.select("h1, h2, h3"):
+                if not heading.select_one(image_selector):
+                    captions.append(heading)
         for node in figure.find_all(["h1", "h2", "h3", "p", "span", "div", "small", "i"]):
             yield from credits(node)
 
@@ -174,11 +181,14 @@ def _illustration_captions(body):
             continue
         if {"caption", "figcaption"} & _class_tokens(node):
             captions.append(node)
-        elif (any(id(p) in illustrated for p in context.parents)
-              and node.name in ("p", "span", "div", "small", "i", "h1", "h2", "h3")
+        elif (node.name == "p" and id(node.parent) in illustrated
               and not node.find(_BLOCK_TAGS | {"br"}) and len(node.get_text()) <= 200
-              and not re.match(r"chapter\s", _label(node.get_text()), re.I)):
-            captions.append(node)
+              and not re.match(r"chapter\s", _label(node.get_text()), re.I)
+              and adjacent(node.next_siblings) is None):
+            # PG1342 pairs a short, unmarked caption with a separate credit.
+            credit = adjacent(node.parent.next_siblings)
+            if credit is not None and _CREDIT.fullmatch(_label(credit.get_text())):
+                captions.append(node)
 
     yield from captions
     for node in contexts + captions:
@@ -552,7 +562,8 @@ class EpubBookParser(BaseBookParser):
                 blocks = doc.blocks[start:end]
                 paragraphs = list(self._paragraphs(blocks, rules))
                 label = labels.get(start, "" if split else hints.get(spine_index, ""))
-                display = self._display_title(doc, blocks, label, split, paragraphs, rules)
+                display = self._display_title(doc, blocks, label, split, paragraphs, rules,
+                                              legacy_hint=not split and start not in labels)
                 base_title = self._convert(display)
                 base_key = (doc.path, spine_index, start, end) if split else None
                 cuts = _paragraph_starts(paragraphs, self.config.max_chapter_chars)
@@ -592,14 +603,20 @@ class EpubBookParser(BaseBookParser):
                     if cleaned:
                         yield cleaned
 
-    def _display_title(self, doc, blocks, label, split, paragraphs, rules):
+    def _display_title(self, doc, blocks, label, split, paragraphs, rules, *, legacy_hint):
+        # Omit license headings from all title candidates, including the prose fallback.
+        original_count = len(blocks)
+        blocks = [b for b in blocks if not b.level or not _PG_LICENSE.fullmatch(doc.headings[b.group])]
         captions = [caption for block in blocks for caption in block.captions]
 
         def clean_title(title):
+            for block in blocks:
+                if block.level and block.captions and title == _label(block.text) and block.title_text.strip():
+                    return doc.headings[block.group]
             for caption in captions:
                 if title == caption:
                     return ""
-                if title.startswith(caption + " "):
+                if len(caption) > 3 and title.startswith(caption + " "):
                     title = title[len(caption):].strip()
             return "" if _PG_LICENSE.fullmatch(title) else title
 
@@ -618,6 +635,11 @@ class EpubBookParser(BaseBookParser):
             if not paragraphs:
                 return "<blank>"
         if self.config.title_mode == "auto":
+            # A legacy TOC hint may name the entire document after a picture.
+            if (legacy_hint and self.config.caption_mode == "keep" and _effective(label)
+                    and not _PG_LICENSE.fullmatch(label)
+                    and any(b.level and not b.title_text.strip() and _label(b.text) == label for b in blocks)):
+                return label
             label = clean_title(label)
             if _effective(label):
                 return label
@@ -647,13 +669,14 @@ class EpubBookParser(BaseBookParser):
                 if (_effective(title) and title not in rejected and title.casefold() not in _GENERIC_TITLES
                         and title.casefold() != book_title.casefold() and not _DOCUMENT_ID.fullmatch(title)):
                     return title
-        if captions:
+        if captions or len(blocks) != original_count:
             paragraphs = self._paragraphs(blocks, rules, for_title=True)
         prefix = _label(" ".join(dropwhile(_symbol_only, paragraphs)))[:60].strip()
         return "Untitled" if _symbol_only(prefix) else prefix
 
     def _extract(self, doc, notes):
-        captions = {id(t) for tag in doc.captions if tag.parent is not None for t in tag.strings}
+        captions = {id(t) for tag in doc.captions if getattr(tag, "parent", None) is not None
+                    for t in tag.strings}
         blocks = []
         anchors = {}
         pending = []
