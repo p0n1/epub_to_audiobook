@@ -19,6 +19,7 @@ from audiobook_generator.tts_providers.base_tts_provider import (
     CostEstimate,
 )
 from audiobook_generator.tts_providers.openai_tts_provider import OpenAITTSProvider
+from audiobook_generator.utils.pauses import BREAK_MARKER, MarkedText
 from tests.test_utils import wav_tone
 
 
@@ -87,6 +88,38 @@ class ManifestTests(unittest.TestCase):
         self.speak.assert_not_called()
         self.assertEqual(audio.read_bytes(), original)
         self.assertFalse(self.path.exists())
+
+    def test_marked_text_implicit_output_hash_and_legacy_upgrade(self):
+        paragraphs = ("Literal @BRK# text", "Second paragraph")
+        marked = MarkedText(paragraphs)
+        plain = "\n\n".join(paragraphs)
+        self.parser.get_chapters.return_value = [("A", marked)]
+        self.config.implicit_output = True
+        self.config.preview = True
+        self.assertEqual(self.convert().status, "succeeded")
+        text_path = self.folder / "0001_A.txt"
+        self.assertEqual(text_path.read_text(), plain)
+        self.assertEqual(text_path.read_text().count(BREAK_MARKER), 1)
+
+        self.config.preview = False
+        self.assertEqual(self.convert().status, "succeeded")
+        self.assertEqual(self.convert().status, "succeeded")
+        self.config.skip_existing = True
+        self.assertEqual(self.convert().status, "succeeded")
+
+        text_path.write_text("tampered")
+        with self.assertRaises(job_manifest.UnsafeDefaultOutput):
+            self.convert()
+
+        text_path.write_text(marked)
+        saved = self.manifest()
+        saved["output_hashes"][text_path.name] = hashlib.sha256(marked.encode()).hexdigest()
+        self.path.write_text(json.dumps(saved))
+        self.config.skip_existing = False
+        self.assertEqual(self.convert().status, "succeeded")
+        self.assertEqual(text_path.read_text(), plain)
+        self.assertEqual(self.manifest()["output_hashes"][text_path.name], hashlib.sha256(plain.encode()).hexdigest())
+        self.assertEqual(self.convert().status, "succeeded")
 
     @patch("audiobook_generator.core.audio_tools.available", side_effect=[False, True])
     def test_failed_reuse_probe_is_final(self, probe):

@@ -25,6 +25,7 @@ from audiobook_generator.utils.filename_sanitizer import (
     ChapterPaths,
     make_safe_filename,
 )
+from audiobook_generator.utils.pauses import plain_text
 
 if TYPE_CHECKING:
     from audiobook_generator.core.conversion_service import ConversionResult
@@ -184,7 +185,7 @@ class JobManifest:
                 selected = set(indices)
                 for ch in chapters:
                     if ch.idx in selected:
-                        content = ch.text.replace("\n", os.linesep).encode()
+                        content = plain_text(ch.text).replace("\n", os.linesep).encode()
                         self.targets[Path(paths[ch.idx].text).name] = digest(content)
             if not config.preview:
                 self.targets.update((Path(paths[i].audio).name, None) for i in indices)
