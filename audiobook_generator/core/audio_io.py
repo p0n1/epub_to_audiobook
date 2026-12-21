@@ -1,4 +1,4 @@
-"""Shared file-backed audio operations. No provider or packaging dependencies."""
+"""Shared audio operations. No provider or packaging dependencies."""
 
 import asyncio
 import json
@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from fractions import Fraction
@@ -51,23 +52,12 @@ def _check_exit(code, command, errors):
         raise subprocess.CalledProcessError(code, command, stderr=stderr)
 
 
-def _run(command, cancel_event, timeout, stdout=None):
+@contextmanager
+def _process(command, cancel_event, **pipes):
     check_cancelled(cancel_event)
-    deadline = monotonic() + timeout
-    with TemporaryFile() as errors, subprocess.Popen(command, stderr=errors, stdout=stdout) as process:
+    with TemporaryFile() as errors, subprocess.Popen(command, stderr=errors, **pipes) as process:
         try:
-            while True:
-                check_cancelled(cancel_event)
-                remaining = deadline - monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(command, timeout)
-                try:
-                    code = process.wait(timeout=min(0.1, remaining))
-                except subprocess.TimeoutExpired:
-                    continue
-                check_cancelled(cancel_event)
-                _check_exit(code, command, errors)
-                return True
+            yield process, errors
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -76,6 +66,27 @@ def _run(command, cancel_event, timeout, stdout=None):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+
+
+def _wait(process, command, errors, cancel_event, deadline, timeout):
+    while True:
+        check_cancelled(cancel_event)
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(command, timeout)
+        try:
+            code = process.wait(timeout=min(0.1, remaining))
+        except subprocess.TimeoutExpired:
+            continue
+        check_cancelled(cancel_event)
+        _check_exit(code, command, errors)
+        return True
+
+
+def _run(command, cancel_event, timeout, stdout=None):
+    deadline = monotonic() + timeout
+    with _process(command, cancel_event, stdout=stdout) as (process, errors):
+        return _wait(process, command, errors, cancel_event, deadline, timeout)
 
 
 def run_ffmpeg(command: Sequence[str], cancel_event: Event | None = None,
@@ -332,6 +343,63 @@ def decode_chapters(sources, destination, rate, channels, cancel_event, width=2)
             _run(command, cancel_event, FFMPEG_TIMEOUT, combined)
             size = _validate_pcm_size(combined.tell() - start, channels, width)
             frames.append(size // (channels * width))
+    return frames
+
+
+def _forward_pcm(source, destination, cancel_event):
+    size = 0
+    while True:
+        check_cancelled(cancel_event)
+        chunk = source.read(65536)
+        if not chunk:
+            return size
+        pending = memoryview(chunk)
+        while pending:
+            check_cancelled(cancel_event)
+            written = destination.write(pending)
+            if not written:
+                raise BrokenPipeError("AAC encoder stopped reading PCM")
+            size += written
+            pending = pending[written:]
+
+
+def stream_decode_to_aac(sources, destination, rate, channels, bitrate, cancel_event):
+    """Feed one AAC encoder and count complete PCM frames per chapter."""
+    command = FFMPEG + [
+        "-f", "s16le", "-ar", str(rate), "-ac", str(channels), "-i", "pipe:0",
+        "-c:a", "aac", "-b:a", bitrate, "-f", "mp4", str(destination),
+    ]
+    frames = []
+    deadline = monotonic() + FFMPEG_TIMEOUT
+    # A pipe read or write may block indefinitely. Stop both children before
+    # joining the worker, and avoid buffered pipe flushes during teardown.
+    with ThreadPoolExecutor(max_workers=1) as worker, _process(
+        command, cancel_event, stdin=subprocess.PIPE, bufsize=0,
+    ) as (encoder, errors):
+        for source, stream in sources:
+            decode = _decode_command(source, "pipe:1", rate, channels, stream=stream)
+            with _process(decode, cancel_event, stdout=subprocess.PIPE, bufsize=0) as (decoder, diagnostics):
+                transfer = worker.submit(_forward_pcm, decoder.stdout, encoder.stdin, cancel_event)
+                while not transfer.done():
+                    check_cancelled(cancel_event)
+                    if encoder.poll() is not None:
+                        _check_exit(encoder.returncode, command, errors)
+                        raise BrokenPipeError("AAC encoder exited before EOF")
+                    _check_exit(decoder.poll(), decode, diagnostics)
+                    if monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(command, FFMPEG_TIMEOUT)
+                    wait([transfer], timeout=0.1)
+                try:
+                    size = transfer.result()
+                except BrokenPipeError:
+                    # Report FFmpeg's actual error (e.g. disk full).
+                    _wait(encoder, command, errors, cancel_event, deadline, FFMPEG_TIMEOUT)
+                    raise
+                _wait(decoder, decode, diagnostics, cancel_event, deadline, FFMPEG_TIMEOUT)
+                _validate_pcm_size(size, channels, 2)
+                frames.append(size // (channels * 2))
+        encoder.stdin.close()
+        _wait(encoder, command, errors, cancel_event, deadline, FFMPEG_TIMEOUT)
     return frames
 
 

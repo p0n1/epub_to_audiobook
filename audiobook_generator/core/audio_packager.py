@@ -152,8 +152,8 @@ def _encode_book(chapters, staged, book_title, book_author, cover_path, cancel_e
         names.append(name)
 
     rate, channels = parameters.pop() if len(parameters) == 1 else (44100, 2)
-    pcm = staged.parent / "book.pcm"
-    frames = audio_io.decode_chapters(sources, pcm, rate, channels, cancel_event)
+    audio = staged.parent / "audio_only.m4a"
+    frames = audio_io.stream_decode_to_aac(sources, audio, rate, channels, bitrate, cancel_event)
     durations = [(name, Fraction(count * 1000, rate)) for name, count in zip(names, frames, strict=True)]
     metadata_options = []
 
@@ -176,13 +176,13 @@ def _encode_book(chapters, staged, book_title, book_author, cover_path, cancel_e
     metadata_path = staged.parent / "metadata.txt"
     metadata_path.write_text(build_ffmetadata(durations, title, author), encoding="utf-8", newline="\n")
     cover = _prepare_cover(cover_path, staged.parent, cancel_event)
-    command = audio_io.FFMPEG + audio_io.pcm_input(pcm, rate, channels)
+    command = audio_io.FFMPEG + ["-i", str(audio)]
     command.extend(["-f", "ffmetadata", "-i", str(metadata_path)])
     if cover:
         image_format = "png_pipe" if cover.suffix.lower() == ".png" else "jpeg_pipe"
         command.extend(["-f", image_format, "-i", str(cover)])
     command.extend(["-map", "0:a:0", "-map_metadata", "1", "-map_chapters", "1",
-                    "-c:a", "aac", "-b:a", bitrate])
+                    "-c:a", "copy"])
     if cover:
         command.extend(["-map", "2:v", "-c:v", "copy", "-disposition:v:0", "attached_pic",
                         "-abort_on", "empty_output_stream"])

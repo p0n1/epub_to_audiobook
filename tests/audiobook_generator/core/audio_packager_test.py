@@ -118,6 +118,72 @@ class TestAudioPackager(unittest.TestCase):
                 package_m4b([(1, "Chapter", str(missing))], "book.m4b", "Book", "Author")
             self.assertIn(str(missing), str(raised.exception))
 
+    def _package_with_test_processes(self, encoder, decoder, *, cancel=False, timeout=5):
+        event = Event()
+        processes = []
+        popen = subprocess.Popen
+
+        def launch(command, **kwargs):
+            script = encoder if "pipe:0" in command else decoder
+            process = popen([sys.executable, "-c", script], **kwargs)
+            processes.append(process)
+            if cancel and len(processes) == 2:
+                timer = Timer(0.2, event.set)
+                timer.start()
+                self.addCleanup(timer.join)
+            return process
+
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "chapter.wav"
+            source.touch()
+            output = Path(directory) / "book.m4b"
+            output.write_bytes(b"previous")
+            stream = {"sample_rate": 44100, "channels": 2, "codec_name": "pcm_s16le"}
+            with (
+                patch.object(audio_io, "probe_audio_stream", return_value=stream),
+                patch.object(audio_io, "FFMPEG_TIMEOUT", timeout),
+                patch.object(subprocess, "Popen", side_effect=launch),
+            ):
+                try:
+                    return package_m4b([(1, "One", source)], output, "Book", "Author", cancel_event=event)
+                finally:
+                    self.assertEqual(len(processes), 2)
+                    for process in processes:
+                        self.assertIsNotNone(process.returncode)
+                    self.assertTrue(processes[0].stdin.closed)
+                    self.assertTrue(processes[1].stdout.closed)
+                    self.assertEqual(output.read_bytes(), b"previous")
+                    self.assertEqual(set(Path(directory).iterdir()), {source, output})
+
+    def test_stream_failure_reports_stderr_and_reaps_both_children(self):
+        stall = "import time; time.sleep(10)"
+        fail = "import sys; sys.stderr.write('No space left on device'); sys.exit(7)"
+        flood = "import sys; sys.stdout.buffer.write(bytes(2**22))"
+        for encoder, decoder in ((fail, flood), (stall, fail), ("import sys; sys.stdin.read(); " + fail, flood)):
+            with (
+                self.subTest(encoder=encoder),
+                self.assertLogs("audiobook_generator.core.audio_packager", "ERROR"),
+                self.assertRaises(subprocess.CalledProcessError) as raised,
+            ):
+                self._package_with_test_processes(encoder, decoder)
+            self.assertEqual(raised.exception.returncode, 7)
+            self.assertEqual(raised.exception.stderr, "No space left on device")
+
+    def test_stream_rejects_empty_and_incomplete_chapters(self):
+        for size, error in ((0, RuntimeError), (65538, ValueError)):
+            with self.subTest(size=size), self.assertRaisesRegex(error, "PCM"):
+                self._package_with_test_processes(
+                    "import sys; sys.stdin.buffer.read()", f"import sys; sys.stdout.buffer.write(bytes({size}))",
+                )
+
+    def test_stream_cancellation_and_timeout_interrupt_blocked_pipes(self):
+        stall = "import time; time.sleep(10)"
+        for decoder in (stall, "import sys; sys.stdout.buffer.write(bytes(2**22))"):
+            with self.subTest(decoder=decoder):
+                self.assertIsNone(self._package_with_test_processes(stall, decoder, cancel=True))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self._package_with_test_processes(stall, stall, timeout=0.2)
+
     def test_cancellation_terminates_ffmpeg_and_discards_staged_audiobook(self):
         cancel = Event()
         with TemporaryDirectory() as directory:
@@ -129,7 +195,7 @@ class TestAudioPackager(unittest.TestCase):
             packager = "audiobook_generator.core.audio_io"
             with (
                 patch(f"{packager}.probe_audio_stream", return_value={"sample_rate": 44100, "channels": 1}),
-                patch(f"{packager}.decode_chapters", return_value=[13230]),
+                patch(f"{packager}.stream_decode_to_aac", return_value=[13230]),
                 patch(f"{packager}.subprocess.Popen") as popen,
             ):
                 process = popen.return_value.__enter__.return_value
@@ -170,7 +236,7 @@ class TestAudioPackager(unittest.TestCase):
             packager = "audiobook_generator.core.audio_io"
             with (
                 patch(f"{packager}.probe_audio_stream", return_value={"sample_rate": 44100, "channels": 1}),
-                patch(f"{packager}.decode_chapters", return_value=[13230]),
+                patch(f"{packager}.stream_decode_to_aac", return_value=[13230]),
                 patch(f"{packager}.run_ffmpeg", side_effect=finish),
             ):
                 result = package_m4b([(1, "Chapter", str(source))], str(output), "Book", "Author",
@@ -239,6 +305,21 @@ class TestAudioPackagerRoundTrip(unittest.TestCase):
         self.assertEqual(embedded.imageformat, MP4Cover.FORMAT_PNG)
         self.assertEqual(bytes(embedded), PNG_COVER)
 
+    def test_packaging_never_stages_pcm(self):
+        popen = subprocess.Popen
+
+        def observe(command, **kwargs):
+            self.assertEqual(list(self.directory.rglob("*.pcm")), [])
+            return popen(command, **kwargs)
+
+        with patch.object(subprocess, "Popen", side_effect=observe) as launches:
+            package_m4b(self.chapters, self.output, "Book", "Author")
+        commands = [call.args[0] for call in launches.call_args_list]
+        self.assertEqual(sum("pipe:1" in cmd for cmd in commands), len(self.chapters))
+        self.assertEqual(sum("pipe:0" in cmd for cmd in commands), 1)
+        remux, = [cmd for cmd in commands if "ffmetadata" in cmd]
+        self.assertEqual(remux[remux.index("-c:a") + 1], "copy")
+
     def test_round_trip_with_no_usable_cover(self):
         svg = self.directory / "cover.svg"
         svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"/>', encoding="utf-8")
@@ -273,7 +354,13 @@ class TestAudioPackagerRoundTrip(unittest.TestCase):
             )
             chapters.append((idx, f"Tone {idx}", str(path)))
 
-        package_m4b(chapters, str(self.output), "Book", "Author")
+        cover = self.directory / "cover.png"
+        cover.write_bytes(PNG_COVER)
+        package_m4b(chapters, str(self.output), "Book", "Author", cover)
+        tags = MP4(self.output).tags
+        self.assertEqual(tags["\xa9nam"], ["Book"])
+        self.assertEqual(tags["\xa9ART"], ["Author"])
+        self.assertEqual(bytes(tags["covr"][0]), PNG_COVER)
 
         probe = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_chapters",
@@ -295,11 +382,11 @@ class TestAudioPackagerRoundTrip(unittest.TestCase):
             check=True, capture_output=True,
         ).stdout
         decoded = memoryview(decoded).cast("h")
-        for chapter in info["chapters"]:
+        for index, chapter in enumerate(info["chapters"]):
             with self.subTest(chapter=chapter["tags"]["title"]):
                 start = round(float(chapter["start_time"]) * 1000)
                 end = round(float(chapter["end_time"]) * 1000)
-                self.assertAlmostEqual(end - start, 600, delta=30)
+                self.assertEqual((start, end), (index * 600, (index + 1) * 600))
                 segment = decoded[(start + 50) * 16:(end - 50) * 16]
                 self.assertEqual(len(segment), (end - start - 100) * 16)
                 self.assertGreater(sum(x*x for x in segment) / len(segment), 500**2)
@@ -310,7 +397,7 @@ class TestAudioPackagerRoundTrip(unittest.TestCase):
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"sine=sample_rate={rate}",
                         "-af", f"atrim=end_sample={frames}", str(source)], check=True)
         chapters = [(i, f"Part {i}", str(source)) for i in range(25)]
-        with patch.object(audio_io, "run_ffmpeg", wraps=audio_io.run_ffmpeg) as run:
+        with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as run:
             package_m4b(chapters, self.output, "Book", "Author", bitrate="112k")
         command, = (call.args[0] for call in run.call_args_list if "-b:a" in call.args[0])
         self.assertEqual(command[command.index("-b:a") + 1], "112k")
