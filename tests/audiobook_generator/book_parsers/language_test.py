@@ -31,6 +31,33 @@ class BookLanguageTest(unittest.TestCase):
         hint = language.detect_book_language("en", chapters(classical, translation))
         self.assertTrue(hint.mixed)
 
+    def test_spaced_classical_verse_with_english_translation_is_mixed(self):
+        verse = "谷 神不 死  是 謂玄 牝  玄 牝之 門  是 謂天 地 (之) 根 •  绵 绵若 存  用 之不 勤"
+        book = chapters(*([verse, EN] * 5))
+        hint = language.detect_book_language("en", book)
+        self.assertEqual((hint.language, hint.mixed), ("en", True))
+
+    def test_spaced_verse_token_lengths_and_separators(self):
+        for line in ("五色 令 人 目盲", "五·色令·人·目盲", "五　色令　人　目盲"):
+            with self.subTest(line=line):
+                book = chapters(EN, (line + "\n") * 8)
+                self.assertTrue(language.detect_book_language("en", book).mixed)
+
+    def test_spaced_han_requires_repeated_verse_and_english_prose(self):
+        verse = "五 色令 人 目盲 • 五 音令 人 耳聾\n"
+        for tag, book in (
+            ("en", chapters(EN, "Li Bai (李 白) wrote about the moon (明 月). " * 16)),
+            ("en", chapters(EN, "山 川 草 木 花 鳥 水 火\n" * 8)),
+            ("en", chapters(EN, EN, EN, EN, verse * 4)),
+            ("en", chapters(EN, "北京 上海 南京 杭州 • 東京 大阪 京都 神戸 " * 8)),
+            ("en", chapters(EN, "山 川 草 木 花 鳥 は美しいです。" * 10)),
+            ("zh", chapters(verse * 10)),
+            ("en", chapters(EN)),
+        ):
+            with self.subTest(tag=tag, text=book[-1].text[:20]):
+                hint = language.detect_book_language(tag, book)
+                self.assertEqual((hint.language, hint.mixed), (tag, False))
+
     def test_multiple_language_tags_are_preserved_and_detect_mixed_text(self):
         body = "道可道，非常道。名可名，非常名。" * 8 + " The way that can be spoken is not the constant way, and the name is eternal. " * 7
         hint = language.detect_book_language(("en", "zh"), chapters(body))

@@ -114,8 +114,16 @@ def detect_book_language(metadata, chapters) -> LanguageHint:
         r"(?:[\u3400-\u9fff][，。！？；：,.]|[，。！？；：,.][\u3400-\u9fff]|[\u3400-\u9fff]\n[\u3400-\u9fff])",
         text,
     ))
+    # Four tokens with 5–7 Han characters mix both lengths, excluding
+    # single-character tables and lists of two-character names.
+    spaced_verse = re.findall(
+        r"(?<![\u3400-\u9fff])[\u3400-\u9fff]{1,2}(?:[ \t\u3000•·]+[\u3400-\u9fff]{1,2}){3}(?![\u3400-\u9fff])",
+        text,
+    )
+    verse_groups = sum(5 <= sum(map(str.isalpha, group)) <= 7 for group in spaced_verse)
     chinese_substantial = han >= 40 and (
-        (modern_chinese and han >= letters * 0.05)
+        (han >= letters * 0.02 and verse_groups >= 6)
+        or (modern_chinese and han >= letters * 0.05)
         or (
             han >= letters * 0.05
             and (len(substantial_runs) >= 4 or max_run >= 6)

@@ -270,8 +270,42 @@ class TestHandleArgs(unittest.TestCase):
             self.assertTrue(data["errors"])
             self.assertIsNone(data["manifest"])
             self.assertEqual(data["diagnostics"], [
-                dict(code="planning_failed", stage="planning", retryable=False, chapter_idx=None)
+                dict(code="planning_failed", stage="planning", retryable=False, chapter_idx=None, subcode="unsupported_input")
             ])
+
+    def test_json_preview_book_errors(self):
+        from tests.quality.books import write_book
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            write_book(root / "book.epub")
+            (root / "bad.epub").write_bytes(b"private-content")
+            (root / "book.txt").touch()
+            rules = root / "rules.txt"
+            rules.write_text("[private-content==replacement", encoding="utf-8")
+            binary_rules = root / "binary.txt"
+            binary_rules.write_bytes(b"\xffprivate-content")
+            for name, flags, subcode in (
+                ("bad.epub", [], "invalid_epub"),
+                ("missing.epub", [], "unsupported_input"),
+                ("book.txt", [], "unsupported_input"),
+                ("book.epub", ["--search_and_replace_file", str(rules)], None),
+                ("book.epub", ["--search_and_replace_file", str(binary_rules)], None),
+            ):
+                with (
+                    self.subTest(name=name, flags=flags),
+                    patch("sys.argv", ["program", str(root / name), folder, "--preview", "--json", *flags]),
+                    patch("sys.stdout", io.StringIO()) as out,
+                    patch("sys.stderr", io.StringIO()) as err,
+                ):
+                    self.assertEqual(main(), 1, err.getvalue())
+                    expected = dict(code="planning_failed", stage="planning", retryable=False, chapter_idx=None)
+                    if subcode:
+                        expected["subcode"] = subcode
+                    data = json.loads(out.getvalue())
+                    self.assertEqual(data["diagnostics"], [expected])
+                    self.assertEqual(data["errors"], ["Conversion failed"])
+                    self.assertNotIn("private-content", out.getvalue())
 
     def test_failed_conversion_has_no_stale_manifest(self):
         with tempfile.TemporaryDirectory() as folder:

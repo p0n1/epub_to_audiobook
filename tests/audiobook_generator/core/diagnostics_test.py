@@ -2,9 +2,12 @@ import json
 import unittest
 from zipfile import BadZipFile
 
+from lxml.etree import XMLSyntaxError
+
 from audiobook_generator.book_parsers.base_book_parser import MissingOpenCC
 from audiobook_generator.core.audio_tools import AudioToolsUnavailable
 from audiobook_generator.core.diagnostics import (
+    InvalidEpubError,
     InvalidPiperModelError,
     diagnostic_advice,
     planning_diagnostic,
@@ -55,6 +58,8 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_planning_diagnostic_maps_without_exception_text(self):
         cases = [
+            (InvalidEpubError("private"), "invalid_epub"),
+            (XMLSyntaxError("private", 1, 1, 1), "invalid_epub"),
             (BadZipFile("/tmp/private.epub"), "invalid_epub"),
             (MissingOpenCC("private"), "missing_opencc"),
             (UnsafeDefaultOutput(), "unsafe_default_output"),

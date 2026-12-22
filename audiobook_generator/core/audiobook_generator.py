@@ -30,6 +30,7 @@ from audiobook_generator.core.conversion_service import (
     _ext_for_mime as _ext_for_mime,
 )
 from audiobook_generator.core.diagnostics import (
+    InvalidEpubError,
     diagnostic,
     diagnostic_advice,
     planning_diagnostic,
@@ -139,12 +140,15 @@ class AudiobookGenerator:
             raise ValueError(f"Invalid search and replace rule at line {exc.line}") from None
         except FileNotFoundError as exc:
             if exc.filename and exc.filename == self.config.input_file:
-                raise ValueError(f"Input file not found: {basename(exc.filename)!r}") from None
-            raise ValueError("Cannot find a file required to read the EPUB") from None
+                raise FileNotFoundError(f"Input file not found: {basename(exc.filename)!r}") from None
+            raise FileNotFoundError("Cannot find a file required to read the EPUB") from None
         except NotImplementedError:
-            raise ValueError("Conversion requires an EPUB input file.") from None
-        except Exception:
-            raise ValueError("Cannot read the book. Repair or re-export the EPUB.") from None
+            raise NotImplementedError("Conversion requires an EPUB input file.") from None
+        except Exception as exc:
+            message = "Cannot read the book. Repair or re-export the EPUB."
+            if planning_diagnostic(exc).get("subcode") == "invalid_epub":
+                raise InvalidEpubError(message) from None
+            raise ValueError(message) from None
 
     def process_chapter(self, idx, title, text):
         """Process a single chapter: write text (if needed) and convert to audio."""

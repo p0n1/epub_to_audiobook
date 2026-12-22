@@ -1,6 +1,10 @@
 """Public failure details are selected from a fixed vocabulary, never exception text."""
 
 
+class InvalidEpubError(ValueError):
+    """The EPUB reader failed with a sanitized user-facing message."""
+
+
 class InvalidPiperModelError(ValueError):
     """Piper model selection is invalid for the configured deployment."""
 
@@ -97,6 +101,8 @@ def safe_diagnostic(value) -> dict | None:
 def planning_diagnostic(exc: Exception) -> dict:
     from zipfile import BadZipFile
 
+    from lxml.etree import XMLSyntaxError
+
     from audiobook_generator.book_parsers.base_book_parser import MissingOpenCC
     from audiobook_generator.core.audio_tools import AudioToolsUnavailable
     from audiobook_generator.core.job_manifest import (
@@ -107,8 +113,10 @@ def planning_diagnostic(exc: Exception) -> dict:
         from ebooklib.epub import EpubException
     except ImportError:
         EpubException = ()
-    if isinstance(exc, (BadZipFile, EpubException, MissingOpenCC)):
-        return diagnostic("planning_failed", subcode="missing_opencc" if isinstance(exc, MissingOpenCC) else "invalid_epub")
+    if isinstance(exc, MissingOpenCC):
+        return diagnostic("planning_failed", subcode="missing_opencc")
+    if isinstance(exc, (BadZipFile, EpubException, InvalidEpubError, XMLSyntaxError)):
+        return diagnostic("planning_failed", subcode="invalid_epub")
     if isinstance(exc, InvalidPiperModelError):
         return diagnostic("planning_failed", subcode="invalid_model")
     if isinstance(exc, ManifestConflict):

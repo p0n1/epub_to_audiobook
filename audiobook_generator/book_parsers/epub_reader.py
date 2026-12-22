@@ -8,6 +8,8 @@ from zipfile import BadZipFile, ZipFile
 from ebooklib import epub
 from lxml import etree
 
+from audiobook_generator.core.diagnostics import InvalidEpubError
+
 logger = logging.getLogger(__name__)
 
 
@@ -110,7 +112,7 @@ def read_book(path):
             with ZipFile(path) as archive:
                 missing, remapped = _verified_missing(archive, original)
         except (BadZipFile, OSError, KeyError, ValueError, etree.XMLSyntaxError) as exc:
-            raise ValueError(f"Cannot read EPUB ({original}): {exc}. Repair or re-export the EPUB.") from original
+            raise InvalidEpubError(f"Cannot read EPUB ({original}): {exc}. Repair or re-export the EPUB.") from original
 
         class DecorativeAssetReader(epub.EpubReader):
             def read_file(self, name):
