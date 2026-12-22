@@ -198,6 +198,35 @@ def _illustration_captions(body):
                 yield from credits(neighbor)
 
 
+_IMAGE_WRAPPER_CLASS = "x-ebookmaker-wrapper"
+
+
+def _is_generated_image_wrapper(body, captions) -> bool:
+    """Recognize a generated image-only page whose text is a return link."""
+    if any(_label(caption.get_text() if isinstance(caption, Tag) else str(caption)) for caption in captions):
+        return False
+    images, links = [], []
+    for tag in body.find_all(True):
+        if tag.name in ("div", "span", "br"):
+            continue
+        if tag.name == "img":
+            images.append(tag)
+        elif tag.name == "a":
+            links.append(tag)
+        else:
+            return False
+    if not images or not all(_IMAGE_WRAPPER_CLASS in _class_tokens(image) for image in images):
+        return False
+    if len(links) != 1:
+        return False
+    link = links[0]
+    text = _label(body.get_text())
+    if not text or _label(link.get_text()) != text or "#" not in (link.get("href") or ""):
+        return False
+    return all(any(parent is link for parent in string.parents)
+               for string in body.find_all(string=True) if _label(str(string)))
+
+
 def _strip_url(match: re.Match[str]) -> str:
     url = match[0]
     end = len(url)
@@ -903,7 +932,11 @@ class EpubBookParser(BaseBookParser):
             soup = BeautifulSoup(item.get_content(), "lxml-xml")
             title = soup.title.get_text() if soup.title else ""
             # Identify image associations before decorative SVGs are removed.
-            captions = list(_illustration_captions(soup.body or soup))
+            body = soup.body or soup
+            captions = list(_illustration_captions(body))
+            if _is_generated_image_wrapper(body, captions):
+                logger.info("Skipping generated image wrapper page at %s", item.get_name())
+                continue
             excluded = set()
             for tag in reversed(soup.find_all(True)):
                 pg_id = tag.get("id") in ("pg-header", "pg-footer")
