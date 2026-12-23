@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM node:26.15.0-slim AS frontend
+FROM --platform=$BUILDPLATFORM node:26.15.1-slim AS frontend
 WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
