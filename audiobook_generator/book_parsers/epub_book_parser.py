@@ -249,6 +249,8 @@ def _get_zh_converter(mode: str):
 
 
 _INVISIBLE = str.maketrans("", "", "\u00ad\u2060\ufeff")
+_OPF_ROLE = "{http://www.idpf.org/2007/opf}role"
+_XML_SPACE = re.compile(r"[ \t\r\n]+")
 
 
 _DROP_CAP_CLASSES = {"drop-cap", "dropcap", "letra"}
@@ -474,8 +476,33 @@ class EpubBookParser(BaseBookParser):
         return self._converter.convert(text) if self._converter else text
 
     def _metadata(self, key, fallback):
-        values = self.book.get_metadata("DC", key)
-        return values[0][0] if values and values[0][0] else fallback
+        # A package document may wrap and indent its metadata over several lines.
+        # Collapse only XML whitespace, keeping ideographic and no-break spaces in names.
+        values = [(_XML_SPACE.sub(" ", value or "").strip(" "), attrs or {})
+                  for value, attrs in self.book.get_metadata("DC", key)]
+        values = [(value, attrs) for value, attrs in values if value]
+        if not values:
+            return fallback
+        if key not in ("title", "creator"):
+            return values[0][0]
+        # EPUB 3 refines an element with <meta refines="#id">; EPUB 2 uses opf: attributes.
+        refines = defaultdict(dict)
+        for value, attrs in self.book.metadata.get(epub.NAMESPACES["OPF"], {}).get("meta", []):
+            attrs = attrs or {}
+            target, prop = (attrs.get("refines") or "").strip(), (attrs.get("property") or "").strip()
+            if target.startswith("#") and prop and value:
+                refines[target[1:]].setdefault(prop, value.strip().casefold())
+        if key == "title":
+            main = [value for value, attrs in values if refines[attrs.get("id")].get("title-type") == "main"]
+            return (main or [values[0][0]])[0]
+        roles = [refines[attrs.get("id")].get("role") or (attrs.get(_OPF_ROLE) or "").strip().casefold()
+                 for _, attrs in values]
+        # Prefer the author over an illustrator, translator or editor listed first.
+        for wanted in ("aut", ""):
+            for (value, _), role in zip(values, roles, strict=True):
+                if role == wanted:
+                    return value
+        return values[0][0]
 
     def get_book_title(self) -> str:
         return self._convert(self._metadata("title", "Untitled").translate(_INVISIBLE))
