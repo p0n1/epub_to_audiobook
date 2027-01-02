@@ -1397,6 +1397,51 @@ class TestMissingAssets(unittest.TestCase):
         self.assertEqual(parser.get_book_title(), "Untitled")
         self.assertEqual(parser.get_book_author(), "Unknown")
 
+    def test_wrapped_title_and_author_are_one_line(self):
+        self.archive(metadata="<dc:title>\n      Pride and\n      Prejudice\n    </dc:title>"
+                              "<dc:creator>\n   Jane\tAusten </dc:creator>")
+        parser = EpubBookParser(self.config)
+        self.assertEqual(parser.get_book_title(), "Pride and Prejudice")
+        self.assertEqual(parser.get_book_author(), "Jane Austen")
+        # An ideographic space inside a name is part of the name.
+        self.archive(metadata="<dc:title>\n  吾輩は猫である\n</dc:title><dc:creator>\n  夏目\u3000漱石\n</dc:creator>")
+        parser = EpubBookParser(self.config)
+        self.assertEqual(parser.get_book_title(), "吾輩は猫である")
+        self.assertEqual(parser.get_book_author(), "夏目\u3000漱石")
+
+    def test_author_is_the_creator_marked_as_author(self):
+        opf = ' xmlns:opf="http://www.idpf.org/2007/opf"'
+        cases = {
+            "EPUB 2 roles": f'<dc:creator{opf} opf:role="ill">Ill Ustrator</dc:creator>'
+                            f'<dc:creator{opf} opf:role="aut">Real Author</dc:creator>',
+            "EPUB 3 roles": '<dc:creator id="c1">Ill Ustrator</dc:creator>'
+                            '<meta refines="#c1" property="role" scheme="marc:relators">ill</meta>'
+                            '<dc:creator id="c2">Real Author</dc:creator>'
+                            '<meta refines="#c2" property="role" scheme="marc:relators">aut</meta>',
+            "no role after another role": f'<dc:creator{opf} opf:role="trl">Trans Lator</dc:creator>'
+                                          '<dc:creator>Real Author</dc:creator>',
+            "empty first creator": "<dc:creator/><dc:creator>Real Author</dc:creator>",
+        }
+        for name, creators in cases.items():
+            with self.subTest(name):
+                self.archive(metadata="<dc:title>Book</dc:title>" + creators)
+                self.assertEqual(EpubBookParser(self.config).get_book_author(), "Real Author")
+
+    def test_author_falls_back_to_the_first_creator(self):
+        self.archive(metadata='<dc:title>Book</dc:title>'
+                              '<dc:creator id="c1">First Editor</dc:creator>'
+                              '<meta refines="#c1" property="role" scheme="marc:relators">edt</meta>'
+                              '<dc:creator id="c2">Second Editor</dc:creator>'
+                              '<meta refines="#c2" property="role" scheme="marc:relators">edt</meta>')
+        self.assertEqual(EpubBookParser(self.config).get_book_author(), "First Editor")
+
+    def test_title_is_the_one_marked_main(self):
+        self.archive(metadata='<dc:title id="t1">A Subtitle</dc:title>'
+                              '<meta refines="#t1" property="title-type">subtitle</meta>'
+                              '<dc:title id="t2">The Main Title</dc:title>'
+                              '<meta refines="#t2" property="title-type">main</meta>')
+        self.assertEqual(EpubBookParser(self.config).get_book_title(), "The Main Title")
+
     def test_wave4_invisible_author(self):
         self.archive(metadata="<dc:title>Book</dc:title><dc:creator>A\ufeffB</dc:creator>")
         self.assertEqual(EpubBookParser(self.config).get_book_author(), "AB")
